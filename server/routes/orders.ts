@@ -96,13 +96,16 @@ router.get('/track/:orderId', trackingRateLimiter, async (req: Request, res: Res
       return res.status(404).json({ success: false, error: 'Order not found' });
     }
 
-    const paymentMethod = normalizePaymentMethod(order.paymentMethod || order.payment_method);
-    const normalizedStatus = normalizeOrderStatus(order.status, paymentMethod);
-    const trackingNumber = order.trackingNumber || `ROP-TRK-${String(order.id).slice(-6).toUpperCase()}`;
+    const [enrichedOrder] = await enrichOrdersWithReviewEligibility([order]);
+    const effectiveOrder = enrichedOrder || order;
+
+    const paymentMethod = normalizePaymentMethod(effectiveOrder.paymentMethod || effectiveOrder.payment_method);
+    const normalizedStatus = normalizeOrderStatus(effectiveOrder.status, paymentMethod);
+    const trackingNumber = effectiveOrder.trackingNumber || `ROP-TRK-${String(effectiveOrder.id).slice(-6).toUpperCase()}`;
 
     // Fetch refund claim if order was cancelled and paid
-    const refundClaim = await getMysqlRefundClaimByOrderId(order.id);
-    const history = await getMysqlOrderStatusHistory(order.id);
+    const refundClaim = await getMysqlRefundClaimByOrderId(effectiveOrder.id);
+    const history = await getMysqlOrderStatusHistory(effectiveOrder.id);
 
     // Build checkpoints tailored to payment method lifecycle
     let checkpoints: any[] = [];
@@ -111,30 +114,30 @@ router.get('/track/:orderId', trackingRateLimiter, async (req: Request, res: Res
       const isReceived = true;
       const isProcessing = ['processing', 'shipped', 'payment_received', 'completed'].includes(normalizedStatus);
       const isShipped = ['shipped', 'payment_received', 'completed'].includes(normalizedStatus);
-      const isPaid = ['payment_received', 'completed'].includes(normalizedStatus) || Boolean(order.isPaid);
+      const isPaid = ['payment_received', 'completed'].includes(normalizedStatus) || Boolean(effectiveOrder.isPaid);
       const isCompleted = normalizedStatus === 'completed';
 
       checkpoints = [
-        { status: 'Order Received', code: 'order_received', timestamp: order.createdAt || order.date || null, completed: isReceived },
+        { status: 'Order Received', code: 'order_received', timestamp: effectiveOrder.createdAt || effectiveOrder.date || null, completed: isReceived },
         { status: 'Processing & Packaging', code: 'processing', timestamp: null, completed: isProcessing },
         { status: 'Dispatched with Courier', code: 'shipped', timestamp: null, completed: isShipped },
-        { status: 'Cash Payment Received', code: 'payment_received', timestamp: order.payment_collected_at || order.paidAt || null, completed: isPaid },
-        { status: 'Delivered & Completed', code: 'completed', timestamp: order.deliveredAt || null, completed: isCompleted },
+        { status: 'Cash Payment Received', code: 'payment_received', timestamp: effectiveOrder.payment_collected_at || effectiveOrder.paidAt || null, completed: isPaid },
+        { status: 'Delivered & Completed', code: 'completed', timestamp: effectiveOrder.deliveredAt || null, completed: isCompleted },
       ];
     } else {
       // M-Pesa flow: order_received -> payment_confirmed -> processing -> shipped -> completed
       const isReceived = true;
-      const isConfirmed = ['payment_confirmed', 'processing', 'shipped', 'completed'].includes(normalizedStatus) || Boolean(order.isPaid || order.paymentStatus === 'paid');
+      const isConfirmed = ['payment_confirmed', 'processing', 'shipped', 'completed'].includes(normalizedStatus) || Boolean(effectiveOrder.isPaid || effectiveOrder.paymentStatus === 'paid');
       const isProcessing = ['processing', 'shipped', 'completed'].includes(normalizedStatus);
       const isShipped = ['shipped', 'completed'].includes(normalizedStatus);
       const isCompleted = normalizedStatus === 'completed';
 
       checkpoints = [
-        { status: 'Order Received', code: 'order_received', timestamp: order.createdAt || order.date || null, completed: isReceived },
-        { status: 'M-Pesa Payment Confirmed', code: 'payment_confirmed', timestamp: order.payment_confirmed_at || order.paidAt || null, completed: isConfirmed },
+        { status: 'Order Received', code: 'order_received', timestamp: effectiveOrder.createdAt || effectiveOrder.date || null, completed: isReceived },
+        { status: 'M-Pesa Payment Confirmed', code: 'payment_confirmed', timestamp: effectiveOrder.payment_confirmed_at || effectiveOrder.paidAt || null, completed: isConfirmed },
         { status: 'Processing & Packaging', code: 'processing', timestamp: null, completed: isProcessing },
         { status: 'Dispatched with Courier', code: 'shipped', timestamp: null, completed: isShipped },
-        { status: 'Delivered & Completed', code: 'completed', timestamp: order.deliveredAt || null, completed: isCompleted },
+        { status: 'Delivered & Completed', code: 'completed', timestamp: effectiveOrder.deliveredAt || null, completed: isCompleted },
       ];
     }
 
@@ -142,39 +145,39 @@ router.get('/track/:orderId', trackingRateLimiter, async (req: Request, res: Res
 
     return res.json({
       success: true,
-      id: order.id,
-      orderId: order.id,
-      customerName: order.customerName,
-      customerEmail: order.customerEmail || '',
-      phone: order.phone || order.mpesaPhone || '',
+      id: effectiveOrder.id,
+      orderId: effectiveOrder.id,
+      customerName: effectiveOrder.customerName,
+      customerEmail: effectiveOrder.customerEmail || '',
+      phone: effectiveOrder.phone || effectiveOrder.mpesaPhone || '',
       status: normalizedStatus,
-      rawStatus: order.status,
+      rawStatus: effectiveOrder.status,
       paymentMethod,
-      paymentStatus: order.paymentStatus,
-      isPaid: Boolean(order.isPaid || order.paymentStatus === 'paid'),
-      fulfillmentType: order.fulfillmentType || 'delivery',
-      shippingFee: Number(order.shippingFee || 0),
-      quotedCourier: order.quotedCourier || '',
-      areaEstate: order.areaEstate || '',
-      landmark: order.landmark || '',
+      paymentStatus: effectiveOrder.paymentStatus,
+      isPaid: Boolean(effectiveOrder.isPaid || effectiveOrder.paymentStatus === 'paid'),
+      fulfillmentType: effectiveOrder.fulfillmentType || 'delivery',
+      shippingFee: Number(effectiveOrder.shippingFee || 0),
+      quotedCourier: effectiveOrder.quotedCourier || '',
+      areaEstate: effectiveOrder.areaEstate || '',
+      landmark: effectiveOrder.landmark || '',
       trackingNumber,
-      carrier: order.quotedCourier ? `${order.quotedCourier} Courier` : 'Ropenix Express Courier',
-      shippingAddress: order.shippingAddress || '',
-      total: Number(order.total || 0),
-      subtotal: Number(order.subtotal || order.total || 0),
-      cancellationReason: order.cancellation_reason || order.cancellationReason || null,
-      cancelledBy: order.cancelled_by || order.cancelledBy || null,
-      cancelledAt: order.cancelled_at || order.cancelledAt || null,
+      carrier: effectiveOrder.quotedCourier ? `${effectiveOrder.quotedCourier} Courier` : 'Ropenix Express Courier',
+      shippingAddress: effectiveOrder.shippingAddress || '',
+      total: Number(effectiveOrder.total || 0),
+      subtotal: Number(effectiveOrder.subtotal || effectiveOrder.total || 0),
+      cancellationReason: effectiveOrder.cancellation_reason || effectiveOrder.cancellationReason || null,
+      cancelledBy: effectiveOrder.cancelled_by || effectiveOrder.cancelledBy || null,
+      cancelledAt: effectiveOrder.cancelled_at || effectiveOrder.cancelledAt || null,
       canCancel,
       refundClaim: refundClaim || null,
       history: history.length > 0 ? history : undefined,
-      items: Array.isArray(order.items)
-        ? order.items
-        : typeof order.items === 'string'
-        ? (() => { try { return JSON.parse(order.items); } catch { return []; } })()
-        : [],
-      date: order.date || order.createdAt || new Date().toISOString(),
-      isGuest: Boolean(order.isGuest),
+      items: effectiveOrder.items || [],
+      hasReviewed: Boolean(effectiveOrder.hasReviewed),
+      allReviewed: Boolean(effectiveOrder.allReviewed),
+      reviewedCount: Number(effectiveOrder.reviewedCount || 0),
+      unreviewedCount: Number(effectiveOrder.unreviewedCount || 0),
+      date: effectiveOrder.date || effectiveOrder.createdAt || new Date().toISOString(),
+      isGuest: Boolean(effectiveOrder.isGuest),
       checkpoints,
     });
   } catch (err: unknown) {
@@ -211,6 +214,20 @@ router.get('/', async (req: Request, res: Response) => {
 
     // Enrich all orders with review state using single batch query (LEFT JOIN reviews)
     orders = await enrichOrdersWithReviewEligibility(orders);
+
+    // Enrich all orders with active refund claims if any exist
+    try {
+      const allClaims = await getAllMysqlRefundClaims();
+      if (allClaims && allClaims.length > 0) {
+        const claimsMap = new Map(allClaims.map((c: any) => [String(c.order_id).toLowerCase(), c]));
+        orders = orders.map((o: any) => ({
+          ...o,
+          refundClaim: claimsMap.get(String(o.id).toLowerCase()) || o.refundClaim || null,
+        }));
+      }
+    } catch (claimErr) {
+      console.warn('[Orders API] Failed to attach refund claims to orders list:', claimErr);
+    }
 
     // Support ?needsReview=true filter (preserving pagination)
     if (req.query.needsReview === 'true' || req.query.needsReview === '1') {

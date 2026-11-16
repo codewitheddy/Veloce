@@ -58,7 +58,7 @@ export async function saveBase64ImageToDisk(input: string, prefix = 'prod'): Pro
       await sharp(buffer)
         .rotate()
         .resize(1600, 1600, { fit: 'inside', withoutEnlargement: true })
-        .webp({ quality: 82, effort: 4 })
+        .webp({ quality: 82, effort: 4, alphaQuality: 100 })
         .toFile(filePath);
       return `/uploads/${filename}`;
     }

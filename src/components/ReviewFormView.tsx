@@ -262,6 +262,37 @@ export default function ReviewFormView({
 
       setSuccessMsg('Thank you! Your verified purchase review has been published.');
 
+      // Persist reviewed state to local cache for instant UI feedback across tabs/views
+      try {
+        const reviewedKey = 'ropenix_reviewed_order_items';
+        const raw = localStorage.getItem(reviewedKey) || '[]';
+        const parsed: string[] = JSON.parse(raw);
+        const toAdd = [
+          String(orderItemId),
+          String(itemDetails?.id || ''),
+          String(itemDetails?.productId || ''),
+          orderId ? `${orderId}_${orderItemId}` : '',
+          orderId && itemDetails?.id ? `${orderId}_${itemDetails.id}` : '',
+          orderId && itemDetails?.productId ? `${orderId}_${itemDetails.productId}` : '',
+          orderId ? String(orderId) : '',
+        ].filter(Boolean);
+        for (const k of toAdd) {
+          if (!parsed.includes(k)) parsed.push(k);
+        }
+        localStorage.setItem(reviewedKey, JSON.stringify(parsed));
+      } catch (_) {}
+
+      window.dispatchEvent(
+        new CustomEvent('veloce_review_submitted', {
+          detail: {
+            orderId,
+            orderItemId,
+            productId: itemDetails?.productId,
+            rating,
+          },
+        })
+      );
+
       // Trigger callback to update orders list without full reload
       if (onReviewSubmitted) {
         onReviewSubmitted();
@@ -279,7 +310,7 @@ export default function ReviewFormView({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 py-8 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-white dark:bg-slate-950 py-8 px-4 sm:px-6 lg:px-8">
       <div className="max-w-2xl mx-auto">
         {/* Back Link */}
         <button

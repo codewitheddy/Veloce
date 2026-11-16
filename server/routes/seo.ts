@@ -25,6 +25,8 @@ Allow: /feeds/
 Allow: /favicon.ico
 Allow: /favicon.svg
 Allow: /og-image.svg
+Allow: /og-image.png
+Allow: /og-image.jpg
 Allow: /site.webmanifest
 
 Disallow: /admin
@@ -120,17 +122,18 @@ router.get('/sitemap.xml', async (req: Request, res: Response) => {
             default: return c;
           }
         });
-        const prodImg = prod.image || (prod.galleryImages && prod.galleryImages[0]);
+        const prodImg = prod.imageUrl || prod.image_url || (prod.images && prod.images[0]) || prod.image;
+        const fullProdImg = prodImg && !prodImg.startsWith('http') ? `${baseUrl}${prodImg.startsWith('/') ? '' : '/'}${prodImg}` : prodImg;
 
         xml += `  <url>
     <loc>${baseUrl}/store?product=${encodeURIComponent(prodId)}</loc>
     <lastmod>${prodDate}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>`;
-        if (prodImg && typeof prodImg === 'string' && prodImg.startsWith('http')) {
+        if (fullProdImg && typeof fullProdImg === 'string') {
           xml += `
     <image:image>
-      <image:loc>${prodImg.replace(/&/g, '&amp;')}</image:loc>
+      <image:loc>${fullProdImg.replace(/&/g, '&amp;')}</image:loc>
       <image:title>${prodTitle}</image:title>
     </image:image>`;
         }
@@ -192,7 +195,7 @@ export async function resolveSeoMetadata(req: Request): Promise<SeoMetadataResul
   const protocol = req.secure || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'https';
   const baseUrl = `${protocol}://${host.includes('localhost') || host.includes('127.0.0.1') ? 'ropenix.co.ke' : host}`;
   const path = req.path.toLowerCase();
-  const defaultImage = `${baseUrl}/og-image.svg`;
+  const defaultImage = `${baseUrl}/og-image.png`;
 
   // 1. Individual Product Page: /store?product=...
   if (req.query.product) {
@@ -213,7 +216,8 @@ export async function resolveSeoMetadata(req: Request): Promise<SeoMetadataResul
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 160) || `Buy ${prodName} on Ropenix Collections. Luxury bespoke tailoring, premium physical products, and verified delivery across Kenya.`;
-      const prodImg = product.image || (product.galleryImages && product.galleryImages[0]) || defaultImage;
+      const rawImg = product.imageUrl || product.image_url || product.image || (product.galleryImages && product.galleryImages[0]) || (product.images && product.images[0]) || defaultImage;
+      const prodImg = rawImg && !rawImg.startsWith('http') ? `${baseUrl}${rawImg.startsWith('/') ? '' : '/'}${rawImg}` : rawImg;
       const canonicalUrl = `${baseUrl}/store?product=${encodeURIComponent(prodParam)}`;
 
       const productSchema = {
@@ -357,7 +361,7 @@ export async function renderHtmlWithSeo(rawHtml: string, req: Request): Promise<
     .card { background: #161e2e; border: 1px solid #2d3748; border-radius: 16px; padding: 40px; max-width: 480px; text-align: center; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.5); }
     h1 { color: #f59e0b; font-size: 24px; margin-top: 0; }
     p { color: #94a3b8; font-size: 15px; line-height: 1.6; }
-    a { display: inline-block; margin-top: 20px; background: #4f46e5; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600; }
+    a { display: inline-block; margin-top: 20px; background: #4f46e5; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 500; }
     a:hover { background: #4338ca; }
   </style>
 </head>

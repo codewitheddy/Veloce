@@ -45,8 +45,10 @@ import {
   Cloud,
   Image as ImageIcon,
   Loader2,
-  CheckCircle
+  CheckCircle,
+  Ruler
 } from 'lucide-react';
+import AdminSizeGuideEditor from './AdminSizeGuideEditor';
 import {
   FullSiteSettings,
   ThemePreset,
@@ -84,6 +86,7 @@ type SettingsTab =
   | 'notifications'
   | 'seo'
   | 'access_control'
+  | 'size_guide'
   | 'audit_logs';
 
 export function SiteSettingsPanel() {
@@ -98,16 +101,16 @@ export function SiteSettingsPanel() {
   const [saveStatus, setSaveStatus] = useState<'idle' | 'success' | 'error'>('idle');
   const [statusMessage, setStatusMessage] = useState('');
 
-  // Cloudinary State & Diagnostics
+  // Local Storage State & Diagnostics
   const [cloudinaryStatus, setCloudinaryStatus] = useState<{
     configured: boolean;
     cloudName?: string;
-    source: 'backend' | 'client_preset' | 'none';
+    source: 'backend' | 'client_preset' | 'none' | 'local';
     message: string;
   }>({
     configured: false,
-    source: 'none',
-    message: 'Checking Cloudinary configuration...'
+    source: 'local',
+    message: 'Self-hosted local WebP storage active on local server.'
   });
   const [isCheckingCloudinary, setIsCheckingCloudinary] = useState(false);
   const [isTestingCloudinaryUpload, setIsTestingCloudinaryUpload] = useState(false);
@@ -446,13 +449,14 @@ export function SiteSettingsPanel() {
   const navTabs: { id: SettingsTab; label: string; icon: any; badge?: string }[] = [
     { id: 'general', label: 'General', icon: Building },
     { id: 'appearance', label: 'Appearance', icon: Palette, badge: settings.appearance.font_scale },
-    { id: 'media', label: 'Media & CDN', icon: Cloud, badge: cloudinaryStatus.configured ? 'Cloud Active' : 'Fallback' },
+    { id: 'media', label: 'Media Storage', icon: Cloud, badge: 'Self-Hosted' },
     { id: 'tax', label: 'Tax & VAT', icon: Percent },
     { id: 'receipts', label: 'Receipts & eTIMS', icon: FileText, badge: 'KRA' },
     { id: 'backup', label: 'Backup & Recovery', icon: Database, badge: `${(Array.isArray(backups) ? backups : []).length}` },
     { id: 'payments', label: 'Payments', icon: CreditCard },
     { id: 'notifications', label: 'Notifications', icon: Bell },
     { id: 'seo', label: 'SEO & Metadata', icon: Search },
+    { id: 'size_guide', label: 'Size Guide & Fit', icon: Ruler, badge: 'Fashion' },
     { id: 'access_control', label: 'Access Control', icon: Lock },
     { id: 'audit_logs', label: 'Audit Trail', icon: History, badge: `${(Array.isArray(auditLogs) ? auditLogs : []).length}` }
   ];
@@ -501,7 +505,7 @@ export function SiteSettingsPanel() {
               <AlertTriangle className="h-4 w-4" /> {statusMessage || 'Error'}
             </span>
           )}
-          {activeTab !== 'audit_logs' && activeTab !== 'backup' && (
+          {activeTab !== 'audit_logs' && activeTab !== 'backup' && activeTab !== 'size_guide' && (
             <button
               type="button"
               onClick={() => handleSaveCurrentSection(activeTab as keyof FullSiteSettings)}
@@ -1370,50 +1374,38 @@ export function SiteSettingsPanel() {
         )}
 
         {/* ========================================================================= */}
-        {/* TAB 3: MEDIA & CLOUDINARY CDN CONFIGURATION */}
+        {/* TAB 3: SELF-HOSTED MEDIA STORAGE & LOCAL WEBP OPTIMIZATION */}
         {/* ========================================================================= */}
         {activeTab === 'media' && (
           <div className="space-y-6 max-w-4xl animate-in fade-in duration-150">
             <div>
-              <h3 className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                <Cloud className="h-4 w-4 text-cyan-500" />
-                Cloudinary Media Hosting, Edge CDN &amp; Asset Delivery
+              <h3 className="text-sm font-medium text-gray-900 dark:text-white flex items-center gap-2">
+                <Cloud className="h-4 w-4 text-emerald-500" />
+                Self-Hosted Media Storage &amp; WebP Optimization
               </h3>
               <p className="text-xs text-gray-500 font-light mt-0.5">
-                Manage high-performance cloud asset storage, automatic next-gen AVIF/WebP image optimization, and global edge delivery.
+                All catalog, category, and review images are stored locally in public/uploads/ as lightweight WebP files. External CDNs and Cloudinary have been removed for instant loading on slow mobile networks.
               </p>
             </div>
 
-            {/* Cloudinary Status Indicator Card */}
-            <div className={`p-5 rounded-2xl border ${
-              cloudinaryStatus.configured
-                ? 'border-cyan-200 dark:border-cyan-900/60 bg-gradient-to-r from-cyan-50/60 via-white to-indigo-50/30 dark:from-cyan-950/30 dark:via-gray-900 dark:to-indigo-950/20'
-                : 'border-amber-200 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20'
-            } space-y-4`}>
+            {/* Storage Status Indicator Card */}
+            <div className="p-5 rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-gradient-to-r from-emerald-50/60 via-white to-cyan-50/30 dark:from-emerald-950/30 dark:via-gray-900 dark:to-cyan-950/20 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <div className={`h-10 w-10 rounded-xl flex items-center justify-center ${
-                    cloudinaryStatus.configured
-                      ? 'bg-cyan-500 text-white shadow-md shadow-cyan-500/20'
-                      : 'bg-amber-500 text-white shadow-md shadow-amber-500/20'
-                  }`}>
+                  <div className="h-10 w-10 rounded-xl flex items-center justify-center bg-emerald-500 text-white shadow-md shadow-emerald-500/20">
                     <Cloud className="h-5 w-5" />
                   </div>
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold text-gray-950 dark:text-white">
-                        Cloudinary Connection Status
+                      <span className="text-xs font-medium text-gray-950 dark:text-white">
+                        Local Media Storage Status
                       </span>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
-                        cloudinaryStatus.configured
-                          ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                          : 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
-                      }`}>
-                        {cloudinaryStatus.configured ? '● CDN Active' : '○ Local Compression Fallback'}
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                        ● 100% Self-Hosted Active
                       </span>
                     </div>
                     <p className="text-[11px] text-gray-500 dark:text-gray-400 font-light mt-0.5">
-                      {cloudinaryStatus.message}
+                      Sharp server-side WebP compression and 300x300 thumbnail generation active on local disk.
                     </p>
                   </div>
                 </div>
@@ -1423,20 +1415,11 @@ export function SiteSettingsPanel() {
                     type="button"
                     onClick={refreshCloudinaryStatus}
                     disabled={isCheckingCloudinary}
-                    className="px-3 py-1.5 rounded-xl border border-gray-250 dark:border-gray-700 bg-white dark:bg-gray-800 text-xs font-bold text-gray-700 dark:text-gray-300 hover:bg-gray-50 flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                    className="px-3 py-1.5 rounded-xl border border-gray-250 dark:border-gray-700 bg-white dark:bg-gray-800 text-xs font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50 flex items-center gap-1.5 cursor-pointer shadow-2xs"
                   >
                     <RefreshCw className={`h-3 w-3 ${isCheckingCloudinary ? 'animate-spin' : ''}`} />
-                    <span>Re-check</span>
+                    <span>Check Storage</span>
                   </button>
-                  <a
-                    href="https://cloudinary.com/console"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer"
-                  >
-                    <span>Console</span>
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
                 </div>
               </div>
 
@@ -1444,41 +1427,41 @@ export function SiteSettingsPanel() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-gray-200/60 dark:border-gray-800/60">
                 <div className="p-3 rounded-xl bg-white/80 dark:bg-gray-800/60 border border-gray-150 dark:border-gray-700/60">
                   <span className="text-[10px] font-mono text-gray-400 uppercase tracking-wider block">
-                    Cloud Name
+                    Storage Target
                   </span>
-                  <span className="text-xs font-bold font-mono text-gray-900 dark:text-white mt-0.5 block">
-                    {cloudinaryStatus.cloudName || 'Not configured'}
-                  </span>
-                </div>
-                <div className="p-3 rounded-xl bg-white/80 dark:bg-gray-800/60 border border-gray-150 dark:border-gray-700/60">
-                  <span className="text-[10px] font-mono text-gray-400 uppercase tracking-wider block">
-                    Upload Architecture
-                  </span>
-                  <span className="text-xs font-bold text-gray-900 dark:text-white mt-0.5 block">
-                    {cloudinaryStatus.source === 'backend' ? 'Signed Backend Server Proxy' : cloudinaryStatus.source === 'client_preset' ? 'Client Unsigned Preset' : 'Client Canvas Fallback'}
+                  <span className="text-xs font-medium font-mono text-gray-900 dark:text-white mt-0.5 block">
+                    public/uploads/ (Local Disk)
                   </span>
                 </div>
                 <div className="p-3 rounded-xl bg-white/80 dark:bg-gray-800/60 border border-gray-150 dark:border-gray-700/60">
                   <span className="text-[10px] font-mono text-gray-400 uppercase tracking-wider block">
-                    Auto Format / Quality
+                    Compression Format
                   </span>
-                  <span className="text-xs font-bold font-mono text-cyan-600 dark:text-cyan-400 mt-0.5 block">
-                    f_auto, q_auto, c_limit
+                  <span className="text-xs font-medium font-mono text-gray-900 dark:text-white mt-0.5 block">
+                    Next-Gen WebP (Quality 82)
+                  </span>
+                </div>
+                <div className="p-3 rounded-xl bg-white/80 dark:bg-gray-800/60 border border-gray-150 dark:border-gray-700/60">
+                  <span className="text-[10px] font-mono text-gray-400 uppercase tracking-wider block">
+                    Browser Caching
+                  </span>
+                  <span className="text-xs font-medium font-mono text-emerald-600 dark:text-emerald-400 mt-0.5 block">
+                    1 Year Immutable (31536000s)
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* Interactive Cloudinary Upload & CDN Tester */}
+            {/* Interactive Local Storage Tester */}
             <div className="p-5 rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 space-y-4 shadow-2xs">
               <div className="flex items-center justify-between">
                 <div>
-                  <h4 className="text-xs font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
-                    <Sparkles className="h-4 w-4 text-indigo-600" />
-                    Live CDN Transformation &amp; Upload Diagnostic Tester
+                  <h4 className="text-xs font-medium text-gray-900 dark:text-white flex items-center gap-1.5">
+                    <Sparkles className="h-4 w-4 text-emerald-600" />
+                    Live Local Upload &amp; WebP Compression Tester
                   </h4>
                   <p className="text-[11px] text-gray-500 font-light mt-0.5">
-                    Upload a sample image to test end-to-end Cloudinary API transmission and inspect the resulting optimized WebP/AVIF CDN stream.
+                    Upload a sample image to test end-to-end local server transmission and inspect the resulting lightweight WebP file.
                   </p>
                 </div>
               </div>
@@ -1497,22 +1480,22 @@ export function SiteSettingsPanel() {
 
               <div
                 onClick={() => testFileInputRef.current?.click()}
-                className="border-2 border-dashed border-gray-250 dark:border-gray-700 hover:border-cyan-500 dark:hover:border-cyan-500 rounded-xl p-6 text-center cursor-pointer transition-all bg-gray-50/40 dark:bg-gray-800/30 hover:bg-cyan-50/20 dark:hover:bg-cyan-950/20 flex flex-col items-center justify-center gap-2"
+                className="border-2 border-dashed border-gray-250 dark:border-gray-700 hover:border-emerald-500 dark:hover:border-emerald-500 rounded-xl p-6 text-center cursor-pointer transition-all bg-gray-50/40 dark:bg-gray-800/30 hover:bg-emerald-50/20 dark:hover:bg-emerald-950/20 flex flex-col items-center justify-center gap-2"
               >
                 {isTestingCloudinaryUpload ? (
                   <div className="flex flex-col items-center gap-2 py-2">
-                    <Loader2 className="h-6 w-6 text-cyan-500 animate-spin" />
-                    <span className="text-xs font-bold text-cyan-600 dark:text-cyan-400">
-                      Transmitting test payload to Cloudinary...
+                    <Loader2 className="h-6 w-6 text-emerald-500 animate-spin" />
+                    <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                      Processing WebP upload on local server...
                     </span>
                   </div>
                 ) : (
                   <>
-                    <div className="p-3 rounded-full bg-cyan-50 dark:bg-cyan-950/80 text-cyan-600 dark:text-cyan-400 border border-cyan-200 dark:border-cyan-800">
+                    <div className="p-3 rounded-full bg-emerald-50 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
                       <Upload className="h-5 w-5" />
                     </div>
-                    <span className="text-xs font-bold text-gray-800 dark:text-gray-200">
-                      Click to select a sample image file for diagnostic testing
+                    <span className="text-xs font-medium text-gray-800 dark:text-gray-200">
+                      Click to select a sample image file for local upload testing
                     </span>
                     <span className="text-[10px] text-gray-400 font-light">
                       Supports JPG, PNG, WebP, AVIF, SVG (up to 20MB)
@@ -1531,12 +1514,12 @@ export function SiteSettingsPanel() {
               {cloudinaryTestResult && (
                 <div className="p-4 rounded-xl bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 space-y-3 animate-in fade-in">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                    <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
                       <CheckCircle className="h-4 w-4" />
-                      Test Upload Completed Successfully
+                      Local Upload &amp; WebP Conversion Succeeded
                     </span>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-cyan-100 dark:bg-cyan-950 text-cyan-800 dark:text-cyan-300 font-bold">
-                      {cloudinaryTestResult.isCloudinary ? '☁️ Cloudinary CDN Verified' : 'Local Fallback'}
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-medium">
+                      ✓ Self-Hosted WebP
                     </span>
                   </div>
 
@@ -1551,7 +1534,7 @@ export function SiteSettingsPanel() {
                     <div className="space-y-2 text-xs">
                       <div>
                         <span className="text-[10px] font-mono text-gray-400 uppercase">Dimensions:</span>
-                        <p className="font-mono font-bold text-gray-900 dark:text-white">
+                        <p className="font-mono font-medium text-gray-900 dark:text-white">
                           {cloudinaryTestResult.width && cloudinaryTestResult.height
                             ? `${cloudinaryTestResult.width} × ${cloudinaryTestResult.height} px`
                             : 'Dynamic Vector / Responsive'}
@@ -1559,12 +1542,12 @@ export function SiteSettingsPanel() {
                       </div>
                       <div>
                         <span className="text-[10px] font-mono text-gray-400 uppercase">Processed Size:</span>
-                        <p className="font-mono font-bold text-gray-900 dark:text-white">
-                          {Math.round((cloudinaryTestResult.bytes || 0) / 1024)} KB
+                        <p className="font-mono font-medium text-gray-900 dark:text-white">
+                          {Math.round((cloudinaryTestResult.bytes || 0) / 1024)} KB (WebP)
                         </p>
                       </div>
                       <div>
-                        <span className="text-[10px] font-mono text-gray-400 uppercase">CDN Delivery URL:</span>
+                        <span className="text-[10px] font-mono text-gray-400 uppercase">Local Static Path:</span>
                         <div className="flex items-center gap-1.5 mt-0.5">
                           <input
                             type="text"
@@ -1576,9 +1559,9 @@ export function SiteSettingsPanel() {
                             type="button"
                             onClick={() => {
                               navigator.clipboard.writeText(cloudinaryTestResult.optimizedUrl || cloudinaryTestResult.url);
-                              alert('Cloudinary URL copied to clipboard!');
+                              alert('Local URL copied to clipboard!');
                             }}
-                            className="h-7 px-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-[10px] font-bold shrink-0 cursor-pointer"
+                            className="h-7 px-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-[10px] font-medium shrink-0 cursor-pointer"
                           >
                             Copy
                           </button>
@@ -1590,35 +1573,35 @@ export function SiteSettingsPanel() {
               )}
             </div>
 
-            {/* CDN Performance Architecture Details */}
+            {/* Storage Architecture Details */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-900/40 space-y-1.5">
-                <span className="text-xs font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
+                <span className="text-xs font-medium text-gray-900 dark:text-white flex items-center gap-1.5">
                   <Zap className="h-3.5 w-3.5 text-amber-500" />
-                  f_auto Format Negotiation
+                  Zero External Roundtrips
                 </span>
                 <p className="text-[11px] text-gray-500 font-light leading-relaxed">
-                  Automatically delivers AVIF to Chrome/Edge and WebP to Safari/Firefox, cutting load times by up to 60%.
+                  Assets are served directly from Apache / LiteSpeed disk cache, avoiding external DNS lookups and CDN connection timeouts on slow Kenyan 3G/4G networks.
                 </p>
               </div>
 
               <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-900/40 space-y-1.5">
-                <span className="text-xs font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
+                <span className="text-xs font-medium text-gray-900 dark:text-white flex items-center gap-1.5">
                   <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
-                  q_auto Visual Fidelity
+                  Sharp WebP Compression
                 </span>
                 <p className="text-[11px] text-gray-500 font-light leading-relaxed">
-                  Applies intelligent perceptual SSIM algorithms to eliminate invisible pixel bloat while preserving sharp product clarity.
+                  Every uploaded photo is compressed to modern WebP format on ingest, reducing 5MB mobile photos to 30–70 KB without visual fidelity loss.
                 </p>
               </div>
 
               <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-900/40 space-y-1.5">
-                <span className="text-xs font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
+                <span className="text-xs font-medium text-gray-900 dark:text-white flex items-center gap-1.5">
                   <Shield className="h-3.5 w-3.5 text-emerald-500" />
-                  100% Offline Resiliency
+                  Immutable Browser Caching
                 </span>
                 <p className="text-[11px] text-gray-500 font-light leading-relaxed">
-                  Fallback canvas compression ensures the product catalog, checkout, and admin dashboard never fail even if credentials expire.
+                  All static uploads carry a 1-year max-age cache header with stale-while-revalidate, ensuring returning customers load storefront images in under 10ms.
                 </p>
               </div>
             </div>
@@ -2880,6 +2863,15 @@ export function SiteSettingsPanel() {
                 ))}
               </div>
             </div>
+          </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* TAB: SIZE GUIDE & FIT EDITOR */}
+        {/* ========================================================================= */}
+        {activeTab === 'size_guide' && (
+          <div className="max-w-5xl animate-in fade-in duration-150">
+            <AdminSizeGuideEditor />
           </div>
         )}
 

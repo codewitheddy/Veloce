@@ -79,6 +79,9 @@ export const mapBackendOrderToFrontend = (ord: any): Order => {
     paymentAmount: ord.payment_amount ? Number(ord.payment_amount) : (ord.paymentAmount ? Number(ord.paymentAmount) : undefined),
     refundClaim: ord.refundClaim || null,
     unreviewedCount: typeof ord.unreviewedCount === 'number' ? ord.unreviewedCount : 0,
+    hasReviewed: Boolean(ord.hasReviewed),
+    allReviewed: Boolean(ord.allReviewed),
+    reviewedCount: typeof ord.reviewedCount === 'number' ? ord.reviewedCount : undefined,
     items: Array.isArray(ord.items)
       ? ord.items.map((it: any) => ({
           id: it.id ? String(it.id) : undefined,

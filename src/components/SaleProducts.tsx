@@ -1,16 +1,11 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
+'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
-import { Product } from '../types';
-import { Tag, Clock, ArrowRight, Star, Flame, Sparkles, Percent, ChevronLeft, ChevronRight } from 'lucide-react';
-import CountdownTimer from './CountdownTimer';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import type { CartItem, Product } from '../types';
+import type { CurrencyType } from '../lib/currency';
 import { getProductDiscountInfo } from '../utils/productUtils';
-import { CurrencyType, formatPrice } from '../lib/currency';
-import LazyImage from './LazyImage';
-import ProductCard from './ProductCard';
+import { Container, ProductCard, Section } from './ui';
 
 interface SaleProductsProps {
   products: Product[];
@@ -18,6 +13,11 @@ interface SaleProductsProps {
   setCurrentTab: (tab: string) => void;
   onSelectSale?: () => void;
   currency?: CurrencyType;
+  onAddToCart?: (product: Product, quantity: number, vars: Record<string, string>) => void;
+  cart?: CartItem[];
+  wishlist?: string[];
+  onToggleWishlist?: (productId: string) => void;
+  onViewCart?: () => void;
 }
 
 export default function SaleProducts({
@@ -26,199 +26,225 @@ export default function SaleProducts({
   setCurrentTab,
   onSelectSale,
   currency = 'KSh',
+  onAddToCart,
+  cart = [],
+  wishlist = [],
+  onToggleWishlist,
+  onViewCart,
 }: SaleProductsProps) {
-  // Filter active products that are on sale (have a valid previousPrice greater than current price)
-  const saleProducts = products.filter(
-    (p) =>
-      p.status !== 'Draft' &&
-      p.status !== 'Archived' &&
-      getProductDiscountInfo(p).isOnSale
-  );
-
-  // Stateful countdown timer for FOMO and polish
-  const [timeLeft, setTimeLeft] = useState({ hours: 14, minutes: 25, seconds: 40 });
-  
-  // Carousel state
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(true);
 
+  const saleProducts = useMemo(() => {
+    return products
+      .filter(
+        (p) =>
+          p.status !== 'Draft' &&
+          p.status !== 'Archived' &&
+          getProductDiscountInfo(p).isOnSale
+      )
+      .slice(0, 8);
+  }, [products]);
+
+  const [timeLeft, setTimeLeft] = useState({
+    days: 7,
+    hours: 16,
+    minutes: 29,
+    seconds: 45,
+  });
+
   useEffect(() => {
-    // Standard countdown timer simulating campaign ending tonight
-    const now = new Date();
-    const endOfDay = new Date();
-    endOfDay.setHours(23, 59, 59, 999);
-
-    const updateTimer = () => {
-      const current = new Date();
-      const diff = endOfDay.getTime() - current.getTime();
-      if (diff <= 0) {
-        setTimeLeft({ hours: 0, minutes: 0, seconds: 0 });
-      } else {
-        const hours = Math.floor((diff / (1000 * 60 * 60)) % 24);
-        const minutes = Math.floor((diff / 1000 / 60) % 60);
-        const seconds = Math.floor((diff / 1000) % 60);
-        setTimeLeft({ hours, minutes, seconds });
-      }
-    };
-
-    updateTimer();
-    const interval = setInterval(updateTimer, 1000);
-    return () => clearInterval(interval);
+    const timer = window.setInterval(() => {
+      setTimeLeft((prev) => {
+        if (prev.seconds > 0) {
+          return { ...prev, seconds: prev.seconds - 1 };
+        } else if (prev.minutes > 0) {
+          return { ...prev, minutes: prev.minutes - 1, seconds: 59 };
+        } else if (prev.hours > 0) {
+          return { ...prev, hours: prev.hours - 1, minutes: 59, seconds: 59 };
+        } else if (prev.days > 0) {
+          return { days: prev.days - 1, hours: 23, minutes: 59, seconds: 59 };
+        }
+        return { days: 7, hours: 16, minutes: 29, seconds: 45 };
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
   }, []);
 
-  // Carousel scroll state tracking
-  const checkScrollState = () => {
-    if (scrollContainerRef.current) {
-      const { scrollLeft, scrollWidth, clientWidth } = scrollContainerRef.current;
-      setCanScrollLeft(scrollLeft > 0);
-      setCanScrollRight(scrollLeft < scrollWidth - clientWidth - 10);
-    }
+  const updateScrollButtons = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 8);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 8);
   };
 
   useEffect(() => {
-    checkScrollState();
-    const scrollContainer = scrollContainerRef.current;
-    if (scrollContainer) {
-      scrollContainer.addEventListener('scroll', checkScrollState);
-      window.addEventListener('resize', checkScrollState);
-      return () => {
-        scrollContainer.removeEventListener('scroll', checkScrollState);
-        window.removeEventListener('resize', checkScrollState);
-      };
-    }
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    updateScrollButtons();
+    el.addEventListener('scroll', updateScrollButtons, { passive: true });
+    window.addEventListener('resize', updateScrollButtons);
+    return () => {
+      el.removeEventListener('scroll', updateScrollButtons);
+      window.removeEventListener('resize', updateScrollButtons);
+    };
   }, [saleProducts]);
 
-  const scroll = (direction: 'left' | 'right') => {
-    if (scrollContainerRef.current) {
-      const scrollAmount = 340;
-      scrollContainerRef.current.scrollBy({
-        left: direction === 'left' ? -scrollAmount : scrollAmount,
-        behavior: 'smooth',
-      });
-    }
+  const handleScroll = (direction: 'left' | 'right') => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const scrollAmount = Math.max(el.clientWidth * 0.75, 280);
+    el.scrollBy({
+      left: direction === 'left' ? -scrollAmount : scrollAmount,
+      behavior: 'smooth',
+    });
   };
 
-  // Format with leading zeros
-  const fNum = (n: number) => n.toString().padStart(2, '0');
+  const handleShopNow = () => {
+    if (onSelectSale) {
+      onSelectSale();
+    } else {
+      setCurrentTab('store');
+    }
+  };
 
   if (saleProducts.length === 0) return null;
 
   return (
-    <section className="py-8 bg-gradient-to-b from-slate-50 via-rose-50/20 to-slate-50 dark:from-[#090D16] dark:via-rose-950/20 dark:to-[#090D16] border-t border-rose-100/40 dark:border-rose-950/40 transition-colors w-full max-w-full overflow-hidden">
-      <div className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 mb-8">
-          <div>
-            <div className="flex items-center gap-2 text-xs font-mono font-bold text-rose-600 dark:text-rose-400 uppercase tracking-widest">
-              <Flame className="h-4 w-4" />
-              <span>Limited-Time Price Cuts</span>
-            </div>
-            <h2 className="mt-1 text-2xl font-display font-bold text-gray-900 dark:text-white tracking-tight">
-              Exclusive Archival Offerings
-            </h2>
-            <p className="mt-1.5 text-xs text-gray-500 dark:text-slate-400 font-extralight leading-relaxed">
-              Strictly limited campaigns on premium hardware, design systems, and analog desk-bound instruments. Relinquished with exceptional terms.
-            </p>
-          </div>
+    <Section spacing="md" tone="subtle" bordered="bottom">
+      <Container>
+        {/* Clean Promotional Banner matching reference design */}
+        <div className="relative overflow-hidden rounded-xl bg-gradient-to-r from-[#7a0f0f] via-[#a81616] to-[#881212] p-6 sm:p-7 lg:px-10 lg:py-6 shadow-md border border-red-700/30">
+          {/* Ambient Bokeh & Lighting Flares on Right (Matching Reference) */}
+          <div className="absolute right-0 top-0 bottom-0 w-3/5 bg-[radial-gradient(ellipse_at_85%_50%,rgba(244,114,182,0.32),rgba(251,113,133,0.15)_40%,transparent_75%)] pointer-events-none" />
+          <div className="absolute right-16 top-1/2 -translate-y-1/2 w-56 h-48 bg-pink-400/20 rounded-full blur-3xl pointer-events-none" />
+          <div className="absolute right-36 top-1/3 -translate-y-1/2 w-28 h-28 bg-rose-200/25 rounded-full blur-2xl pointer-events-none" />
 
-          <div className="flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-6 lg:self-end">
-            {/* Elegant Segmented Countdown Clock */}
-            <div className="bg-rose-50/30 dark:bg-rose-950/30 border border-rose-100/40 dark:border-rose-900/40 rounded-2xl p-3 flex items-center gap-4">
-              <span className="text-[9px] font-mono text-rose-600 dark:text-rose-400 font-bold uppercase tracking-widest leading-none block max-w-[80px]">
-                Campaign Ends In:
-              </span>
-              <div className="flex items-center gap-1.5">
-                <div className="flex flex-col items-center">
-                  <div className="bg-rose-950 text-rose-100 font-mono text-sm font-bold h-9 w-10 rounded-lg flex items-center justify-center shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)] border border-rose-800/30">
-                    {fNum(timeLeft.hours)}
-                  </div>
-                  <span className="text-[8px] text-rose-500 font-mono mt-1 font-bold tracking-wider uppercase">Hrs</span>
-                </div>
-                <span className="text-rose-500 font-bold -mt-4 animate-pulse">:</span>
-                <div className="flex flex-col items-center">
-                  <div className="bg-rose-950 text-rose-100 font-mono text-sm font-bold h-9 w-10 rounded-lg flex items-center justify-center shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)] border border-rose-800/30">
-                    {fNum(timeLeft.minutes)}
-                  </div>
-                  <span className="text-[8px] text-rose-500 font-mono mt-1 font-bold tracking-wider uppercase">Min</span>
-                </div>
-                <span className="text-rose-500 font-bold -mt-4 animate-pulse">:</span>
-                <div className="flex flex-col items-center">
-                  <div className="bg-rose-600 text-white font-mono text-sm font-bold h-9 w-10 rounded-lg flex items-center justify-center shadow-[0_2px_8px_rgba(220,38,38,0.25)] border border-rose-500 animate-pulse">
-                    {fNum(timeLeft.seconds)}
-                  </div>
-                  <span className="text-[8px] text-rose-600 font-mono mt-1 font-bold tracking-wider uppercase">Sec</span>
-                </div>
+          <div className="relative z-10 flex flex-col md:flex-row items-center justify-between gap-6 md:gap-8">
+            {/* Left: Heading & Subtitle */}
+            <div className="text-center md:text-left space-y-1 max-w-md">
+              <h2 className="text-2xl sm:text-3xl lg:text-[28px] font-medium text-white tracking-tight leading-tight">
+                Limited Time Sale!
+              </h2>
+              <p className="text-xs sm:text-sm text-red-100/90 font-normal leading-relaxed">
+                Shop now and enjoy amazing discounts before it&apos;s too late!
+              </p>
+            </div>
+
+            {/* Center: 4-Segment Countdown Timer */}
+            <div className="flex items-center gap-4 sm:gap-6 lg:gap-8 shrink-0">
+              {/* DAYS */}
+              <div className="flex flex-col items-center min-w-[38px] sm:min-w-[48px]">
+                <span className="text-2xl sm:text-3xl lg:text-4xl font-normal text-white tracking-tight leading-none">
+                  {String(timeLeft.days).padStart(2, '0')}
+                </span>
+                <span className="text-[9px] sm:text-[10px] uppercase font-medium tracking-widest text-white/85 mt-1.5">
+                  DAYS
+                </span>
+              </div>
+
+              {/* HOURS */}
+              <div className="flex flex-col items-center min-w-[38px] sm:min-w-[48px]">
+                <span className="text-2xl sm:text-3xl lg:text-4xl font-normal text-white tracking-tight leading-none">
+                  {String(timeLeft.hours).padStart(2, '0')}
+                </span>
+                <span className="text-[9px] sm:text-[10px] uppercase font-medium tracking-widest text-white/85 mt-1.5">
+                  HOURS
+                </span>
+              </div>
+
+              {/* MINUTES */}
+              <div className="flex flex-col items-center min-w-[38px] sm:min-w-[48px]">
+                <span className="text-2xl sm:text-3xl lg:text-4xl font-normal text-white tracking-tight leading-none">
+                  {String(timeLeft.minutes).padStart(2, '0')}
+                </span>
+                <span className="text-[9px] sm:text-[10px] uppercase font-medium tracking-widest text-white/85 mt-1.5">
+                  MINUTES
+                </span>
+              </div>
+
+              {/* SECOND */}
+              <div className="flex flex-col items-center min-w-[38px] sm:min-w-[48px]">
+                <span className="text-2xl sm:text-3xl lg:text-4xl font-normal text-white tracking-tight leading-none">
+                  {String(timeLeft.seconds).padStart(2, '0')}
+                </span>
+                <span className="text-[9px] sm:text-[10px] uppercase font-medium tracking-widest text-white/85 mt-1.5">
+                  SECOND
+                </span>
               </div>
             </div>
 
+            {/* Right: SHOP NOW Clean White Crisp Rectangular Button */}
+            <div className="shrink-0 w-full sm:w-auto text-center">
+              <button
+                type="button"
+                onClick={handleShopNow}
+                className="w-full sm:w-auto px-7 sm:px-9 py-2.5 sm:py-3 bg-white hover:bg-slate-100 text-slate-900 rounded-[3px] text-xs sm:text-sm font-medium uppercase tracking-wider shadow-sm hover:shadow active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap outline-none focus:outline-none"
+              >
+                SHOP NOW
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Carousel Header & Arrow Navigation */}
+        <div className="flex items-center justify-between gap-4 mt-6 sm:mt-8 mb-4 px-1">
+          <div>
+            <span className="text-[11px] font-normal uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              Curated Archival Deals
+            </span>
+            <h3 className="text-sm sm:text-base font-medium text-slate-900 dark:text-white mt-0.5">
+              Privileged Markdowns
+            </h3>
+          </div>
+          <div className="flex items-center gap-1.5">
             <button
-              onClick={() => {
-                if (onSelectSale) {
-                  onSelectSale();
-                } else if (setCurrentTab) {
-                  setCurrentTab('store');
-                }
-              }}
-              className="group flex items-center gap-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:text-rose-800 dark:hover:text-rose-300 bg-transparent py-2 transition-colors self-start sm:self-auto cursor-pointer"
+              type="button"
+              onClick={() => handleScroll('left')}
+              disabled={!canScrollLeft}
+              aria-label="Previous sale products"
+              className="w-8 h-8 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-750 active:scale-95 transition-all flex items-center justify-center cursor-pointer shadow-2xs disabled:opacity-35 disabled:cursor-not-allowed outline-none focus:outline-none"
             >
-              Browse All On-Sale Items <ArrowRight className="h-3 w-3 transition-transform group-hover:translate-x-0.5" />
+              <ChevronLeft className="w-4 h-4 stroke-[1.5]" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleScroll('right')}
+              disabled={!canScrollRight}
+              aria-label="Next sale products"
+              className="w-8 h-8 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-750 active:scale-95 transition-all flex items-center justify-center cursor-pointer shadow-2xs disabled:opacity-35 disabled:cursor-not-allowed outline-none focus:outline-none"
+            >
+              <ChevronRight className="w-4 h-4 stroke-[1.5]" />
             </button>
           </div>
         </div>
 
-        {/* Sales Carousel */}
-        <div className="relative px-0 sm:px-8 lg:px-12 py-4 sm:py-6 overflow-hidden">
-          {/* Left Scroll Button */}
-          <button
-            onClick={() => scroll('left')}
-            disabled={!canScrollLeft}
-            className="hidden sm:flex absolute -left-2 lg:-left-5 top-1/2 -translate-y-1/2 z-10 w-10 h-10 sm:w-12 sm:h-12 items-center justify-center rounded-full bg-white/80 dark:bg-slate-800/80 backdrop-blur-sm border border-rose-100 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-700 hover:shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-            aria-label="Scroll left"
-          >
-            <ChevronLeft className="h-5 w-5 sm:h-6 sm:w-6 text-gray-900 dark:text-white" />
-          </button>
-
-          {/* Carousel Container */}
-          <div
-            ref={scrollContainerRef}
-            className="flex gap-5 overflow-x-auto scrollbar-none snap-x snap-mandatory scroll-smooth"
-            style={{
-              scrollbarWidth: 'none',
-              msOverflowStyle: 'none',
-            }}
-          >
-            {saleProducts.map((product) => {
-              const { originalPrice: previousPrice, discountPercent } = getProductDiscountInfo(product);
-              const originalDisplayPrice = previousPrice || product.price;
-              
-              // Stock scarcity calculation
-              const currentStock = product.stock !== null ? product.stock : 10;
-              const isLowStock = currentStock < 20;
-
-              return (
-                <div key={product.id} className="snap-start shrink-0 w-[260px] sm:w-[280px]">
-                  <ProductCard
-                    product={product}
-                    onSelectProduct={onProductClick}
-                    currency={currency}
-                    className="h-full"
-                  />
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Right Scroll Button */}
-          <button
-            onClick={() => scroll('right')}
-            disabled={!canScrollRight}
-            className="hidden sm:flex absolute -right-2 lg:-right-5 top-1/2 -translate-y-1/2 z-10 w-10 h-10 sm:w-12 sm:h-12 items-center justify-center rounded-full bg-white/80 dark:bg-slate-800/80 backdrop-blur-sm border border-rose-100 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-700 hover:shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-            aria-label="Scroll right"
-          >
-            <ChevronRight className="h-5 w-5 sm:h-6 sm:w-6 text-gray-900 dark:text-white" />
-          </button>
+        {/* Horizontal Carousel of Discounted Products */}
+        <div
+          ref={scrollContainerRef}
+          className="flex items-stretch gap-4 sm:gap-6 overflow-x-auto scrollbar-none py-2 scroll-smooth snap-x snap-mandatory"
+        >
+          {saleProducts.map((product) => (
+            <div
+              key={product.id}
+              className="w-56 sm:w-64 lg:w-72 shrink-0 snap-start"
+            >
+              <ProductCard
+                product={product}
+                onSelectProduct={onProductClick}
+                onAddToCart={onAddToCart}
+                cart={cart}
+                wishlist={wishlist}
+                onToggleWishlist={onToggleWishlist}
+                onViewCart={onViewCart || (() => setCurrentTab('checkout'))}
+                currency={currency}
+                className="h-full"
+              />
+            </div>
+          ))}
         </div>
-      </div>
-    </section>
+      </Container>
+    </Section>
   );
 }

@@ -12,6 +12,8 @@ import { ArrowUp, Loader2, AlertTriangle, X } from 'lucide-react';
 import { CurrencyType } from '../lib/currency';
 import { Product, CartItem, Order } from '../types';
 import { useSiteSettings } from '../context/SiteSettingsContext';
+import { SizeGuide } from '../components/ui/FashionComponents';
+import BrandPreloader from '../components/BrandPreloader';
 
 interface StorefrontLayoutProps {
   currentTab: string;
@@ -84,11 +86,18 @@ export default function StorefrontLayout({
 
   const { settings } = useSiteSettings();
   const [maintenanceDismissed, setMaintenanceDismissed] = useState(false);
+  const [globalSizeGuideOpen, setGlobalSizeGuideOpen] = useState(false);
+
+  useEffect(() => {
+    const handleOpenSizeGuide = () => setGlobalSizeGuideOpen(true);
+    window.addEventListener('veloce_open_size_guide', handleOpenSizeGuide);
+    return () => window.removeEventListener('veloce_open_size_guide', handleOpenSizeGuide);
+  }, []);
 
   const totalCartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#090D16] text-slate-900 dark:text-slate-100 flex flex-col font-sans selection:bg-indigo-600 selection:text-white transition-colors duration-200 w-full max-w-full overflow-x-hidden overflow-x-clip">
+    <div className="min-h-screen bg-white dark:bg-[#090D16] text-slate-900 dark:text-slate-100 flex flex-col font-sans selection:bg-indigo-600 selection:text-white transition-colors duration-200 w-full max-w-full overflow-x-hidden overflow-x-clip">
       {/* Dynamic Maintenance Mode Notice */}
       {settings.general.maintenance_mode && !maintenanceDismissed && (
         <div className="bg-amber-500 text-amber-950 px-4 py-2 text-center text-xs font-bold font-sans flex flex-wrap items-center justify-center gap-2 shadow-sm relative no-print animate-in slide-in-from-top w-full max-w-full overflow-hidden">
@@ -117,8 +126,9 @@ export default function StorefrontLayout({
         wishlistCount={wishlist.length}
         products={products}
         onSelectProduct={(p) => {
-          onSelectProduct(p);
-          onTabChange('store');
+          if (p) {
+            onSelectProduct(p);
+          }
         }}
         darkMode={darkMode}
         onToggleDarkMode={onToggleDarkMode}
@@ -162,14 +172,7 @@ export default function StorefrontLayout({
         <ErrorBoundary>
           <Suspense
             fallback={
-              <div className="min-h-[50vh] flex flex-col items-center justify-center py-20 px-4 text-center">
-                <div className="p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 mb-3 animate-bounce">
-                  <Loader2 className="h-8 w-8 animate-spin" />
-                </div>
-                <p className="text-xs font-mono text-gray-500 dark:text-gray-400 animate-pulse">
-                  Loading View...
-                </p>
-              </div>
+              <BrandPreloader statusMessage="Preparing view..." />
             }
           >
             {children}
@@ -207,6 +210,12 @@ export default function StorefrontLayout({
           onTabChange('store');
         }}
         darkMode={darkMode}
+      />
+
+      {/* Global Measurements & Fit Size Guide Modal */}
+      <SizeGuide
+        open={globalSizeGuideOpen}
+        onClose={() => setGlobalSizeGuideOpen(false)}
       />
     </div>
   );

@@ -50,6 +50,21 @@ interface OrderTrackingPageProps {
   onWriteReview?: (orderId: string, orderItemId: string) => void;
 }
 
+const isItemLocallyReviewed = (orderId?: string, itemId?: string, productId?: string): boolean => {
+  try {
+    const raw = localStorage.getItem('ropenix_reviewed_order_items');
+    if (!raw) return false;
+    const list: string[] = JSON.parse(raw);
+    const set = new Set(list.map((s) => String(s).trim().toLowerCase()));
+    if (itemId && set.has(String(itemId).trim().toLowerCase())) return true;
+    if (productId && set.has(String(productId).trim().toLowerCase())) return true;
+    if (orderId && itemId && set.has(`${String(orderId).trim().toLowerCase()}_${String(itemId).trim().toLowerCase()}`)) return true;
+    if (orderId && productId && set.has(`${String(orderId).trim().toLowerCase()}_${String(productId).trim().toLowerCase()}`)) return true;
+    if (orderId && set.has(String(orderId).trim().toLowerCase())) return true;
+  } catch (_) {}
+  return false;
+};
+
 interface TrackingCheckpoint {
   id: string;
   title: string;
@@ -167,6 +182,10 @@ export default function OrderTrackingPage({
           canCancel: serverData.canCancel ?? Boolean(!['completed', 'cancelled', 'shipped', 'delivered', 'payment_received'].includes((serverData.status || '').toLowerCase())),
           refundClaim: serverData.refundClaim || localMatch?.refundClaim,
           statusHistory: serverData.history || localMatch?.statusHistory || [],
+          hasReviewed: serverData.hasReviewed ?? (localMatch as any)?.hasReviewed,
+          allReviewed: serverData.allReviewed ?? (localMatch as any)?.allReviewed,
+          reviewedCount: serverData.reviewedCount ?? (localMatch as any)?.reviewedCount,
+          unreviewedCount: serverData.unreviewedCount ?? (localMatch as any)?.unreviewedCount,
         };
         setTrackedOrder(normalized);
         setErrorMsg('');
@@ -175,7 +194,36 @@ export default function OrderTrackingPage({
         const cleanStatus = (rawStatus === 'awaiting_delivery_quote' || rawStatus === 'delivery_quoted' || rawStatus === 'order_received')
           ? 'pending'
           : (localMatch.status || 'pending');
-        setTrackedOrder({ ...localMatch, status: cleanStatus as any });
+        const isDelivered = (
+          cleanStatus === 'completed' ||
+          cleanStatus === 'delivered' ||
+          Boolean(localMatch.deliveryConfirmed)
+        ) && cleanStatus !== 'cancelled' && cleanStatus !== 'refunded';
+
+        const enrichedItems = (localMatch.items || []).map((it) => {
+          const locallyReviewed = isItemLocallyReviewed(localMatch.id, it.id, it.productId);
+          const hasReviewed = Boolean(it.hasReviewed || it.hasReview || it.reviewId || locallyReviewed);
+          return {
+            ...it,
+            hasReviewed,
+            hasReview: hasReviewed,
+            canReview: Boolean(isDelivered && !hasReviewed && (it.product_id || it.productId)),
+          };
+        });
+
+        const reviewedCount = enrichedItems.filter((it) => it.hasReviewed).length;
+        const allReviewed = enrichedItems.length > 0 && enrichedItems.every((it) => it.hasReviewed);
+        const hasReviewed = reviewedCount > 0;
+
+        setTrackedOrder({
+          ...localMatch,
+          status: cleanStatus as any,
+          items: enrichedItems,
+          hasReviewed,
+          allReviewed,
+          reviewedCount,
+          unreviewedCount: isDelivered ? enrichedItems.filter((it) => it.canReview).length : 0,
+        });
         setErrorMsg('');
       } else {
         setTrackedOrder(null);
@@ -195,6 +243,21 @@ export default function OrderTrackingPage({
       handleTrackOrder(initialOrderId);
     }
   }, [initialOrderId, handleTrackOrder]);
+
+  // Listen to review submission events to update tracking UI instantly
+  useEffect(() => {
+    const handleReviewEvent = () => {
+      if (trackedOrder?.id) {
+        handleTrackOrder(trackedOrder.id);
+      }
+    };
+    window.addEventListener('veloce_review_submitted', handleReviewEvent);
+    window.addEventListener('veloce_orders_updated', handleReviewEvent);
+    return () => {
+      window.removeEventListener('veloce_review_submitted', handleReviewEvent);
+      window.removeEventListener('veloce_orders_updated', handleReviewEvent);
+    };
+  }, [trackedOrder?.id, handleTrackOrder]);
 
   const handleCustomerCancelOrder = async () => {
     if (!trackedOrder?.id) return;
@@ -382,7 +445,7 @@ export default function OrderTrackingPage({
   const totalAmount = trackedOrder ? Number(trackedOrder.total || 0) : 0;
 
   return (
-    <div className="min-h-screen bg-[#f8fafc] dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans pb-20">
+    <div className="min-h-screen bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans pb-20">
       {/* Top Breadcrumb Navigation */}
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8">
         <button
@@ -522,8 +585,9 @@ export default function OrderTrackingPage({
                   alt={`${siteName} Express Delivery Van and Courier Parcel`}
                   width={800}
                   height={447}
-                  loading="lazy"
+                  loading="eager"
                   decoding="async"
+                  fetchPriority="high"
                   className="w-full h-full object-cover rounded-2xl shadow-xl transition-transform duration-500 group-hover:scale-[1.02]"
                   onError={(e) => {
                     (e.target as HTMLElement).style.display = 'none';
@@ -948,6 +1012,38 @@ export default function OrderTrackingPage({
 
                 if (!isDelivered) return null;
 
+                const items = trackedOrder.items || [];
+                const allReviewed = (items.length > 0 && items.every((it) => {
+                  return Boolean(it.hasReviewed || it.hasReview || it.reviewId || isItemLocallyReviewed(trackedOrder.id, it.id, it.productId));
+                })) || Boolean(trackedOrder.allReviewed);
+
+                const anyReviewed = items.some((it) => {
+                  return Boolean(it.hasReviewed || it.hasReview || it.reviewId || isItemLocallyReviewed(trackedOrder.id, it.id, it.productId));
+                }) || Boolean(trackedOrder.hasReviewed);
+
+                if (allReviewed) {
+                  return (
+                    <div className="mt-8 p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-emerald-50 to-teal-50 dark:from-emerald-950/40 dark:to-teal-950/30 border border-emerald-200/80 dark:border-emerald-900/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs animate-in fade-in">
+                      <div className="flex items-center gap-3.5">
+                        <div className="h-10 w-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                          <CheckCircle2 className="h-5 w-5" />
+                        </div>
+                        <div>
+                          <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                            <span>You already left a review</span>
+                            <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300">
+                              Verified Feedback
+                            </span>
+                          </h3>
+                          <p className="text-xs text-slate-600 dark:text-slate-400">
+                            Thank you for your valuable feedback! Your verified experience helps other shoppers make informed choices.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
                 return (
                   <div className="mt-8 p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-50 to-orange-50 dark:from-amber-950/40 dark:to-orange-950/30 border border-amber-200/80 dark:border-amber-900/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs animate-in fade-in">
                     <div className="flex items-center gap-3.5">
@@ -955,9 +1051,11 @@ export default function OrderTrackingPage({
                         <Star className="h-5 w-5 fill-white" />
                       </div>
                       <div>
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">How was your order?</h3>
+                        <h3 className="text-sm font-semibold text-slate-900 dark:text-white">How was your order?</h3>
                         <p className="text-xs text-slate-600 dark:text-slate-400">
-                          Share your experience and verified feedback to help other customers!
+                          {anyReviewed
+                            ? 'Thank you for your review! Share feedback for any remaining items below.'
+                            : 'Share your experience and verified feedback to help other customers!'}
                         </p>
                       </div>
                     </div>
@@ -989,9 +1087,16 @@ export default function OrderTrackingPage({
                         trackedOrder.status === 'delivered' ||
                         Boolean(trackedOrder.deliveryConfirmed)
                       ) && trackedOrder.status !== 'cancelled' && trackedOrder.status !== 'refunded';
-                      const hasRev = item.hasReviewed || item.hasReview || item.reviewId;
+                      const hasRev = Boolean(
+                        item.hasReviewed ||
+                        item.hasReview ||
+                        item.reviewId ||
+                        isItemLocallyReviewed(trackedOrder.id, item.id, item.productId)
+                      );
+                      const itemRating = item.rating || item.review?.rating;
 
                       const handleItemReview = () => {
+                        if (hasRev) return;
                         if (onWriteReview) {
                           onWriteReview(trackedOrder.id, item.id || item.productId);
                         } else {
@@ -1019,8 +1124,9 @@ export default function OrderTrackingPage({
                                   alt={item.name}
                                   width={48}
                                   height={48}
-                                  loading="lazy"
+                                  loading="eager"
                                   decoding="async"
+                                  fetchPriority="high"
                                   className="w-full h-full object-cover"
                                 />
                               ) : (
@@ -1028,7 +1134,7 @@ export default function OrderTrackingPage({
                               )}
                             </div>
                             <div className="flex-1 min-w-0">
-                              <strong className="block font-semibold text-slate-900 dark:text-white truncate">
+                              <strong className="block font-medium text-slate-900 dark:text-white truncate">
                                 {item.name}
                               </strong>
                               <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5 block">
@@ -1040,20 +1146,18 @@ export default function OrderTrackingPage({
                           <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-200/60 dark:border-slate-700/60">
                             {isDelivered && (
                               hasRev ? (
-                                <button
-                                  type="button"
-                                  onClick={handleItemReview}
-                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 px-2.5 py-1 rounded-lg hover:bg-amber-100 transition-colors cursor-pointer"
-                                  title="Edit your review for this product"
+                                <div
+                                  className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 px-2.5 py-1 rounded-lg select-none"
+                                  title="You have already submitted a verified review for this product"
                                 >
-                                  <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
-                                  <span>Edit review ({item.rating || item.review?.rating || 5}★)</span>
-                                </button>
+                                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                                  <span>You already left a review{itemRating ? ` (${itemRating}★)` : ''}</span>
+                                </div>
                               ) : (
                                 <button
                                   type="button"
                                   onClick={handleItemReview}
-                                  className="inline-flex items-center gap-1 text-[11px] font-bold text-white bg-amber-500 hover:bg-amber-600 px-2.5 py-1 rounded-lg transition-colors shadow-2xs cursor-pointer"
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-white bg-amber-500 hover:bg-amber-600 px-2.5 py-1 rounded-lg transition-colors shadow-2xs cursor-pointer"
                                   title="Write review for this product"
                                 >
                                   <Star className="h-3 w-3 fill-white text-white" />

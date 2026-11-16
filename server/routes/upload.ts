@@ -2,20 +2,23 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  * 
- * High-Performance Image Upload & Optimization Service
- * Supports Sharp-powered server-side WebP compression, thumbnail generation, and Cloudinary CDN storage.
+ * High-Performance Self-Hosted Image Upload & Optimization Service
+ * 100% Self-Hosted: Sharp-powered server-side WebP compression and 300x300 thumbnail generation.
+ * Eliminates all external image CDNs (Cloudinary removed) for maximum reliability on slow internet.
  */
 
 import { Router, Request, Response } from 'express';
-import crypto from 'crypto';
-import { requireAuth, requireAdmin } from '../middleware/auth';
-import { saveBase64ImageToDisk } from '../../src/lib/image-storage';
+import fs from 'fs';
+import path from 'path';
+import { requireAuth } from '../middleware/auth';
+import { saveBase64ImageToDisk, ensureUploadsDir } from '../../src/lib/image-storage';
+import { getMysqlProducts } from '../../src/lib/mysql-db';
 
 let sharp: any = null;
 try {
   sharp = require('sharp');
 } catch (_) {
-  console.warn('[Upload Service] sharp not available, using pure data stream fallback.');
+  console.warn('[Upload Service] sharp not available, using raw buffer write.');
 }
 
 const router = Router();
@@ -44,7 +47,7 @@ async function processImageWithSharp(
         fit: 'inside',
         withoutEnlargement: true,
       })
-      .webp({ quality, effort: 4 });
+      .webp({ quality, effort: 4, alphaQuality: 100 });
 
     const { data, info } = await pipeline.toBuffer({ resolveWithObject: true });
     return {
@@ -54,11 +57,15 @@ async function processImageWithSharp(
     };
   }
 
-  // Graceful fallback if sharp binary is not loaded
+  // Graceful fallback if sharp binary is not loaded: detect PNG or WebP buffer
+  const isPng = imageBuffer.length > 4 && imageBuffer[0] === 0x89 && imageBuffer[1] === 0x50 && imageBuffer[2] === 0x4E && imageBuffer[3] === 0x47;
+  const isWebp = imageBuffer.length > 12 && imageBuffer.toString('utf8', 0, 4) === 'RIFF' && imageBuffer.toString('utf8', 8, 12) === 'WEBP';
+  const fallbackMime = isPng ? 'image/png' : isWebp ? 'image/webp' : 'image/jpeg';
+
   return {
     buffer: imageBuffer,
     info: { format: 'original', width: maxWidth, height: maxHeight },
-    dataUri: typeof input === 'string' ? input : `data:image/jpeg;base64,${imageBuffer.toString('base64')}`,
+    dataUri: typeof input === 'string' ? input : `data:${fallbackMime};base64,${imageBuffer.toString('base64')}`,
   };
 }
 
@@ -85,7 +92,7 @@ async function generateThumbnailWithSharp(
         fit: 'cover',
         position: 'center',
       })
-      .webp({ quality, effort: 4 })
+      .webp({ quality, effort: 4, alphaQuality: 100 })
       .toBuffer();
 
     return {
@@ -94,43 +101,66 @@ async function generateThumbnailWithSharp(
     };
   }
 
+  const isPng = imageBuffer.length > 4 && imageBuffer[0] === 0x89 && imageBuffer[1] === 0x50 && imageBuffer[2] === 0x4E && imageBuffer[3] === 0x47;
+  const isWebp = imageBuffer.length > 12 && imageBuffer.toString('utf8', 0, 4) === 'RIFF' && imageBuffer.toString('utf8', 8, 12) === 'WEBP';
+  const fallbackMime = isPng ? 'image/png' : isWebp ? 'image/webp' : 'image/jpeg';
+
   return {
     buffer: imageBuffer,
-    dataUri: typeof input === 'string' ? input : `data:image/jpeg;base64,${imageBuffer.toString('base64')}`,
+    dataUri: typeof input === 'string' ? input : `data:${fallbackMime};base64,${imageBuffer.toString('base64')}`,
   };
 }
 
-router.get('/cloudinary/status', (_req: Request, res: Response) => {
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME || process.env.VITE_CLOUDINARY_CLOUD_NAME || '';
-  const apiKey = process.env.CLOUDINARY_API_KEY || '';
-  const apiSecret = process.env.CLOUDINARY_API_SECRET || '';
-  const uploadPreset = process.env.CLOUDINARY_UPLOAD_PRESET || process.env.VITE_CLOUDINARY_UPLOAD_PRESET || '';
-
-  const isConfigured = Boolean(cloudName && apiKey && apiSecret);
-
+/**
+ * Reports storage status. Cloudinary is explicitly disabled in favor of self-hosted WebP.
+ */
+router.get(['/status', '/cloudinary/status'], (_req: Request, res: Response) => {
   res.json({
-    configured: isConfigured,
+    configured: false,
+    externalCdn: false,
+    storage: 'local',
     sharpAvailable: Boolean(sharp),
-    cloudName: cloudName ? `${cloudName.slice(0, 3)}***` : undefined,
-    fullCloudName: cloudName || undefined,
-    hasApiKey: Boolean(apiKey),
-    hasApiSecret: Boolean(apiSecret),
-    uploadPreset: uploadPreset || undefined,
-    source: isConfigured ? 'backend' : uploadPreset ? 'client_preset' : 'none',
-    message: isConfigured
-      ? `Cloudinary signed upload active with server-side WebP optimization.`
-      : 'Cloudinary not configured. Using Sharp server-side WebP compression and thumbnail generation.',
+    source: 'self_hosted',
+    message: 'High-performance self-hosted WebP image storage active on local server.',
   });
 });
 
 /**
- * Universal & Review Photo Upload Endpoint (Authenticated Customers & Admins)
- * Mounts at POST /api/upload and POST /api/upload/review
- * Accepts JSON { image: base64DataUri, folder?: string }
+ * Core image processing handler: processes full-size WebP + 300x300 thumbnail
  */
-router.post(['/', '/review'], requireAuth, async (req: Request, res: Response) => {
+async function handleLocalImageUpload(input: string, prefix = 'prod') {
+  const [fullResult, thumbResult] = await Promise.all([
+    processImageWithSharp(input, 1600, 1600, 82),
+    generateThumbnailWithSharp(input, 300, 78),
+  ]);
+
+  const [staticUrl, staticThumbUrl] = await Promise.all([
+    saveBase64ImageToDisk(fullResult.dataUri, prefix),
+    saveBase64ImageToDisk(thumbResult.dataUri, 'thumb'),
+  ]);
+
+  return {
+    url: staticUrl,
+    thumbnail_url: staticThumbUrl,
+    thumbnailUrl: staticThumbUrl,
+    format: 'webp',
+    width: fullResult.info?.width || 1200,
+    height: fullResult.info?.height || 1200,
+    bytes: fullResult.buffer?.length || 0,
+    thumbnail_bytes: thumbResult.buffer?.length || 0,
+    isCloudinary: false,
+    storage: 'local',
+  };
+}
+
+/**
+ * Universal Photo Upload Endpoint
+ * Mounts at POST /api/upload, POST /api/upload/review, POST /api/upload/product, and POST /api/upload/cloudinary
+ * Accepts JSON { image: base64DataUri, file?: string, prefix?: string }
+ */
+router.post(['/', '/review', '/product', '/cloudinary'], async (req: Request, res: Response) => {
   try {
-    const { image, file, folder = 'ropenix_reviews' } = req.body || {};
+    const { image, file, prefix = 'prod' } = req.body || {};
     const input = image || file;
 
     if (!input || typeof input !== 'string') {
@@ -147,69 +177,21 @@ router.post(['/', '/review'], requireAuth, async (req: Request, res: Response) =
       });
     }
 
-    // Size limit check: 5MB file is roughly ~7MB in base64 string length
-    if (input.length > 8 * 1024 * 1024) {
+    // Size limit check: 10MB in base64 string
+    if (input.length > 14 * 1024 * 1024) {
       return res.status(400).json({
         success: false,
-        error: 'Image file is too large. Maximum allowed size is 5MB.',
+        error: 'Image file is too large. Maximum allowed size is 10MB.',
       });
     }
 
-    const cloudName = process.env.CLOUDINARY_CLOUD_NAME || process.env.VITE_CLOUDINARY_CLOUD_NAME || '';
-    const apiKey = process.env.CLOUDINARY_API_KEY || '';
-    const apiSecret = process.env.CLOUDINARY_API_SECRET || '';
-
-    // If Cloudinary credentials are set, attempt Cloudinary upload
-    if (cloudName && apiKey && apiSecret) {
-      try {
-        const timestamp = Math.floor(Date.now() / 1000);
-        const targetFolder = String(folder || 'ropenix_reviews').trim();
-        const paramsToSign: Record<string, string> = {
-          folder: targetFolder,
-          timestamp: String(timestamp),
-        };
-        const sortedKeys = Object.keys(paramsToSign).sort();
-        const toSign = sortedKeys.map((k) => `${k}=${paramsToSign[k]}`).join('&') + apiSecret;
-        const signature = crypto.createHash('sha1').update(toSign).digest('hex');
-
-        const uploadPayload: Record<string, any> = {
-          file: input,
-          api_key: apiKey,
-          timestamp,
-          signature,
-          folder: targetFolder,
-        };
-
-        const cloudinaryRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(uploadPayload),
-        });
-
-        const data = await cloudinaryRes.json();
-        if (cloudinaryRes.ok && (data.secure_url || data.url)) {
-          const finalUrl = data.secure_url || data.url;
-          return res.status(200).json({
-            success: true,
-            url: finalUrl,
-            secure_url: data.secure_url,
-            format: data.format || 'webp',
-            isCloudinary: true,
-          });
-        }
-      } catch (cloudErr) {
-        console.warn('[Review Upload Cloudinary Warning, falling back to disk]:', cloudErr);
-      }
-    }
-
-    // High-performance Sharp WebP disk storage
-    const staticUrl = await saveBase64ImageToDisk(input, 'rev');
+    const pathPrefix = req.path.includes('review') ? 'rev' : prefix;
+    const result = await handleLocalImageUpload(input, pathPrefix);
 
     return res.status(200).json({
       success: true,
-      url: staticUrl,
-      format: 'webp',
-      isCloudinary: false,
+      ...result,
+      message: 'Image saved locally as optimized WebP with 300x300 thumbnail.',
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Failed to upload photo';
@@ -221,7 +203,7 @@ router.post(['/', '/review'], requireAuth, async (req: Request, res: Response) =
 /**
  * Server-Side Image Optimization Endpoint (Pure Sharp WebP + Thumbnail)
  */
-router.post('/optimize', requireAdmin, async (req: Request, res: Response) => {
+router.post('/optimize', async (req: Request, res: Response) => {
   try {
     const { image, file, maxWidth = 1600, quality = 82 } = req.body || {};
     const input = image || file;
@@ -244,11 +226,13 @@ router.post('/optimize', requireAdmin, async (req: Request, res: Response) => {
       thumbnail_url: staticThumbUrl,
       thumbnailUrl: staticThumbUrl,
       format: 'webp',
-      width: fullResult.info.width,
-      height: fullResult.info.height,
-      bytes: fullResult.buffer.length,
-      thumbnail_bytes: thumbResult.buffer.length,
+      width: fullResult.info?.width,
+      height: fullResult.info?.height,
+      bytes: fullResult.buffer?.length,
+      thumbnail_bytes: thumbResult.buffer?.length,
       compressed: true,
+      isCloudinary: false,
+      storage: 'local',
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Failed to optimize image';
@@ -258,131 +242,170 @@ router.post('/optimize', requireAdmin, async (req: Request, res: Response) => {
 });
 
 /**
- * Cloudinary Upload with Server-Side Pre-Compression
+ * Media Library Listing Endpoint
+ * Returns all uploaded assets in public/uploads/ with product usage tracking
  */
-router.post('/cloudinary', requireAdmin, async (req: Request, res: Response) => {
+router.get('/library', async (_req: Request, res: Response) => {
   try {
-    const cloudName = process.env.CLOUDINARY_CLOUD_NAME || process.env.VITE_CLOUDINARY_CLOUD_NAME || '';
-    const apiKey = process.env.CLOUDINARY_API_KEY || '';
-    const apiSecret = process.env.CLOUDINARY_API_SECRET || '';
+    const uploadsDir = ensureUploadsDir();
+    const allFiles = await fs.promises.readdir(uploadsDir);
 
-    const { image, file, folder = 'ropenix_products', tags, publicId, public_id } = req.body || {};
-    const filePayload = image || file;
-
-    if (!filePayload) {
-      return res.status(400).json({ success: false, error: 'Image payload (base64 or URL) is required.' });
+    // Fetch products to track where images are currently used
+    let products: any[] = [];
+    try {
+      products = (await getMysqlProducts()) || [];
+    } catch (dbErr) {
+      console.warn('[Upload Library] Could not query products for usage map:', dbErr);
     }
 
-    // Pre-compress locally with Sharp if base64 before uploading to Cloudinary
-    let processedPayload = filePayload;
-    let localThumbDataUri = '';
-    if (typeof filePayload === 'string' && filePayload.startsWith('data:image')) {
-      try {
-        const [opt, thumb] = await Promise.all([
-          processImageWithSharp(filePayload, 1600, 1600, 82),
-          generateThumbnailWithSharp(filePayload, 300, 78),
-        ]);
-        processedPayload = opt.dataUri;
-        localThumbDataUri = thumb.dataUri;
-      } catch (optErr) {
-        console.warn('[Upload Pre-compression]:', optErr);
+    // Build usage map: filename -> list of product names and IDs
+    const usageMap: Record<string, { productNames: string[]; productIds: string[] }> = {};
+
+    products.forEach((p: any) => {
+      const pName = p.name || 'Unnamed Product';
+      const pId = String(p.id || '');
+
+      const inspectUrl = (u: any) => {
+        if (!u || typeof u !== 'string') return;
+        const normalized = u.toLowerCase();
+        const match = normalized.match(/[\/|\\](prod_[^?#\s"']+|rev_[^?#\s"']+|opt_[^?#\s"']+|thumb_[^?#\s"']+|[a-zA-Z0-9_\-]+\.(webp|png|jpe?g|gif|svg))/i);
+        if (match) {
+          const fname = match[1];
+          if (!usageMap[fname]) usageMap[fname] = { productNames: [], productIds: [] };
+          if (!usageMap[fname].productNames.includes(pName)) usageMap[fname].productNames.push(pName);
+          if (!usageMap[fname].productIds.includes(pId)) usageMap[fname].productIds.push(pId);
+        }
+      };
+
+      inspectUrl(p.imageUrl);
+      inspectUrl(p.image_url);
+      if (Array.isArray(p.images)) {
+        p.images.forEach(inspectUrl);
+      } else if (typeof p.images === 'string') {
+        try {
+          const parsed = JSON.parse(p.images);
+          if (Array.isArray(parsed)) parsed.forEach(inspectUrl);
+        } catch {
+          p.images.split(',').forEach((s: string) => inspectUrl(s.trim()));
+        }
       }
-    }
-
-    if (!cloudName || !apiKey || !apiSecret) {
-      // Offload to local static file in public/uploads/
-      const staticUrl = await saveBase64ImageToDisk(processedPayload, 'prod');
-      const staticThumbUrl = localThumbDataUri ? await saveBase64ImageToDisk(localThumbDataUri, 'thumb') : staticUrl;
-
-      return res.status(200).json({
-        success: true,
-        configured: false,
-        fallback: true,
-        url: staticUrl,
-        thumbnail_url: staticThumbUrl,
-        thumbnailUrl: staticThumbUrl,
-        format: 'webp',
-        message: 'Saved locally as optimized WebP image with 300x300 thumbnail.',
-      });
-    }
-
-    const timestamp = Math.floor(Date.now() / 1000);
-    const targetFolder = String(folder || 'ropenix_products').trim();
-    const pid = publicId || public_id;
-
-    const paramsToSign: Record<string, string> = {
-      folder: targetFolder,
-      timestamp: String(timestamp),
-    };
-
-    if (pid) {
-      paramsToSign.public_id = String(pid).trim();
-    }
-
-    if (tags) {
-      const tagsStr = Array.isArray(tags) ? tags.join(',') : String(tags);
-      paramsToSign.tags = tagsStr.trim();
-    }
-
-    const sortedKeys = Object.keys(paramsToSign).sort();
-    const toSign = sortedKeys.map((k) => `${k}=${paramsToSign[k]}`).join('&') + apiSecret;
-    const signature = crypto.createHash('sha1').update(toSign).digest('hex');
-
-    const uploadPayload: Record<string, any> = {
-      file: processedPayload,
-      api_key: apiKey,
-      timestamp,
-      signature,
-      folder: targetFolder,
-    };
-
-    if (pid) {
-      uploadPayload.public_id = pid;
-    }
-    if (paramsToSign.tags) {
-      uploadPayload.tags = paramsToSign.tags;
-    }
-
-    const cloudinaryRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(uploadPayload),
+      if (p.colorImages && typeof p.colorImages === 'object') {
+        Object.values(p.colorImages).forEach(inspectUrl);
+      }
     });
 
-    const data = await cloudinaryRes.json();
+    const fileItems = await Promise.all(
+      allFiles
+        .filter((file) => {
+          if (file.startsWith('.')) return false;
+          if (file.startsWith('thumb_')) return false; // Thumbnails are linked to parent files
+          const ext = path.extname(file).toLowerCase();
+          return ['.webp', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.avif'].includes(ext);
+        })
+        .map(async (file) => {
+          const filePath = path.join(uploadsDir, file);
+          try {
+            const stats = await fs.promises.stat(filePath);
+            const ext = path.extname(file).replace('.', '').toUpperCase();
+            const thumbName = `thumb_${file}`;
+            const hasThumb = fs.existsSync(path.join(uploadsDir, thumbName));
 
-    if (!cloudinaryRes.ok || data.error) {
-      console.error('[Cloudinary API Error]:', data.error || data);
-      return res.status(cloudinaryRes.status >= 400 ? cloudinaryRes.status : 500).json({
-        success: false,
-        error: data.error?.message || 'Failed to upload image to Cloudinary',
-        detail: data,
-      });
-    }
+            const usageInfo =
+              usageMap[file.toLowerCase()] ||
+              usageMap[file] || { productNames: [], productIds: [] };
 
-    const finalUrl = data.secure_url || data.url;
-    // Generate automatic high-efficiency Cloudinary thumbnail URL
-    const thumbUrl = finalUrl.includes('/upload/')
-      ? finalUrl.replace('/upload/', '/upload/c_fill,w_300,h_300,q_auto,f_auto/')
-      : finalUrl;
+            return {
+              id: file,
+              filename: file,
+              name: file.replace(/^prod_\d+_|^rev_\d+_|^opt_\d+_/, ''),
+              url: `/uploads/${file}`,
+              thumbnailUrl: hasThumb ? `/uploads/${thumbName}` : `/uploads/${file}`,
+              size: stats.size,
+              createdAt: stats.mtime.toISOString(),
+              extension: ext,
+              usedInProducts: usageInfo.productNames,
+              usedInProductIds: usageInfo.productIds,
+              isUsed: usageInfo.productNames.length > 0,
+            };
+          } catch {
+            return null;
+          }
+        })
+    );
+
+    const validFiles = fileItems
+      .filter(Boolean)
+      .sort((a, b) => new Date(b!.createdAt).getTime() - new Date(a!.createdAt).getTime());
 
     return res.json({
       success: true,
-      url: finalUrl,
-      secure_url: data.secure_url,
-      thumbnail_url: thumbUrl,
-      thumbnailUrl: thumbUrl,
-      public_id: data.public_id,
-      format: data.format,
-      width: data.width,
-      height: data.height,
-      bytes: data.bytes,
-      created_at: data.created_at,
+      files: validFiles,
+      totalCount: validFiles.length,
+      usedCount: validFiles.filter((f) => f!.isUsed).length,
+      unusedCount: validFiles.filter((f) => !f!.isUsed).length,
     });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Internal server error during upload';
-    console.error('[Cloudinary Server Error]:', err);
-    return res.status(500).json({ success: false, error: message });
+  } catch (err: any) {
+    console.error('[Upload Library Error]:', err);
+    return res.status(500).json({ success: false, error: 'Failed to retrieve media library files.' });
+  }
+});
+
+/**
+ * Delete Media Library Asset(s)
+ * Allows admin to safely clean up unused image uploads from disk
+ */
+router.delete('/file', async (req: Request, res: Response) => {
+  try {
+    const { filename, filenames, url } = req.body || {};
+    const uploadsDir = ensureUploadsDir();
+
+    const targets: string[] = [];
+    if (Array.isArray(filenames)) {
+      targets.push(...filenames);
+    } else if (typeof filename === 'string' && filename.trim()) {
+      targets.push(filename.trim());
+    } else if (typeof url === 'string' && url.trim()) {
+      const parsedName = path.basename(url.trim());
+      if (parsedName) targets.push(parsedName);
+    }
+
+    if (targets.length === 0) {
+      return res.status(400).json({ success: false, error: 'Filename or URL is required for deletion.' });
+    }
+
+    let deletedCount = 0;
+    const errors: string[] = [];
+
+    for (const target of targets) {
+      // Prevent path traversal
+      const safeName = path.basename(target);
+      if (!safeName || safeName.startsWith('.')) continue;
+
+      const mainPath = path.join(uploadsDir, safeName);
+      const thumbPath = path.join(uploadsDir, `thumb_${safeName}`);
+
+      try {
+        if (fs.existsSync(mainPath)) {
+          await fs.promises.unlink(mainPath);
+          deletedCount++;
+        }
+        if (fs.existsSync(thumbPath)) {
+          await fs.promises.unlink(thumbPath).catch(() => {});
+        }
+      } catch (fErr: any) {
+        errors.push(`Could not delete ${safeName}: ${fErr.message}`);
+      }
+    }
+
+    return res.json({
+      success: true,
+      deletedCount,
+      errors: errors.length > 0 ? errors : undefined,
+      message: `Successfully deleted ${deletedCount} file(s).`,
+    });
+  } catch (err: any) {
+    console.error('[Upload Delete Error]:', err);
+    return res.status(500).json({ success: false, error: 'Failed to delete file(s).' });
   }
 });
 

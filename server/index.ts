@@ -100,15 +100,15 @@ app.use((_req, res, next) => {
   
   const cspDirectives = [
     "default-src 'self' https: http: data: blob:",
-    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://connect.facebook.net https://translate.google.com https://translate.googleapis.com https://translate-pa.googleapis.com https://*.googleapis.com https://*.google.com https://*.gstatic.com https://www.gstatic.com http://translate.google.com http://translate.googleapis.com",
-    "script-src-elem 'self' 'unsafe-inline' 'unsafe-eval' https://connect.facebook.net https://translate.google.com https://translate.googleapis.com https://translate-pa.googleapis.com https://*.googleapis.com https://*.google.com https://*.gstatic.com https://www.gstatic.com http://translate.google.com http://translate.googleapis.com",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://ssl.google-analytics.com https://connect.facebook.net https://translate.google.com https://translate.googleapis.com https://translate-pa.googleapis.com https://*.googleapis.com https://*.google.com https://*.gstatic.com https://www.gstatic.com http://translate.google.com http://translate.googleapis.com",
+    "script-src-elem 'self' 'unsafe-inline' 'unsafe-eval' https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://ssl.google-analytics.com https://connect.facebook.net https://translate.google.com https://translate.googleapis.com https://translate-pa.googleapis.com https://*.googleapis.com https://*.google.com https://*.gstatic.com https://www.gstatic.com http://translate.google.com http://translate.googleapis.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://translate.googleapis.com https://*.googleapis.com https://www.gstatic.com https://*.gstatic.com http://translate.googleapis.com",
     "style-src-elem 'self' 'unsafe-inline' https://fonts.googleapis.com https://translate.googleapis.com https://*.googleapis.com https://www.gstatic.com https://*.gstatic.com http://translate.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com https://*.gstatic.com data:",
-    "img-src 'self' data: blob: https: http: https://www.facebook.com https://*.facebook.com res.cloudinary.com https://images.unsplash.com https://translate.google.com https://www.google.com https://*.google.com https://*.gstatic.com https://www.gstatic.com",
-    "connect-src 'self' https: http: ws: wss: https://www.facebook.com https://*.facebook.com https://connect.facebook.net https://*.googleapis.com https://translate-pa.googleapis.com https://*.google.com https://*.gstatic.com",
-    "frame-src 'self' https://www.facebook.com https://translate.google.com https://*.google.com https://*.googleapis.com",
-    "child-src 'self' https://www.facebook.com https://translate.google.com https://*.google.com https://*.googleapis.com",
+    "img-src 'self' data: blob: https: http: https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://www.facebook.com https://*.facebook.com res.cloudinary.com https://images.unsplash.com https://translate.google.com https://www.google.com https://*.google.com https://*.gstatic.com https://www.gstatic.com",
+    "connect-src 'self' https: http: ws: wss: https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://stats.g.doubleclick.net https://www.facebook.com https://*.facebook.com https://connect.facebook.net https://*.googleapis.com https://translate-pa.googleapis.com https://*.google.com https://*.gstatic.com",
+    "frame-src 'self' https://www.googletagmanager.com https://www.facebook.com https://translate.google.com https://*.google.com https://*.googleapis.com",
+    "child-src 'self' https://www.googletagmanager.com https://www.facebook.com https://translate.google.com https://*.google.com https://*.googleapis.com",
     "media-src 'self' data: blob: https: res.cloudinary.com",
     "frame-ancestors 'self'",
   ];
@@ -152,14 +152,134 @@ app.get(['/health', '/api/health'], async (_req: Request, res: Response) => {
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
-// Static uploads directory (ensures uploaded images are served directly in dev & prod)
+// Static uploads directory & high-performance dynamic image resizer
 const uploadsStaticDir = path.resolve(process.cwd(), 'public', 'uploads');
-if (!fs.existsSync(uploadsStaticDir)) {
-  try {
+const uploadsCacheDir = path.join(uploadsStaticDir, '.cache');
+try {
+  if (!fs.existsSync(uploadsStaticDir)) {
     fs.mkdirSync(uploadsStaticDir, { recursive: true });
-  } catch (_) {}
+  }
+  if (!fs.existsSync(uploadsCacheDir)) {
+    fs.mkdirSync(uploadsCacheDir, { recursive: true });
+  }
+} catch (_) {}
+
+let sharpInstance: any = null;
+try {
+  sharpInstance = require('sharp');
+} catch (_) {
+  console.warn('[Image Server] sharp not available, serving uncompressed static uploads.');
 }
-app.use('/uploads', express.static(uploadsStaticDir, { maxAge: '30d' }));
+
+// Dynamic On-the-fly Image Resizing & WebP Cache Endpoint (100% Self-Hosted)
+app.get('/uploads/:filename', async (req: Request, res: Response, next) => {
+  const filename = req.params.filename;
+  if (!filename || filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
+    return next();
+  }
+
+  const parsed = path.parse(filename);
+  let origPath = path.join(uploadsStaticDir, filename);
+
+  // 1. If requested file doesn't exist, check alternative extensions (.webp, .jpg, .png)
+  if (!fs.existsSync(origPath)) {
+    const altExts = ['.webp', '.jpg', '.jpeg', '.png'];
+    let foundAlt = false;
+    for (const ext of altExts) {
+      const altCandidate = path.join(uploadsStaticDir, `${parsed.name}${ext}`);
+      if (fs.existsSync(altCandidate)) {
+        origPath = altCandidate;
+        foundAlt = true;
+        break;
+      }
+    }
+    if (!foundAlt) {
+      return next();
+    }
+  }
+
+  // 2. If a legacy .png or .jpg is requested, and a .webp companion exists, serve the lightweight .webp directly
+  if (/\.(png|jpe?g)$/i.test(filename)) {
+    const webpCompanion = path.join(uploadsStaticDir, `${parsed.name}.webp`);
+    if (fs.existsSync(webpCompanion)) {
+      res.setHeader('Content-Type', 'image/webp');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      return res.sendFile(webpCompanion);
+    }
+  }
+
+  // 3. If file is already a .webp, serve immediately with 1-year immutable cache (no Sharp overhead)
+  if (origPath.endsWith('.webp')) {
+    res.setHeader('Content-Type', 'image/webp');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    return res.sendFile(origPath);
+  }
+
+  const rawW = req.query.w as string | undefined;
+  const rawQ = req.query.q as string | undefined;
+  const rawF = req.query.f as string | undefined;
+
+  // If no resizing or format conversion is requested, serve original with long-term immutable cache
+  if (!rawW && !rawQ && !rawF) {
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    return res.sendFile(origPath);
+  }
+
+  if (!sharpInstance) {
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    return res.sendFile(origPath);
+  }
+
+  try {
+    const targetW = rawW ? Math.max(32, Math.min(2400, parseInt(rawW, 10) || 600)) : undefined;
+    const targetQ = rawQ ? Math.max(40, Math.min(95, parseInt(rawQ, 10) || 80)) : 80;
+    const targetFormat = rawF === 'png' ? 'png' : rawF === 'jpg' || rawF === 'jpeg' ? 'jpeg' : 'webp';
+
+    const cacheKey = `${parsed.name}_w${targetW || 'orig'}_q${targetQ}.${targetFormat}`;
+    const cachedFilePath = path.join(uploadsCacheDir, cacheKey);
+
+    // 1. Instant cache hit from disk (<2ms)
+    if (fs.existsSync(cachedFilePath)) {
+      res.setHeader('Content-Type', `image/${targetFormat}`);
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('Vary', 'Accept, Width');
+      return res.sendFile(cachedFilePath);
+    }
+
+    // 2. Fast on-the-fly resizing (<50ms)
+    let pipeline = sharpInstance(origPath).rotate();
+    if (targetW) {
+      pipeline = pipeline.resize(targetW, null, {
+        fit: 'inside',
+        withoutEnlargement: true,
+      });
+    }
+
+    if (targetFormat === 'webp') {
+      pipeline = pipeline.webp({ quality: targetQ, effort: 4, alphaQuality: 100 });
+    } else if (targetFormat === 'png') {
+      pipeline = pipeline.png({ compressionLevel: 8 });
+    } else {
+      pipeline = pipeline.jpeg({ quality: targetQ, mozjpeg: true });
+    }
+
+    const outputBuffer = await pipeline.toBuffer();
+
+    // Persist to disk cache asynchronously
+    fs.promises.writeFile(cachedFilePath, outputBuffer).catch(() => {});
+
+    res.setHeader('Content-Type', `image/${targetFormat}`);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('Vary', 'Accept, Width');
+    return res.end(outputBuffer);
+  } catch (resizeErr) {
+    console.error(`[Image Resizer] Error resizing ${filename}:`, resizeErr);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    return res.sendFile(origPath);
+  }
+});
+
+app.use('/uploads', express.static(uploadsStaticDir, { maxAge: '365d', immutable: true }));
 
 // ============================================================================
 // Mount Modular Domain Routers

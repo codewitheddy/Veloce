@@ -212,8 +212,8 @@ export function safeLocalStorageSetItem(key: string, value: string): boolean {
     return true;
   }
 
-  // 3. Large payload (> 500 KB) IndexedDB handling
-  if (value.length > 500000) {
+  // 3. Large payload (> 500 KB) or Hero Slides IndexedDB mirroring
+  if (value.length > 500000 || key === 'veloce_hero_slides') {
     try {
       const parsed = JSON.parse(value);
       saveToIndexedDb('veloce_cache', key, parsed).catch(() => {});
@@ -517,6 +517,9 @@ export function clearVeloceLocalStorageItems(): number {
     'veloce_return_requests',
     'veloce_coupons',
     'veloce_promo_banner',
+    'veloce_hero_slides',
+    'veloce_hero_slider_settings',
+    'veloce_hero_disable_mobile',
     'veloce_exchange_rates',
     'veloce_rates_last_updated',
     'veloce_currency',

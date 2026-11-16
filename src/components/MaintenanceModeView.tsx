@@ -76,7 +76,7 @@ export default function MaintenanceModeView({ onAdminLoginClick }: MaintenanceMo
   const whatsappUrl = `https://wa.me/${cleanWaNumber}?text=${whatsappMessage}`;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col justify-between font-sans selection:bg-indigo-600 selection:text-white">
+    <div className="min-h-screen bg-white text-slate-900 flex flex-col justify-between font-sans selection:bg-indigo-600 selection:text-white">
       {/* Top Header Navigation */}
       <header className="w-full bg-white border-b border-slate-200">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between">

@@ -10,6 +10,8 @@ Allow: /contact
 Allow: /privacy
 Allow: /favicon.svg
 Allow: /og-image.svg
+Allow: /og-image.png
+Allow: /og-image.jpg
 Allow: /site.webmanifest
 
 # Disallow private administrative & checkout paths

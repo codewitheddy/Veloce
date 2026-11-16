@@ -7,13 +7,22 @@ export default defineConfig(() => {
   return {
     plugins: [react(), tailwindcss()],
     resolve: {
+      dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
     },
+    optimizeDeps: {
+      include: ['react', 'react-dom', 'react/jsx-runtime', '@tanstack/react-query'],
+    },
     server: {
       proxy: {
         '/api': {
+          target: 'http://127.0.0.1:3000',
+          changeOrigin: true,
+          secure: false,
+        },
+        '/uploads': {
           target: 'http://127.0.0.1:3000',
           changeOrigin: true,
           secure: false,

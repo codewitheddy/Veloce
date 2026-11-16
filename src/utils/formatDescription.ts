@@ -35,6 +35,8 @@ export function cleanDescriptionExcerpt(text: string | undefined | null, maxLeng
   if (maxLength && cleaned.length > maxLength) {
     return cleaned.slice(0, maxLength).trim() + '...';
   }
+  // Restore any accidental leading character cutoff
+  cleaned = cleaned.replace(/^amper your skin\b/i, 'Pamper your skin');
   return cleaned;
 }
 
@@ -108,7 +110,7 @@ export function convertMarkdownTablesToHtml(rawText: string): string {
       }
 
       // Generate HTML Table
-      let tableHtml = `\n<div class="my-6 overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xs">\n`;
+      let tableHtml = `\n<div class="my-6 overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xs w-full max-w-full">\n`;
       tableHtml += `  <table class="w-full text-left text-xs sm:text-sm border-collapse min-w-[500px]">\n`;
       tableHtml += `    <thead class="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700">\n`;
       tableHtml += `      <tr>\n`;
@@ -117,7 +119,7 @@ export function convertMarkdownTablesToHtml(rawText: string): string {
         const formattedHeader = h
           .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
           .replace(/\*(.*?)\*/g, '<em>$1</em>');
-        tableHtml += `        <th class="py-3 px-4 font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider text-[11px] text-${align}">${formattedHeader}</th>\n`;
+        tableHtml += `        <th class="py-3 px-4 font-medium text-slate-900 dark:text-slate-100 uppercase tracking-wider text-[11px] text-${align}">${formattedHeader}</th>\n`;
       });
       tableHtml += `      </tr>\n`;
       tableHtml += `    </thead>\n`;
@@ -129,7 +131,7 @@ export function convertMarkdownTablesToHtml(rawText: string): string {
           const cellContent = row[colIdx] || '';
           const align = alignments[colIdx] || 'left';
           const formattedCell = cellContent
-            .replace(/\*\*(.*?)\*\*/g, '<strong class="font-bold text-slate-900 dark:text-white">$1</strong>')
+            .replace(/\*\*(.*?)\*\*/g, '<strong class="font-medium text-slate-900 dark:text-white">$1</strong>')
             .replace(/\*(.*?)\*/g, '<em class="italic">$1</em>')
             .replace(/~~(.*?)~~/g, '<del class="line-through text-slate-400">$1</del>');
           tableHtml += `        <td class="py-3 px-4 text-${align}">${formattedCell}</td>\n`;
@@ -162,6 +164,13 @@ export function formatRichDescription(rawText: string | undefined | null): strin
 
   let text = rawText.trim();
 
+  // Restore any accidental leading character cutoff on known product copy
+  text = text.replace(/^amper your skin\b/i, 'Pamper your skin');
+  text = text.replace(/([>\n\r\s])amper your skin\b/gi, '$1Pamper your skin');
+
+  // Strip restrictive inline fixed-width or max-width declarations that constrain descriptions to half-width
+  text = text.replace(/(style\s*=\s*["'][^"']*)(?:max-)?width\s*:\s*\d+(?:px|rem|em|%|ch)\s*;?/gi, '$1');
+
   // Convert markdown tables first into clean HTML tables
   text = convertMarkdownTablesToHtml(text);
 
@@ -191,11 +200,11 @@ export function formatRichDescription(rawText: string | undefined | null): strin
   const flushList = () => {
     if (currentListItems.length > 0) {
       resultBlocks.push(
-        `<ul class="my-3.5 space-y-2 text-slate-700 dark:text-slate-300">` +
+        `<ul class="my-3.5 space-y-2 text-slate-700 dark:text-slate-300 w-full max-w-full">` +
           currentListItems
             .map(
               (li) =>
-                `<li class="flex items-start gap-2.5 text-xs sm:text-sm leading-relaxed"><span class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-indigo-100/70 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 font-bold text-[10px] mt-0.5 shadow-5xs">•</span><span>${li}</span></li>`
+                `<li class="flex items-start gap-2.5 text-xs sm:text-sm leading-relaxed w-full break-words"><span class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-indigo-100/70 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 font-medium text-[10px] mt-0.5 shadow-5xs">•</span><span class="break-words flex-1 w-full">${li}</span></li>`
             )
             .join('') +
           `</ul>`
@@ -216,7 +225,7 @@ export function formatRichDescription(rawText: string | undefined | null): strin
     if (bulletMatch) {
       let content = bulletMatch[2];
       // Format bold inside bullet
-      content = content.replace(/\*\*(.*?)\*\*/g, '<strong class="font-bold text-slate-900 dark:text-white">$1</strong>');
+      content = content.replace(/\*\*(.*?)\*\*/g, '<strong class="font-medium text-slate-900 dark:text-white">$1</strong>');
       content = content.replace(/\*(.*?)\*/g, '<em class="italic">$1</em>');
       currentListItems.push(content);
       continue;
@@ -230,11 +239,11 @@ export function formatRichDescription(rawText: string | undefined | null): strin
       const level = headingMatch[1].length;
       const headingText = headingMatch[2].replace(/\*\*(.*?)\*\*/g, '$1');
       if (level === 1) {
-        resultBlocks.push(`<h3 class="text-base font-bold text-slate-900 dark:text-white mt-4 mb-2 font-display tracking-tight">${headingText}</h3>`);
+        resultBlocks.push(`<h3 class="text-base font-medium text-slate-900 dark:text-white mt-4 mb-2 font-display tracking-tight w-full break-words">${headingText}</h3>`);
       } else if (level === 2) {
-        resultBlocks.push(`<h4 class="text-sm font-bold text-slate-900 dark:text-white mt-3.5 mb-1.5 flex items-center gap-1.5 font-display tracking-tight"><span class="h-2 w-2 rounded-full bg-indigo-500 inline-block"></span>${headingText}</h4>`);
+        resultBlocks.push(`<h4 class="text-sm font-medium text-slate-900 dark:text-white mt-3.5 mb-1.5 font-display tracking-tight w-full break-words"><span class="h-2 w-2 rounded-full bg-indigo-500 inline-block mr-2 align-middle shrink-0"></span>${headingText}</h4>`);
       } else {
-        resultBlocks.push(`<h5 class="text-xs font-bold text-slate-800 dark:text-slate-200 mt-3 mb-1 uppercase tracking-wider font-mono">${headingText}</h5>`);
+        resultBlocks.push(`<h5 class="text-xs font-medium text-slate-800 dark:text-slate-200 mt-3 mb-1 uppercase tracking-wider font-mono w-full break-words">${headingText}</h5>`);
       }
       continue;
     }
@@ -243,26 +252,52 @@ export function formatRichDescription(rawText: string | undefined | null): strin
     const standaloneBoldMatch = line.match(/^\*\*([^*]+)\*\*$/);
     if (standaloneBoldMatch) {
       resultBlocks.push(
-        `<h4 class="text-xs sm:text-sm font-bold text-indigo-950 dark:text-indigo-200 mt-4 mb-2 flex items-center gap-1.5 font-display tracking-tight"><span class="h-1.5 w-1.5 rounded-full bg-indigo-600 inline-block"></span>${standaloneBoldMatch[1]}</h4>`
+        `<h4 class="text-xs sm:text-sm font-medium text-indigo-950 dark:text-indigo-200 mt-4 mb-2 font-display tracking-tight w-full break-words"><span class="h-1.5 w-1.5 rounded-full bg-indigo-600 inline-block mr-2 align-middle shrink-0"></span>${standaloneBoldMatch[1]}</h4>`
+      );
+      continue;
+    }
+
+    // Check for common plain-text Section Headers like "Key Benefits", "Product Details", "Overview", "How to Use", etc.
+    const sectionHeaderRegex = /^(key benefits|product details|specifications|how to use|suggested use|overview|highlights|directions|ingredients|usage instructions|about the brand|features|what's included)$/i;
+    if (sectionHeaderRegex.test(line)) {
+      resultBlocks.push(
+        `<h4 class="text-xs sm:text-sm font-medium text-slate-900 dark:text-white mt-5 mb-2.5 font-display tracking-tight w-full break-words"><span class="h-1.5 w-1.5 rounded-full bg-indigo-600 inline-block mr-2 align-middle shrink-0"></span>${line}</h4>`
+      );
+      continue;
+    }
+
+    // Check for Key: Value format lines (e.g. "Cashmere-Soft Hydration: Delivers rich daily moisture...")
+    const keyValueMatch = line.match(/^([A-Z][A-Za-z0-9\s&/\-()]{1,45}):\s+(.+)$/);
+    if (keyValueMatch && !line.startsWith('http')) {
+      const key = keyValueMatch[1];
+      const val = keyValueMatch[2];
+      let formattedVal = val;
+      formattedVal = formattedVal.replace(/\*\*(.*?)\*\*/g, '<strong class="font-medium text-slate-900 dark:text-white">$1</strong>');
+      formattedVal = formattedVal.replace(/\*(.*?)\*/g, '<em class="italic">$1</em>');
+      formattedVal = formattedVal.replace(/~~(.*?)~~/g, '<del class="line-through text-slate-400">$1</del>');
+      formattedVal = formattedVal.replace(/\[(.*?)\]\((.*?)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" class="text-indigo-600 dark:text-indigo-400 font-medium underline hover:opacity-80">$1</a>');
+
+      resultBlocks.push(
+        `<p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 font-normal leading-relaxed my-2 w-full max-w-none break-words"><strong class="font-medium text-slate-900 dark:text-slate-100">${key}:</strong> ${formattedVal}</p>`
       );
       continue;
     }
 
     // Format inline markdown in standard paragraph
     let formattedLine = line;
-    formattedLine = formattedLine.replace(/\*\*(.*?)\*\*/g, '<strong class="font-bold text-slate-900 dark:text-white">$1</strong>');
+    formattedLine = formattedLine.replace(/\*\*(.*?)\*\*/g, '<strong class="font-medium text-slate-900 dark:text-white">$1</strong>');
     formattedLine = formattedLine.replace(/\*(.*?)\*/g, '<em class="italic">$1</em>');
     formattedLine = formattedLine.replace(/~~(.*?)~~/g, '<del class="line-through text-slate-400">$1</del>');
-    formattedLine = formattedLine.replace(/\[(.*?)\]\((.*?)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" class="text-indigo-600 dark:text-indigo-400 font-semibold underline hover:opacity-80">$1</a>');
+    formattedLine = formattedLine.replace(/\[(.*?)\]\((.*?)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" class="text-indigo-600 dark:text-indigo-400 font-medium underline hover:opacity-80">$1</a>');
 
     // Check for CTA / Highlight line: e.g. starts with bold and ends with bold callout
     if (line.startsWith('**') && line.endsWith('**')) {
       resultBlocks.push(
-        `<div class="my-3.5 p-4 rounded-xl border border-indigo-100 dark:border-indigo-900/60 bg-gradient-to-r from-indigo-50/50 via-white to-indigo-50/30 dark:from-indigo-950/40 dark:via-gray-900 dark:to-indigo-950/30 text-indigo-950 dark:text-indigo-200 text-xs sm:text-sm font-medium leading-relaxed shadow-3xs">${formattedLine}</div>`
+        `<div class="my-3.5 p-4 rounded-xl border border-indigo-100 dark:border-indigo-900/60 bg-gradient-to-r from-indigo-50/50 via-white to-indigo-50/30 dark:from-indigo-950/40 dark:via-gray-900 dark:to-indigo-950/30 text-indigo-950 dark:text-indigo-200 text-xs sm:text-sm font-medium leading-relaxed shadow-3xs w-full max-w-full break-words">${formattedLine}</div>`
       );
     } else {
       resultBlocks.push(
-        `<p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 font-normal leading-relaxed my-2">${formattedLine}</p>`
+        `<p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 font-normal leading-relaxed my-2 w-full max-w-none break-words">${formattedLine}</p>`
       );
     }
   }

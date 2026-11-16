@@ -1,81 +1,135 @@
-import React, { forwardRef } from 'react';
-import { motion } from 'motion/react';
+'use client';
 
-export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger' | 'success' | 'brand';
-  size?: 'xs' | 'sm' | 'md' | 'lg';
-  isLoading?: boolean;
-  leftIcon?: React.ReactNode;
-  rightIcon?: React.ReactNode;
+import React from 'react';
+import { Loader2, type LucideIcon } from 'lucide-react';
+import { cva, cn, type VariantProps } from '../../lib/cn';
+import { Icon } from './Icon';
+
+export const buttonVariants = cva(
+  [
+    'inline-flex items-center justify-center gap-2 font-sans font-normal',
+    'border transition-all duration-normal ease-standard select-none cursor-pointer',
+    'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
+    'active:scale-99',
+    'disabled:opacity-45 disabled:pointer-events-none disabled:cursor-not-allowed',
+  ],
+  {
+    variants: {
+      variant: {
+        primary:
+          'bg-primary text-primary-foreground border-primary hover:bg-primary-hover hover:border-primary-hover',
+        secondary:
+          'bg-surface-subtle text-foreground border-border hover:bg-surface-muted hover:border-border-strong',
+        accent:
+          'bg-accent text-accent-foreground border-accent hover:bg-accent-hover hover:border-accent-hover',
+        outline:
+          'bg-transparent text-foreground border-border-strong hover:border-primary hover:bg-surface-subtle',
+        ghost:
+          'bg-transparent text-foreground border-transparent hover:bg-surface-subtle hover:text-foreground',
+        danger:
+          'bg-danger text-danger-foreground border-danger hover:opacity-90',
+        icon:
+          'bg-surface text-foreground border-border hover:border-primary hover:bg-surface-subtle p-0',
+      },
+      size: {
+        sm: 'h-8 px-3.5 text-2xs uppercase tracking-widest rounded-none',
+        md: 'h-10 px-5 text-xs uppercase tracking-widest rounded-none',
+        lg: 'h-12 px-7 text-xs uppercase tracking-editorial rounded-none',
+      },
+      shape: {
+        square: 'rounded-none',
+        rounded: 'rounded-md',
+        pill: 'rounded-full',
+      },
+      fullWidth: {
+        true: 'w-full',
+        false: '',
+      },
+    },
+    compoundVariants: [
+      {
+        variant: 'icon',
+        size: 'sm',
+        className: 'w-8 h-8 px-0',
+      },
+      {
+        variant: 'icon',
+        size: 'md',
+        className: 'w-10 h-10 px-0',
+      },
+      {
+        variant: 'icon',
+        size: 'lg',
+        className: 'w-12 h-12 px-0',
+      },
+    ],
+    defaultVariants: {
+      variant: 'primary',
+      size: 'md',
+      shape: 'square',
+      fullWidth: false,
+    },
+  }
+);
+
+export interface ButtonProps
+  extends React.ButtonHTMLAttributes<HTMLButtonElement>,
+  VariantProps<typeof buttonVariants> {
+  loading?: boolean;
+  leftIcon?: LucideIcon;
+  rightIcon?: LucideIcon;
 }
 
-const Button = forwardRef<HTMLButtonElement, ButtonProps>(
+/**
+ * Button Component
+ * Supports variants: primary, secondary, accent, outline, ghost, danger, icon
+ * Supports sizes: sm, md, lg
+ * Supports states: default, hover, focus-visible, active, disabled, loading
+ */
+export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   (
     {
-      children,
-      className = '',
       variant = 'primary',
       size = 'md',
-      isLoading = false,
+      shape = 'square',
+      fullWidth = false,
+      loading = false,
+      disabled,
       leftIcon,
       rightIcon,
-      disabled,
+      className,
+      children,
       type = 'button',
       ...props
     },
     ref
   ) => {
-    // Base styles
-    const baseStyle =
-      'inline-flex items-center justify-center font-sans font-medium transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 disabled:opacity-50 disabled:cursor-not-allowed select-none cursor-pointer active:scale-[0.98]';
-
-    // Size variants
-    const sizes = {
-      xs: 'px-2 py-1 text-[10px] rounded-md gap-1',
-      sm: 'px-3 py-1.5 text-xs rounded-lg gap-1.5',
-      md: 'px-4 py-2 text-xs rounded-xl gap-2',
-      lg: 'px-5 py-2.5 text-sm rounded-xl gap-2.5',
-    };
-
-    // Color/Visual variants
-    const variants = {
-      primary:
-        'bg-indigo-600 hover:bg-indigo-700 text-white border border-indigo-500 hover:shadow-sm dark:bg-indigo-600 dark:hover:bg-indigo-700',
-      secondary:
-        'bg-gray-100 hover:bg-gray-200 text-gray-800 border border-gray-200 dark:bg-gray-800 dark:hover:bg-gray-750 dark:text-gray-200 dark:border-gray-700',
-      outline:
-        'bg-transparent hover:bg-indigo-50/50 text-indigo-700 border border-indigo-250 dark:text-indigo-400 dark:border-indigo-900/60 dark:hover:bg-indigo-950/20',
-      ghost:
-        'bg-transparent hover:bg-gray-100 text-gray-700 dark:text-gray-300 dark:hover:bg-gray-800/60 border border-transparent',
-      danger:
-        'bg-rose-600 hover:bg-rose-700 text-white border border-rose-550 hover:shadow-sm dark:bg-rose-650 dark:hover:bg-rose-750',
-      success:
-        'bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-550 hover:shadow-sm dark:bg-emerald-650 dark:hover:bg-emerald-750',
-      brand:
-        'bg-brand-primary hover:bg-indigo-650 text-white border border-indigo-500 hover:shadow-sm',
-    };
-
-    const isBtnDisabled = disabled || isLoading;
+    const isDisabled = disabled || loading;
+    const iconSize = size === 'sm' ? 'xs' : size === 'lg' ? 'md' : 'sm';
 
     return (
       <button
         ref={ref}
         type={type}
-        disabled={isBtnDisabled}
-        className={`${baseStyle} ${sizes[size]} ${variants[variant]} ${className}`}
+        disabled={isDisabled}
+        aria-busy={loading || undefined}
+        className={cn(
+          buttonVariants({ variant, size, shape, fullWidth }),
+          loading && 'cursor-wait opacity-80',
+          className
+        )}
         {...props}
       >
-        {isLoading && (
-          <span className="h-3.5 w-3.5 border-2 border-current border-t-transparent rounded-full animate-spin shrink-0" />
-        )}
-        {!isLoading && leftIcon && <span className="inline-flex shrink-0">{leftIcon}</span>}
-        <span className="truncate">{children}</span>
-        {!isLoading && rightIcon && <span className="inline-flex shrink-0">{rightIcon}</span>}
+        {loading ? (
+          <Icon icon={Loader2} size={iconSize} className="animate-spin" />
+        ) : leftIcon ? (
+          <Icon icon={leftIcon} size={iconSize} />
+        ) : null}
+        {children}
+        {!loading && rightIcon ? <Icon icon={rightIcon} size={iconSize} /> : null}
       </button>
     );
   }
 );
 
 Button.displayName = 'Button';
-
-export default Button;

@@ -2156,10 +2156,10 @@ export default function SupplierManagementPanel({
         {/* TAB 6: 10 MANAGEMENT REPORTS ENGINE */}
         {/* ========================================================================= */}
         {activeTab === 'reports' && (
-          <div className="p-5 rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-2xs space-y-5 animate-in fade-in duration-150">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-150 dark:border-gray-800 pb-4">
+          <div className="p-5 rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-2xs space-y-5 animate-in fade-in duration-150 print:border-none print:shadow-none print:p-0 print:m-0 print:space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-150 dark:border-gray-800 pb-4 no-print">
               <div>
-                <h3 className="text-sm font-bold text-gray-950 dark:text-white flex items-center gap-2">
+                <h3 className="text-sm font-medium text-gray-950 dark:text-white flex items-center gap-2">
                   <FileText className="h-4 w-4 text-indigo-600" />
                   Supplier &amp; Consignment Management Reports
                 </h3>
@@ -2173,7 +2173,7 @@ export default function SupplierManagementPanel({
                   <button
                     type="button"
                     onClick={() => handleExportCSV(reportData)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-gray-250 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 text-xs font-bold hover:bg-gray-50 cursor-pointer shadow-2xs"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-gray-250 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 text-xs font-medium hover:bg-gray-50 cursor-pointer shadow-2xs"
                   >
                     <Download className="h-3.5 w-3.5 text-indigo-600" /> Export CSV
                   </button>
@@ -2181,7 +2181,7 @@ export default function SupplierManagementPanel({
                   <button
                     type="button"
                     onClick={() => window.print()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer shadow-xs"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium cursor-pointer shadow-xs"
                   >
                     <Printer className="h-3.5 w-3.5" /> Print Report
                   </button>
@@ -2190,7 +2190,7 @@ export default function SupplierManagementPanel({
             </div>
 
             {/* Report Type Selector Buttons Grid */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 no-print">
               {[
                 { id: 'outstanding_balances', label: '1. Outstanding Balances' },
                 { id: 'payment_history', label: '2. Payment History Audit' },
@@ -2211,7 +2211,7 @@ export default function SupplierManagementPanel({
                     onClick={() => handleGenerateReport(rep.id, selectedSupplierFilter)}
                     className={`p-2.5 rounded-xl text-left text-xs transition-all cursor-pointer border ${
                       isSelected
-                        ? 'border-indigo-600 bg-indigo-50/80 dark:bg-indigo-950/80 text-indigo-900 dark:text-indigo-200 font-bold ring-2 ring-indigo-500/20'
+                        ? 'border-indigo-600 bg-indigo-50/80 dark:bg-indigo-950/80 text-indigo-900 dark:text-indigo-200 font-medium ring-2 ring-indigo-500/20'
                         : 'border-gray-200 dark:border-gray-800 bg-gray-50/60 dark:bg-gray-800/40 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
                     }`}
                   >
@@ -2223,44 +2223,71 @@ export default function SupplierManagementPanel({
 
             {/* Report Table Display */}
             {isLoadingReport ? (
-              <div className="py-12 text-center text-xs text-gray-400">
+              <div className="py-12 text-center text-xs text-gray-400 no-print">
                 <RefreshCw className="h-6 w-6 animate-spin mx-auto text-indigo-600 mb-2" />
                 Compiling management report...
               </div>
             ) : reportData ? (
-              <div className="space-y-3 pt-2">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-bold text-gray-900 dark:text-white uppercase tracking-wider">
-                    {reportData.title}
+              <div
+                id={!selectedStatementSupplier ? 'printable-report-area' : undefined}
+                className="space-y-3 pt-2 print:border-none print:p-0 print:m-0 print:bg-white print:text-black"
+              >
+                {/* Print Header for Management Report */}
+                <div className="hidden print:flex items-start justify-between border-b-2 border-indigo-600 pb-3 mb-3">
+                  <div>
+                    <h2 className="text-base font-medium tracking-tight text-black uppercase">
+                      ROPENIX INVESTMENTS LIMITED
+                    </h2>
+                    <p className="text-[10px] text-indigo-800 font-mono uppercase tracking-wider font-medium">
+                      Supplier Intelligence &bull; {reportData.title || 'Supplier Management Report'}
+                    </p>
+                  </div>
+                  <div className="text-right text-[10px] font-mono text-gray-700">
+                    <div>Generated: {new Date().toLocaleDateString('en-KE', { year: 'numeric', month: 'short', day: 'numeric' })}</div>
+                    <div>Currency: {currency}</div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between no-print">
+                  <h4 className="text-xs font-medium text-gray-900 dark:text-white uppercase tracking-wider">
+                    {reportData.title || 'Supplier Management Report'}
                   </h4>
                   <span className="text-[10px] text-gray-400 font-mono">
-                    Generated: {new Date(reportData.generated_at).toLocaleString()}
+                    Generated: {reportData.generated_at ? new Date(reportData.generated_at).toLocaleString() : new Date().toLocaleString()}
                   </span>
                 </div>
 
-                <div className="overflow-x-auto border border-gray-200 dark:border-gray-800 rounded-xl">
+                <div className="overflow-x-auto border border-gray-200 dark:border-gray-800 rounded-xl print:border-gray-300 print:rounded-none">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
-                      <tr className="border-b border-gray-200 dark:border-gray-800 bg-gray-50/80 dark:bg-gray-800/80 text-gray-600 dark:text-gray-300 font-bold text-[10.5px]">
-                        {reportData.columns.map((col, idx) => (
+                      <tr className="border-b border-gray-200 dark:border-gray-800 bg-gray-50/80 dark:bg-gray-800/80 text-gray-600 dark:text-gray-300 font-medium text-[10.5px] print:bg-gray-100 print:text-black print:border-gray-300">
+                        {(reportData.columns || []).map((col, idx) => (
                           <th key={idx} className="py-2.5 px-3">
                             {col}
                           </th>
                         ))}
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-gray-100 dark:divide-gray-800 font-medium">
-                      {reportData.rows.map((row, rIdx) => (
-                        <tr key={rIdx} className="hover:bg-gray-50 dark:hover:bg-gray-800/40">
-                          {Object.values(row).map((val, cIdx) => (
-                            <td key={cIdx} className="py-2.5 px-3 font-mono text-[11px]">
-                              {typeof val === 'number'
-                                ? (val || 0).toLocaleString()
-                                : String(val)}
-                            </td>
-                          ))}
+                    <tbody className="divide-y divide-gray-100 dark:divide-gray-800 font-medium print:divide-gray-300">
+                      {(reportData.rows || []).length === 0 ? (
+                        <tr>
+                          <td colSpan={(reportData.columns || []).length || 1} className="py-8 text-center text-xs text-gray-400 print:text-black">
+                            No records found for this reporting criteria.
+                          </td>
                         </tr>
-                      ))}
+                      ) : (
+                        (reportData.rows || []).map((row, rIdx) => (
+                          <tr key={rIdx} className="hover:bg-gray-50 dark:hover:bg-gray-800/40 print:hover:bg-transparent">
+                            {Object.values(row).map((val, cIdx) => (
+                              <td key={cIdx} className="py-2.5 px-3 font-mono text-[11px] print:text-black">
+                                {typeof val === 'number'
+                                  ? (val || 0).toLocaleString()
+                                  : String(val ?? '')}
+                              </td>
+                            ))}
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -2468,7 +2495,7 @@ export default function SupplierManagementPanel({
 
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+                <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
                   Supplier *
                 </label>
                 <select
@@ -2479,7 +2506,7 @@ export default function SupplierManagementPanel({
                   <option value="">-- Select Sourcing Supplier --</option>
                   {suppliers.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.name} ({s.company_name || s.code})
+                      {s.name}{s.company_name ? ` (${s.company_name})` : (s.code ? ` (${s.code})` : '')}
                     </option>
                   ))}
                 </select>
@@ -2777,26 +2804,74 @@ export default function SupplierManagementPanel({
       {/* MODAL: SUPPLIER STATEMENT & RUNNING BALANCE AUDIT */}
       {/* ========================================================================= */}
       {selectedStatementSupplier && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-gray-900 rounded-2xl max-w-3xl w-full p-6 border border-gray-200 dark:border-gray-800 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-start justify-between border-b border-gray-150 dark:border-gray-800 pb-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 print:static print:inset-auto print:p-0 print:m-0 print:w-full print:h-auto print:bg-transparent print:backdrop-blur-none print:overflow-visible">
+          <div
+            id="printable-supplier-statement"
+            className="bg-white dark:bg-gray-900 rounded-2xl max-w-3xl w-full p-6 border border-gray-200 dark:border-gray-800 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto print:max-h-none print:overflow-visible print:border-none print:shadow-none print:p-0 print:w-full print:max-w-full print:bg-white print:text-black"
+          >
+            {/* Official Company Header for Printable Statement */}
+            <div className="hidden print:flex items-start justify-between border-b-2 border-indigo-600 pb-4 mb-3">
               <div>
-                <span className="text-[10px] font-mono text-indigo-600 dark:text-indigo-400 font-bold block uppercase">
+                <div className="flex items-center gap-2">
+                  <div className="h-8 w-8 bg-indigo-600 text-white font-mono font-medium text-sm rounded-lg flex items-center justify-center">
+                    R
+                  </div>
+                  <div>
+                    <h1 className="text-base font-medium tracking-tight text-gray-950 uppercase">
+                      ROPENIX INVESTMENTS LIMITED
+                    </h1>
+                    <p className="text-[10px] text-indigo-700 font-mono uppercase tracking-wider font-medium">
+                      Supplier Consignment &bull; Official Statement of Account
+                    </p>
+                  </div>
+                </div>
+                <p className="text-[10px] text-gray-600 font-light mt-2 leading-relaxed">
+                  L.R. No. 209/10245, Tech Park Plaza, Nairobi, Kenya<br />
+                  <span className="text-gray-900 font-medium">KRA PIN:</span> P051234567A &bull; <span className="text-gray-900 font-medium">Email:</span> accounting@ropenix.co.ke &bull; <span className="text-gray-900 font-medium">Tel:</span> +254 700 000 000
+                </p>
+              </div>
+
+              <div className="text-right flex flex-col items-end">
+                <span className="inline-block px-2.5 py-1 rounded bg-gray-100 border border-gray-300 text-[10px] font-mono text-gray-800 uppercase font-medium mb-1.5">
+                  AUDIT LEDGER STATEMENT
+                </span>
+                <div className="text-xs font-mono text-gray-900">
+                  <span className="text-gray-500 font-light">Statement Date: </span>
+                  {new Date().toLocaleDateString('en-KE', { year: 'numeric', month: 'short', day: 'numeric' })}
+                </div>
+                <div className="text-[10.5px] font-mono text-gray-500 mt-0.5">
+                  Reference: STMT-{selectedStatementSupplier.code || selectedStatementSupplier.id.slice(0, 8).toUpperCase()}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-start justify-between border-b border-gray-150 dark:border-gray-800 pb-4 print:border-gray-300">
+              <div>
+                <span className="text-[10px] font-mono text-indigo-600 dark:text-indigo-400 font-medium block uppercase print:text-indigo-800">
                   Statement of Account &amp; Financial Ledger
                 </span>
-                <h3 className="text-base font-bold text-gray-950 dark:text-white mt-0.5">
-                  {selectedStatementSupplier.name} ({selectedStatementSupplier.company_name || selectedStatementSupplier.code})
+                <h3 className="text-base font-medium text-gray-950 dark:text-white mt-0.5 print:text-black print:text-lg">
+                  {selectedStatementSupplier.name}{selectedStatementSupplier.company_name ? ` (${selectedStatementSupplier.company_name})` : (selectedStatementSupplier.code ? ` (${selectedStatementSupplier.code})` : '')}
                 </h3>
-                <div className="text-xs text-gray-500 font-light mt-1 flex gap-4">
-                  <span>KRA PIN: {selectedStatementSupplier.tax_pin || 'P051987654Z'}</span>
-                  <span>Terms: {selectedStatementSupplier.payment_terms}</span>
+                <div className="text-xs text-gray-500 font-light mt-1 flex flex-wrap gap-x-4 gap-y-1 print:text-gray-700">
+                  <span><strong className="font-medium text-gray-700 dark:text-gray-300 print:text-black">KRA PIN:</strong> {selectedStatementSupplier.tax_pin || 'P051987654Z'}</span>
+                  <span><strong className="font-medium text-gray-700 dark:text-gray-300 print:text-black">Terms:</strong> {selectedStatementSupplier.payment_terms || 'Consignment Sale'}</span>
+                  {selectedStatementSupplier.phone && (
+                    <span><strong className="font-medium text-gray-700 dark:text-gray-300 print:text-black">Phone:</strong> {selectedStatementSupplier.phone}</span>
+                  )}
+                  {selectedStatementSupplier.email && (
+                    <span><strong className="font-medium text-gray-700 dark:text-gray-300 print:text-black">Email:</strong> {selectedStatementSupplier.email}</span>
+                  )}
+                  {(selectedStatementSupplier.mpesa_number || selectedStatementSupplier.bank_name) && (
+                    <span><strong className="font-medium text-gray-700 dark:text-gray-300 print:text-black">Disbursement:</strong> {selectedStatementSupplier.mpesa_number ? `M-PESA (${selectedStatementSupplier.mpesa_number})` : `${selectedStatementSupplier.bank_name} (${selectedStatementSupplier.bank_account_number || ''})`}</span>
+                  )}
                 </div>
               </div>
 
               <button
                 type="button"
                 onClick={() => setSelectedStatementSupplier(null)}
-                className="text-gray-400 hover:text-gray-600 cursor-pointer text-lg font-bold"
+                className="no-print text-gray-400 hover:text-gray-600 cursor-pointer text-lg font-medium"
               >
                 ✕
               </button>
@@ -2804,23 +2879,23 @@ export default function SupplierManagementPanel({
 
             {/* Financial Ledger Balance Cards */}
             <div className="grid grid-cols-3 gap-3">
-              <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-800/80 border border-gray-200 dark:border-gray-700 space-y-1">
-                <span className="text-[10px] text-gray-500 uppercase font-bold">Total Sales Cost Owed</span>
-                <div className="text-base font-bold font-mono text-gray-900 dark:text-white">
+              <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-800/80 border border-gray-200 dark:border-gray-700 space-y-1 print:bg-white print:border-gray-300">
+                <span className="text-[10px] text-gray-500 uppercase font-medium print:text-gray-700">Total Sales Cost Owed</span>
+                <div className="text-base font-medium font-mono text-gray-900 dark:text-white print:text-black">
                   {currency} {(selectedStatementSupplier?.total_cost_owed || 0).toLocaleString()}
                 </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-1">
-                <span className="text-[10px] text-emerald-800 dark:text-emerald-300 uppercase font-bold">Total Amount Paid</span>
-                <div className="text-base font-bold font-mono text-emerald-700 dark:text-emerald-400">
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-1 print:bg-white print:border-gray-300">
+                <span className="text-[10px] text-emerald-800 dark:text-emerald-300 uppercase font-medium print:text-gray-700">Total Amount Paid</span>
+                <div className="text-base font-medium font-mono text-emerald-700 dark:text-emerald-400 print:text-emerald-800">
                   {currency} {(selectedStatementSupplier?.total_amount_paid || 0).toLocaleString()}
                 </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 space-y-1">
-                <span className="text-[10px] text-rose-800 dark:text-rose-300 uppercase font-bold">Closing Balance Owed</span>
-                <div className="text-base font-bold font-mono text-rose-700 dark:text-rose-400">
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 space-y-1 print:bg-white print:border-gray-300">
+                <span className="text-[10px] text-rose-800 dark:text-rose-300 uppercase font-medium print:text-gray-700">Closing Balance Owed</span>
+                <div className="text-base font-medium font-mono text-rose-700 dark:text-rose-400 print:text-rose-800">
                   {currency} {(selectedStatementSupplier?.outstanding_balance || 0).toLocaleString()}
                 </div>
               </div>
@@ -2828,7 +2903,7 @@ export default function SupplierManagementPanel({
 
             {/* Statement Transactions Table */}
             <div className="space-y-2">
-              <span className="text-xs font-bold text-gray-900 dark:text-white block">
+              <span className="text-xs font-medium text-gray-900 dark:text-white block print:text-black">
                 Chronological Audit Ledger &amp; Running Balance
               </span>
 
@@ -2838,10 +2913,10 @@ export default function SupplierManagementPanel({
                   Loading ledger entries...
                 </div>
               ) : statementData && (statementData?.transactions?.length || 0) > 0 ? (
-                <div className="overflow-x-auto border border-gray-200 dark:border-gray-800 rounded-xl">
+                <div className="overflow-x-auto border border-gray-200 dark:border-gray-800 rounded-xl print:border-gray-300 print:rounded-none">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
-                      <tr className="border-b border-gray-200 dark:border-gray-800 bg-gray-50/80 dark:bg-gray-800/80 text-gray-600 dark:text-gray-300 font-bold text-[10.5px]">
+                      <tr className="border-b border-gray-200 dark:border-gray-800 bg-gray-50/80 dark:bg-gray-800/80 text-gray-600 dark:text-gray-300 font-medium text-[10.5px] print:bg-gray-100 print:text-black print:border-gray-300">
                         <th className="py-2 px-3">Date</th>
                         <th className="py-2 px-3">Entry Type</th>
                         <th className="py-2 px-3">Description</th>
@@ -2850,23 +2925,23 @@ export default function SupplierManagementPanel({
                         <th className="py-2 px-3 text-right">Running Balance</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-gray-100 dark:divide-gray-800 font-mono text-[11px]">
+                    <tbody className="divide-y divide-gray-100 dark:divide-gray-800 font-mono text-[11px] print:divide-gray-300">
                       {statementData.transactions.map((tx) => (
-                        <tr key={tx.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/40">
-                          <td className="py-2 px-3 text-gray-500">{new Date(tx.date).toLocaleDateString()}</td>
+                        <tr key={tx.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/40 print:hover:bg-transparent">
+                          <td className="py-2 px-3 text-gray-500 print:text-gray-800">{new Date(tx.date).toLocaleDateString()}</td>
                           <td className="py-2 px-3">
-                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-gray-100 dark:bg-gray-800">
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-gray-100 dark:bg-gray-800 print:bg-transparent print:border print:border-gray-300 print:text-black">
                               {tx.entry_type}
                             </span>
                           </td>
-                          <td className="py-2 px-3 font-sans text-gray-800 dark:text-gray-200">{tx.description}</td>
-                          <td className="py-2 px-3 text-right text-emerald-600 font-bold">
+                          <td className="py-2 px-3 font-sans text-gray-800 dark:text-gray-200 print:text-black">{tx.description}</td>
+                          <td className="py-2 px-3 text-right text-emerald-600 dark:text-emerald-400 font-medium print:text-emerald-800">
                             {tx.debit > 0 ? `${currency} ${(tx.debit || 0).toLocaleString()}` : '-'}
                           </td>
-                          <td className="py-2 px-3 text-right text-amber-600 font-bold">
+                          <td className="py-2 px-3 text-right text-amber-600 dark:text-amber-400 font-medium print:text-gray-900">
                             {tx.credit > 0 ? `${currency} ${(tx.credit || 0).toLocaleString()}` : '-'}
                           </td>
-                          <td className="py-2 px-3 text-right font-black text-gray-900 dark:text-white">
+                          <td className="py-2 px-3 text-right font-medium text-gray-900 dark:text-white print:text-black">
                             {currency} {(tx.running_balance || 0).toLocaleString()}
                           </td>
                         </tr>
@@ -2875,24 +2950,43 @@ export default function SupplierManagementPanel({
                   </table>
                 </div>
               ) : (
-                <div className="p-4 rounded-xl bg-gray-50 dark:bg-gray-800 text-center text-xs text-gray-500">
+                <div className="p-4 rounded-xl bg-gray-50 dark:bg-gray-800 text-center text-xs text-gray-500 print:bg-white print:border print:border-gray-300">
                   No individual ledger adjustments recorded outside primary intake batches.
                 </div>
               )}
             </div>
 
-            <div className="flex items-center justify-between pt-3 border-t border-gray-150 dark:border-gray-800">
+            {/* Print Sign-Off & Verification Block */}
+            <div className="hidden print:grid grid-cols-3 gap-6 pt-8 mt-6 border-t border-gray-300 text-[11px] text-gray-700">
+              <div>
+                <span className="block text-gray-500 uppercase text-[9px] font-mono mb-6">Prepared By (Accounts)</span>
+                <div className="border-b border-gray-400 w-36"></div>
+                <span className="text-[10px] text-gray-500 mt-1 block">Signature &amp; Date</span>
+              </div>
+              <div>
+                <span className="block text-gray-500 uppercase text-[9px] font-mono mb-6">Authorized By (Management)</span>
+                <div className="border-b border-gray-400 w-36"></div>
+                <span className="text-[10px] text-gray-500 mt-1 block">Signature &amp; Date</span>
+              </div>
+              <div>
+                <span className="block text-gray-500 uppercase text-[9px] font-mono mb-6">Supplier Acknowledgment</span>
+                <div className="border-b border-gray-400 w-36"></div>
+                <span className="text-[10px] text-gray-500 mt-1 block">Official Stamp &amp; Date</span>
+              </div>
+            </div>
+
+            <div className="no-print flex items-center justify-between pt-3 border-t border-gray-150 dark:border-gray-800">
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="px-3.5 py-1.5 rounded-xl border border-gray-250 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                className="px-3.5 py-1.5 rounded-xl border border-gray-250 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 text-xs font-medium flex items-center gap-1.5 cursor-pointer shadow-2xs"
               >
                 <Printer className="h-3.5 w-3.5 text-indigo-600" /> Print Statement
               </button>
               <button
                 type="button"
                 onClick={() => setSelectedStatementSupplier(null)}
-                className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+                className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium cursor-pointer"
               >
                 Close Statement
               </button>

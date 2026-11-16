@@ -171,8 +171,9 @@ export async function fetchLiveExchangeRates(): Promise<{ success: boolean; rate
 }
 
 export function convertPrice(amountInKES: number, targetCurrency: CurrencyType = 'KSh'): number {
+  const safeAmount = Number(amountInKES);
   const rate = activeExchangeRates[targetCurrency] || DEFAULT_EXCHANGE_RATES[targetCurrency] || 1;
-  return amountInKES * rate;
+  return (isNaN(safeAmount) ? 0 : safeAmount) * rate;
 }
 
 export function convertBetween(

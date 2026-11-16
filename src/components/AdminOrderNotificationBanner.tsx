@@ -192,7 +192,7 @@ export default function AdminOrderNotificationBanner({
 
       {/* Floating Real-Time Order Toast Popup (Appears when a new order arrives) */}
       {activeAlertOrder && (
-        <div className="fixed top-20 right-4 z-50 w-full max-w-md bg-white dark:bg-gray-900 border-2 border-indigo-500 dark:border-indigo-600 rounded-3xl shadow-2xl overflow-hidden animate-in slide-in-from-right duration-300">
+        <div className="fixed top-16 sm:top-20 left-3 right-3 sm:left-auto sm:right-4 z-50 w-auto sm:w-full max-w-md bg-white dark:bg-gray-900 border-2 border-indigo-500 dark:border-indigo-600 rounded-3xl shadow-2xl overflow-hidden animate-in slide-in-from-right duration-300">
           <div className="bg-slate-900 text-white p-4 flex items-center justify-between">
             <div className="flex items-center gap-2.5">
               <span className="relative flex h-3 w-3">

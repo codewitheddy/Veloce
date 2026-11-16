@@ -47,7 +47,7 @@ function cleanDescription(rawDesc: string | undefined): string {
  */
 function resolveImageUrl(imgUrl: string | undefined, baseUrl: string): string {
   if (!imgUrl || typeof imgUrl !== 'string') {
-    return `${baseUrl}/og-image.svg`;
+    return `${baseUrl}/og-image.png`;
   }
   if (imgUrl.startsWith('http://') || imgUrl.startsWith('https://')) {
     return imgUrl;

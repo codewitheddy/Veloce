@@ -140,11 +140,45 @@ export const getCategoryType = (categoryName: string = ''): CategoryClassificati
     lower.includes('apparel') ||
     lower.includes('footwear') ||
     lower.includes('shoe') ||
+    lower.includes('boot') ||
+    lower.includes('sneaker') ||
     lower.includes('shirt') ||
     lower.includes('jacket') ||
+    lower.includes('coat') ||
+    lower.includes('blazer') ||
+    lower.includes('hoodie') ||
+    lower.includes('t-shirt') ||
+    lower.includes('tee') ||
+    lower.includes('polo') ||
+    lower.includes('short') ||
     lower.includes('dress') ||
     lower.includes('trousers') ||
-    lower.includes('pants')
+    lower.includes('pants') ||
+    lower.includes('denim') ||
+    lower.includes('jeans') ||
+    lower.includes('fashion') ||
+    lower.includes('women') ||
+    lower.includes('woman') ||
+    lower.includes('men') ||
+    lower.includes('man') ||
+    lower.includes('male') ||
+    lower.includes('gent') ||
+    lower.includes('boy') ||
+    lower.includes('girl') ||
+    lower.includes('kid') ||
+    lower.includes('child') ||
+    lower.includes('baby') ||
+    lower.includes('toddler') ||
+    lower.includes('custom made') ||
+    lower.includes('custom-made') ||
+    lower.includes('tailor') ||
+    lower.includes('bespoke') ||
+    lower.includes('suit') ||
+    lower.includes('skirt') ||
+    lower.includes('gown') ||
+    lower.includes('attire') ||
+    lower.includes('garment') ||
+    lower.includes('outfit')
   ) {
     return 'clothing';
   }
@@ -560,12 +594,263 @@ export const getProductDiscountInfo = (product: Product | any, variant?: any): P
   };
 };
 
+export interface UnifiedVariationValue {
+  id: string;
+  name: string;
+  hexColor?: string;
+  hexCode?: string;
+}
+
+export interface UnifiedVariationGroup {
+  id: string;
+  name: string;
+  key: string;
+  isColor: boolean;
+  values: UnifiedVariationValue[];
+}
+
 /**
- * Check if a product explicitly has variants enabled
+ * Normalizes and merges all variation sources on a product (`options`, `variantMatrix`,
+ * `variants`, `variations`, `colorOptions`, `availableSizes`, and category fallbacks)
+ * into a single deduplicated list of variation groups.
+ */
+export const getUnifiedProductVariationGroups = (
+  product: Product | null | undefined,
+  includeCategoryFallback: boolean = false
+): UnifiedVariationGroup[] => {
+  if (!product) return [];
+  const anyProd = product as any;
+
+  const parseMaybeArray = (input: any): any[] => {
+    if (Array.isArray(input)) return input;
+    if (typeof input === 'string' && input.trim().startsWith('[')) {
+      try {
+        const parsed = JSON.parse(input);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  };
+
+  const rawMatrix = parseMaybeArray(anyProd.variantMatrix || anyProd.variant_matrix || anyProd.variants);
+  const hasRealMatrix = rawMatrix.length > 0 && rawMatrix.some((v: any) => v && v.attributes && Object.keys(v.attributes).length > 0);
+
+  const explicitDisabled = (
+    anyProd.hasVariants === false ||
+    anyProd.has_variants === false ||
+    anyProd.hasVariants === 0 ||
+    anyProd.has_variants === 0 ||
+    anyProd.hasVariants === 'false' ||
+    anyProd.has_variants === 'false'
+  );
+
+  if (explicitDisabled && !hasRealMatrix) {
+    return [];
+  }
+
+  const catType = getCategoryType(anyProd.category || '');
+  const isFood = catType === 'food' || String(anyProd.name || '').toLowerCase().includes('pepero');
+
+  // Food products without custom variant attributes must not have apparel variation groups
+  if (isFood && !hasRealMatrix) {
+    return [];
+  }
+
+  const groupsMap = new Map<string, UnifiedVariationGroup>();
+
+  const ensureGroup = (rawName: string): UnifiedVariationGroup => {
+    const cleanName = String(rawName || 'Option').trim();
+    const key = cleanName.toLowerCase().replace(/\s+/g, '_');
+    const lookupKey = key === 'colour' ? 'color' : key;
+    if (!groupsMap.has(lookupKey)) {
+      const isColor = lookupKey === 'color' || lookupKey.includes('color') || lookupKey.includes('colour') || lookupKey === 'shade';
+      groupsMap.set(lookupKey, {
+        id: `opt-${lookupKey}`,
+        name: cleanName.charAt(0).toUpperCase() + cleanName.slice(1),
+        key: lookupKey,
+        isColor,
+        values: [],
+      });
+    }
+    return groupsMap.get(lookupKey)!;
+  };
+
+  const addValueToGroup = (group: UnifiedVariationGroup, rawVal: any) => {
+    if (rawVal === null || rawVal === undefined) return;
+    const valName = typeof rawVal === 'string'
+      ? rawVal.trim()
+      : String(rawVal.name ?? rawVal.value ?? rawVal.label ?? '').trim();
+    if (!valName) return;
+    if (group.values.some((v) => v.name.toLowerCase() === valName.toLowerCase())) return;
+
+    const rawHex = typeof rawVal === 'object' ? (rawVal.hexColor || rawVal.hexCode || rawVal.hex_code) : undefined;
+    group.values.push({
+      id: (typeof rawVal === 'object' && rawVal.id) ? String(rawVal.id) : `${group.key}-${valName.toLowerCase().replace(/\s+/g, '-')}`,
+      name: valName,
+      hexColor: rawHex,
+      hexCode: rawHex,
+    });
+  };
+
+  // 1. `product.options` (Only read if not food or if real matrix exists)
+  if (!isFood || hasRealMatrix) {
+    const rawOptions = parseMaybeArray(anyProd.options);
+    rawOptions.forEach((opt: any) => {
+      if (!opt || typeof opt !== 'object') return;
+      const optName = opt.name || opt.label;
+      if (!optName) return;
+      const vals = parseMaybeArray(opt.values ?? opt.options);
+      if (vals.length === 0) return;
+      const group = ensureGroup(optName);
+      vals.forEach((v: any) => addValueToGroup(group, v));
+    });
+  }
+
+  // 2. `product.variantMatrix` / `product.variants`
+  rawMatrix.forEach((v: any) => {
+    if (!v || typeof v !== 'object') return;
+    if (v.attributes && typeof v.attributes === 'object') {
+      Object.entries(v.attributes).forEach(([attrKey, attrVal]) => {
+        if (!attrKey || !attrVal) return;
+        const group = ensureGroup(attrKey);
+        addValueToGroup(group, attrVal);
+      });
+    } else if (v.name && v.value) {
+      const group = ensureGroup(v.name);
+      addValueToGroup(group, v.value);
+    }
+  });
+
+  // 3. `product.variations` (Only read if not food or if real matrix exists)
+  if (!isFood || hasRealMatrix) {
+    const rawVariations = parseMaybeArray(anyProd.variations);
+    rawVariations.forEach((v: any) => {
+      if (!v || typeof v !== 'object') return;
+      const varName = v.name || v.label;
+      if (!varName) return;
+      const vals = parseMaybeArray(v.options ?? v.values);
+      if (vals.length === 0) return;
+      const group = ensureGroup(varName);
+      vals.forEach((optVal: any) => addValueToGroup(group, optVal));
+    });
+  }
+
+  // 4. `product.colorOptions` / `product.color_options` (Excluded for food)
+  if (!isFood) {
+    const rawColors = parseMaybeArray(anyProd.colorOptions || anyProd.color_options);
+    if (rawColors.length > 0) {
+      const group = ensureGroup('Color');
+      rawColors.forEach((c: any) => addValueToGroup(group, c));
+    }
+  }
+
+  // 5. `product.availableSizes` / `product.available_sizes` (Excluded for food)
+  if (!isFood) {
+    const rawSizes = parseMaybeArray(anyProd.availableSizes || anyProd.available_sizes);
+    if (rawSizes.length > 0) {
+      const group = ensureGroup('Size');
+      rawSizes.forEach((s: any) => addValueToGroup(group, s));
+    }
+  }
+
+  // 6. Specifications fallback for Sizes / Colors if entered in spec table (Excluded for food)
+  if (!isFood) {
+    const rawSpecs = parseMaybeArray(anyProd.specifications || anyProd.specs);
+    rawSpecs.forEach((sp: any) => {
+      if (!sp || typeof sp !== 'object') return;
+      const k = String(sp.key || sp.label || '').trim().toLowerCase();
+      const valStr = String(sp.value || '').trim();
+      if (!valStr) return;
+      if (k === 'available sizes' || k === 'sizes' || k === 'size') {
+        const parts = valStr.split(/[,/|]+/).map((s) => s.trim()).filter(Boolean);
+        if (parts.length > 1) {
+          const group = ensureGroup('Size');
+          parts.forEach((p) => addValueToGroup(group, p));
+        }
+      } else if (k === 'color options' || k === 'colors' || k === 'colours' || k === 'available colors') {
+        const parts = valStr.split(/[,/|]+/).map((s) => s.trim()).filter(Boolean);
+        if (parts.length > 1) {
+          const group = ensureGroup('Color');
+          parts.forEach((p) => addValueToGroup(group, p));
+        }
+      }
+    });
+  }
+
+  const nonEmptyGroups = Array.from(groupsMap.values()).filter((g) => g.values.length > 0);
+  if (nonEmptyGroups.length > 0) {
+    return nonEmptyGroups;
+  }
+
+  // 7. Fashion / Apparel category fallback (matching ProductCard behavior so PDP & cards stay consistent)
+  if (includeCategoryFallback) {
+    const cat = String(anyProd.category || '').toLowerCase();
+    const sub = String(anyProd.subcategory || anyProd.subcategoryId || '').toLowerCase();
+    const nameLower = String(anyProd.name || '').toLowerCase();
+    const tagsArr = Array.isArray(anyProd.tags) ? anyProd.tags.map((t: any) => String(t).toLowerCase()) : [];
+    const combinedText = `${cat} ${sub} ${nameLower} ${tagsArr.join(' ')}`;
+
+    const isShoe =
+      combinedText.includes('shoe') ||
+      combinedText.includes('sneaker') ||
+      combinedText.includes('boot') ||
+      combinedText.includes('loafer') ||
+      combinedText.includes('sandal') ||
+      combinedText.includes('heel') ||
+      combinedText.includes('footwear');
+
+    const isFashionApparel =
+      cat.includes('fashion') ||
+      cat.includes('women') ||
+      cat.includes('men') ||
+      cat.includes('apparel') ||
+      cat.includes('clothing') ||
+      cat.includes('wear') ||
+      combinedText.includes('hoodie') ||
+      combinedText.includes('dress') ||
+      combinedText.includes('jacket') ||
+      combinedText.includes('coat') ||
+      combinedText.includes('shirt') ||
+      combinedText.includes('t-shirt') ||
+      combinedText.includes('tee') ||
+      combinedText.includes('trouser') ||
+      combinedText.includes('pant') ||
+      combinedText.includes('jean') ||
+      combinedText.includes('sweater') ||
+      combinedText.includes('knit') ||
+      combinedText.includes('skirt') ||
+      combinedText.includes('suit') ||
+      combinedText.includes('blazer');
+
+    if (isShoe) {
+      const shoeGroup = ensureGroup('Size');
+      ['39', '40', '41', '42', '43', '44'].forEach((sz) => addValueToGroup(shoeGroup, sz));
+      return [shoeGroup];
+    }
+
+    if (isFashionApparel) {
+      const sizeGroup = ensureGroup('Size');
+      ['XS', 'S', 'M', 'L', 'XL'].forEach((sz) => addValueToGroup(sizeGroup, sz));
+      return [sizeGroup];
+    }
+  }
+
+  return [];
+};
+
+/**
+ * Check if a product explicitly or implicitly has variants enabled
  */
 export const checkProductHasVariants = (product: Product | null | undefined): boolean => {
   if (!product) return false;
   const anyProd = product as any;
+
+  const rawMatrix = Array.isArray(anyProd.variantMatrix || anyProd.variant_matrix) ? (anyProd.variantMatrix || anyProd.variant_matrix) : [];
+  const hasRealMatrix = rawMatrix.some((v: any) => v && v.attributes && Object.keys(v.attributes).length > 0);
+
+  // Explicit false checks must strictly be respected first
   if (
     anyProd.hasVariants === false ||
     anyProd.has_variants === false ||
@@ -574,8 +859,21 @@ export const checkProductHasVariants = (product: Product | null | undefined): bo
     anyProd.hasVariants === 'false' ||
     anyProd.has_variants === 'false'
   ) {
-    return false;
+    return hasRealMatrix;
   }
+
+  const catType = getCategoryType(anyProd.category || '');
+  const isFood = catType === 'food' || String(anyProd.name || '').toLowerCase().includes('pepero');
+  if (isFood) {
+    return hasRealMatrix;
+  }
+
+  // Check if actual variation groups exist on the product
+  const unifiedGroups = getUnifiedProductVariationGroups(product, false);
+  if (unifiedGroups.length > 0) {
+    return true;
+  }
+
   return Boolean(
     anyProd.hasVariants === true ||
     anyProd.has_variants === true ||
@@ -605,16 +903,59 @@ export const resolveProductVariant = (product: Product | null | undefined, selec
   return exact || matrix[0];
 };
 
+export const normalizeImageUrl = (url: string | null | undefined): string => {
+  if (!url || typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  const uploadsMatch = trimmed.match(/\/uploads\/([^?#]+)/i);
+  if (uploadsMatch && uploadsMatch[1]) {
+    return `/uploads/${uploadsMatch[1].toLowerCase()}`;
+  }
+  try {
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      const parsed = new URL(trimmed);
+      return `${parsed.host.toLowerCase()}${parsed.pathname.replace(/\/+$/, '').toLowerCase()}`;
+    }
+  } catch {
+    // fallback
+  }
+  return trimmed.split('?')[0].split('#')[0].replace(/\/+$/, '').toLowerCase();
+};
+
+export const dedupeUrls = (urls: (string | null | undefined)[]): string[] => {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of urls) {
+    if (!raw || typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = normalizeImageUrl(trimmed);
+    if (key && !seen.has(key)) {
+      seen.add(key);
+      result.push(trimmed);
+    } else if (!key && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      result.push(trimmed);
+    }
+  }
+  return result;
+};
+
 /**
  * Resolve color-specific image gallery with fallback to general product images
  */
 export const getProductColorImages = (product: Product | null | undefined, colorName?: string): string[] => {
   if (!product) return [];
+  const mainImg = product.imageUrl || (product as any).image_url || '';
+  const productImgs = Array.isArray(product.images)
+    ? product.images
+    : (Array.isArray((product as any).gallery_images) ? (product as any).gallery_images : []);
+
   if (!checkProductHasVariants(product)) {
-    if (product.images && product.images.length > 0) {
-      return product.images;
+    if (productImgs.length > 0) {
+      return dedupeUrls([mainImg, ...productImgs]);
     }
-    return product.imageUrl ? [product.imageUrl] : [];
+    return mainImg ? [mainImg] : [];
   }
   const colorMap = product.colorImages || (product as any).color_images || {};
   if (colorName) {
@@ -626,13 +967,13 @@ export const getProductColorImages = (product: Product | null | undefined, color
         if (b.is_primary) return 1;
         return (a.position ?? 0) - (b.position ?? 0);
       });
-      return sorted.map((img) => img.url).filter(Boolean);
+      return dedupeUrls(sorted.map((img) => img.url));
     }
   }
-  if (product.images && product.images.length > 0) {
-    return product.images;
+  if (productImgs.length > 0) {
+    return dedupeUrls([mainImg, ...productImgs]);
   }
-  return product.imageUrl ? [product.imageUrl] : [];
+  return mainImg ? [mainImg] : [];
 };
 
 export const COLOR_HEX_MAP: Record<string, string> = {

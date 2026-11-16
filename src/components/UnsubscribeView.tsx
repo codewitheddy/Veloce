@@ -161,7 +161,7 @@ export const UnsubscribeView: React.FC<UnsubscribeViewProps> = ({ initialEmail, 
   };
 
   return (
-    <div className="min-h-[80vh] flex items-center justify-center p-4 bg-gray-50/50">
+    <div className="min-h-[80vh] flex items-center justify-center p-4 bg-white">
       <div className="w-full max-w-md bg-white rounded-2xl border border-gray-100 shadow-xl overflow-hidden animate-fade-in">
         {/* Header Banner */}
         <div className="bg-slate-900 text-white p-6 relative">

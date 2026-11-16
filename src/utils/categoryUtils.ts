@@ -9,7 +9,7 @@ export const DEFAULT_CATEGORY_OBJECTS: Category[] = [
     slug: 'electronics',
     parentId: null,
     description: 'Smartphones, Audio, Computing and Smart Tech',
-    imageUrl: 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=600',
+    imageUrl: 'https://images.unsplash.com/photo-1526738549149-8e07eca6c147?auto=format&fit=crop&w=1400&q=90',
     status: 'Active',
     displayOrder: 1,
     previousSlugs: [],
@@ -22,7 +22,7 @@ export const DEFAULT_CATEGORY_OBJECTS: Category[] = [
     slug: 'fashion',
     parentId: null,
     description: 'Men & Women Apparel, Shoes, and Accessories',
-    imageUrl: 'https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=600',
+    imageUrl: 'https://images.unsplash.com/photo-1490481651871-ab68de25d43d?auto=format&fit=crop&w=1400&q=90',
     status: 'Active',
     displayOrder: 2,
     previousSlugs: [],
@@ -35,7 +35,7 @@ export const DEFAULT_CATEGORY_OBJECTS: Category[] = [
     slug: 'home-living',
     parentId: null,
     description: 'Furniture, Decor, Kitchen and Smart Appliances',
-    imageUrl: 'https://images.unsplash.com/photo-1555041469-a586c61ea9bc?w=600',
+    imageUrl: 'https://images.unsplash.com/photo-1618221195710-dd6b41faaea6?auto=format&fit=crop&w=1400&q=90',
     status: 'Active',
     displayOrder: 3,
     previousSlugs: [],
@@ -48,7 +48,7 @@ export const DEFAULT_CATEGORY_OBJECTS: Category[] = [
     slug: 'beauty-fragrances',
     parentId: null,
     description: 'Skincare, Makeup, Perfumes and Personal Care',
-    imageUrl: 'https://images.unsplash.com/photo-1522335789203-aabd1fc54bc9?w=600',
+    imageUrl: 'https://images.unsplash.com/photo-1596462502278-27bfdc403348?auto=format&fit=crop&w=1400&q=90',
     status: 'Active',
     displayOrder: 4,
     previousSlugs: [],
@@ -61,7 +61,7 @@ export const DEFAULT_CATEGORY_OBJECTS: Category[] = [
     slug: 'sports-outdoor',
     parentId: null,
     description: 'Fitness Gear, Activewear, and Equipment',
-    imageUrl: 'https://images.unsplash.com/photo-1517838277536-f5f99be501cd?w=600',
+    imageUrl: 'https://images.unsplash.com/photo-1517838277536-f5f99be501cd?auto=format&fit=crop&w=1400&q=90',
     status: 'Active',
     displayOrder: 5,
     previousSlugs: [],
@@ -74,14 +74,88 @@ export const DEFAULT_CATEGORY_OBJECTS: Category[] = [
     slug: 'food-beverages',
     parentId: null,
     description: 'Gourmet Snacks, Organic Groceries, and Beverages',
-    imageUrl: 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=600',
+    imageUrl: 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=1400&q=90',
     status: 'Active',
     displayOrder: 6,
     previousSlugs: [],
     productCount: 0,
     createdAt: new Date().toISOString(),
   },
+  {
+    id: 'cat-7',
+    name: 'Accessories',
+    slug: 'accessories',
+    parentId: null,
+    description: 'Leather bags, belts, sunglasses, and daily carriers',
+    imageUrl: 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=1400&q=90',
+    status: 'Active',
+    displayOrder: 7,
+    previousSlugs: [],
+    productCount: 0,
+    createdAt: new Date().toISOString(),
+  },
+  {
+    id: 'cat-8',
+    name: 'Shoes & Footwear',
+    slug: 'shoes-footwear',
+    parentId: null,
+    description: 'Luxury loafers, sneakers, boots, and statement footwear',
+    imageUrl: 'https://images.unsplash.com/photo-1542291026-7eec264c27ff?auto=format&fit=crop&w=1400&q=90',
+    status: 'Active',
+    displayOrder: 8,
+    previousSlugs: [],
+    productCount: 0,
+    createdAt: new Date().toISOString(),
+  },
+  {
+    id: 'cat-9',
+    name: 'Watches & Jewelry',
+    slug: 'watches-jewelry',
+    parentId: null,
+    description: 'Chronographs, automatic timepieces, and artisan jewelry',
+    imageUrl: 'https://images.unsplash.com/photo-1524805444758-089113d48a6d?auto=format&fit=crop&w=1400&q=90',
+    status: 'Active',
+    displayOrder: 9,
+    previousSlugs: [],
+    productCount: 0,
+    createdAt: new Date().toISOString(),
+  },
+  {
+    id: 'cat-10',
+    name: 'Streetwear',
+    slug: 'streetwear',
+    parentId: null,
+    description: 'Oversized silhouettes, limited drops, and graphic pieces',
+    imageUrl: 'https://images.unsplash.com/photo-1509631179647-0177331693ae?auto=format&fit=crop&w=1400&q=90',
+    status: 'Active',
+    displayOrder: 10,
+    previousSlugs: [],
+    productCount: 0,
+    createdAt: new Date().toISOString(),
+  },
 ];
+
+/**
+ * Ensures category images avoid downsampling or degraded quality.
+ * Upgrades Unsplash URLs to high-resolution (1400px, 90% quality) and preserves CDN fidelity.
+ */
+export function ensureHighQualityCategoryImage(url: string): string {
+  if (!url || typeof url !== 'string') return url;
+
+  // Local uploads: serve clean static WebP path directly
+  if (url.includes('/uploads/')) {
+    const clean = url.split('?')[0].split('#')[0];
+    return clean.replace(/\.(png|jpe?g)$/i, '.webp');
+  }
+
+  // Unsplash: upgrade any low-res w=600 or missing quality params to crystal-clear high fidelity
+  if (url.includes('images.unsplash.com')) {
+    const base = url.split('?')[0];
+    return `${base}?auto=format&fit=crop&w=1400&q=90`;
+  }
+
+  return url;
+}
 
 const STORAGE_KEY_CATEGORIES = 'veloce_categories_v2';
 const STORAGE_KEY_AUDIT_LOGS = 'veloce_category_audit_logs';
@@ -214,12 +288,31 @@ export function loadCategoriesFromStorage(): Category[] {
 export function saveCategoriesToStorage(categories: Category[]) {
   try {
     lastCategoriesFetchTimestamp = Date.now();
+
+    // Deduplicate array by name and slug to guarantee storage integrity (keeping newest/most recently modified)
+    const seenNames = new Set<string>();
+    const seenSlugs = new Set<string>();
+    const deduplicatedReversed: Category[] = [];
+    for (let i = categories.length - 1; i >= 0; i--) {
+      const cat = categories[i];
+      const nameKey = (cat.name || '').trim().toLowerCase();
+      const slugKey = (cat.slug || '').trim().toLowerCase();
+      if (!nameKey) continue;
+      if (seenNames.has(nameKey) || (slugKey && seenSlugs.has(slugKey))) {
+        continue;
+      }
+      seenNames.add(nameKey);
+      if (slugKey) seenSlugs.add(slugKey);
+      deduplicatedReversed.push(cat);
+    }
+    const cleanCategories = deduplicatedReversed.reverse();
+
     try {
-      localStorage.setItem(STORAGE_KEY_CATEGORIES, JSON.stringify(categories));
+      localStorage.setItem(STORAGE_KEY_CATEGORIES, JSON.stringify(cleanCategories));
     } catch (quotaErr) {
       console.warn('[CategoryUtils] localStorage quota exceeded, saving lightweight category payload without large images:', quotaErr);
       // Strip large image data for localStorage cache to prevent quota exceeded errors
-      const safeCategories = categories.map((c) => ({
+      const safeCategories = cleanCategories.map((c) => ({
         ...c,
         imageUrl: c.imageUrl && c.imageUrl.startsWith('data:') && c.imageUrl.length > 5000 ? '' : c.imageUrl,
       }));
@@ -230,12 +323,12 @@ export function saveCategoriesToStorage(categories: Category[]) {
       }
     }
 
-    const uniqueNames = Array.from(new Set(categories.map((c) => c.name)));
+    const uniqueNames = Array.from(new Set(cleanCategories.map((c) => c.name)));
     try {
       localStorage.setItem('veloce_custom_categories', JSON.stringify(uniqueNames));
     } catch {}
 
-    if (categories.length === 0) {
+    if (cleanCategories.length === 0) {
       localStorage.setItem('veloce_categories_cleared', 'true');
     } else {
       localStorage.removeItem('veloce_categories_cleared');
@@ -243,11 +336,11 @@ export function saveCategoriesToStorage(categories: Category[]) {
 
     // Broadcast category update event
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('veloce_categories_updated', { detail: categories }));
+      window.dispatchEvent(new CustomEvent('veloce_categories_updated', { detail: cleanCategories }));
     }
 
     // Background sync to backend API (Node server / Django backend)
-    categoriesApi.bulkSyncCategories(categories).catch((err) => {
+    categoriesApi.bulkSyncCategories(cleanCategories).catch((err) => {
       console.warn('[CategoryUtils] Background backend bulkSync failed:', err);
     });
   } catch (err) {
@@ -369,30 +462,43 @@ export function isCategoryActiveInHierarchy(categories: Category[], categoryIden
 }
 
 /**
- * Validate uniqueness of category name at its parent level
+ * Validate uniqueness of category name and slug across the catalog
  */
 export function validateCategoryUniqueness(
   categories: Category[],
   name: string,
   parentId: string | null = null,
-  excludeCategoryId?: string
+  excludeCategoryId?: string,
+  slug?: string
 ): { isValid: boolean; errorMessage?: string } {
   const trimmed = name.trim();
   if (!trimmed) {
     return { isValid: false, errorMessage: 'Category name cannot be empty.' };
   }
 
-  const siblings = categories.filter(
-    (c) => (c.parentId || null) === (parentId || null) && c.id !== excludeCategoryId
+  // 1. Strict duplicate name check across all categories (case-insensitive)
+  const duplicateName = categories.find(
+    (c) => c.id !== excludeCategoryId && c.name && c.name.trim().toLowerCase() === trimmed.toLowerCase()
   );
-
-  const duplicate = siblings.find((s) => s.name.toLowerCase() === trimmed.toLowerCase());
-  if (duplicate) {
-    const levelName = parentId ? 'within this parent category' : 'at top-level';
+  if (duplicateName) {
     return {
       isValid: false,
-      errorMessage: `A category named "${trimmed}" already exists ${levelName}.`,
+      errorMessage: `A category named "${trimmed}" already exists. Duplicate category names are not permitted.`,
     };
+  }
+
+  // 2. Strict duplicate slug check across all categories if slug provided
+  if (slug) {
+    const trimmedSlug = slug.trim().toLowerCase();
+    const duplicateSlug = categories.find(
+      (c) => c.id !== excludeCategoryId && c.slug && c.slug.trim().toLowerCase() === trimmedSlug
+    );
+    if (duplicateSlug) {
+      return {
+        isValid: false,
+        errorMessage: `URL slug "${trimmedSlug}" is already in use by category "${duplicateSlug.name}". Please choose a unique slug.`,
+      };
+    }
   }
 
   return { isValid: true };

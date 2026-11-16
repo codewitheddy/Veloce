@@ -128,6 +128,42 @@ export const DEFAULT_SITE_SETTINGS: Record<string, any> = {
       { role: 'Fulfillment Operator', permissions: ['orders', 'shipping'] },
       { role: 'Content Editor', permissions: ['products', 'content', 'hero_banners'] }
     ]
+  },
+  size_guide: {
+    women: [
+      { uk: 'XS / 6',   us: 'XS / 2',   eu: 'XS / 34',  bust: '31" | 79cm',  waist: '24" | 62cm',  hip: '34" | 86cm' },
+      { uk: 'S / 8',    us: 'S / 4',    eu: 'S / 36',   bust: '33" | 84cm',  waist: '26" | 67cm',  hip: '36" | 91cm' },
+      { uk: 'S / 10',   us: 'S / 6',    eu: 'S / 38',   bust: '35" | 89cm',  waist: '28" | 72cm',  hip: '38" | 96cm' },
+      { uk: 'M / 12',   us: 'M / 8',    eu: 'M / 40',   bust: '37" | 94cm',  waist: '30" | 77cm',  hip: '40" | 101cm' },
+      { uk: 'M / 14',   us: 'M / 10',   eu: 'M / 42',   bust: '39" | 99cm',  waist: '32" | 82cm',  hip: '42" | 106cm' },
+      { uk: 'L / 16',   us: 'L / 12',   eu: 'L / 44',   bust: '41" | 104cm', waist: '34" | 87cm',  hip: '44" | 111cm' },
+      { uk: 'L / 18',   us: 'L / 14',   eu: 'L / 46',   bust: '43" | 109cm', waist: '36" | 92cm',  hip: '46" | 116cm' },
+      { uk: 'XL / 20',  us: 'XL / 16',  eu: 'XL / 48',  bust: '45" | 114cm', waist: '38" | 97cm',  hip: '48" | 121cm' },
+      { uk: 'XXL / 22', us: 'XXL / 18', eu: 'XXL / 50', bust: '47" | 119cm', waist: '40" | 102cm', hip: '50" | 126cm' },
+      { uk: 'XXXL / 24',us: 'XXXL / 20',eu: 'XXXL / 52', bust: '49" | 124cm', waist: '42" | 107cm', hip: '52" | 131cm' },
+    ],
+    men: [
+      { uk: 'XS (34)',  us: 'XS (34)',  eu: 'XS (44)',  chest: '34" | 86cm',  waist: '28" | 71cm',  hip: '35" | 89cm',  collar: '14.5" | 37cm' },
+      { uk: 'S (36)',   us: 'S (36)',   eu: 'S (46)',   chest: '36" | 91cm',  waist: '30" | 76cm',  hip: '37" | 94cm',  collar: '15" | 38cm' },
+      { uk: 'M (38)',   us: 'M (38)',   eu: 'M (48)',   chest: '38" | 97cm',  waist: '32" | 81cm',  hip: '39" | 99cm',  collar: '15.5" | 39cm' },
+      { uk: 'L (40)',   us: 'L (40)',   eu: 'L (50)',   chest: '40" | 102cm', waist: '34" | 86cm',  hip: '41" | 104cm', collar: '16" | 41cm' },
+      { uk: 'XL (42)',  us: 'XL (42)',  eu: 'XL (52)',  chest: '42" | 107cm', waist: '36" | 91cm',  hip: '43" | 109cm', collar: '16.5" | 42cm' },
+      { uk: 'XXL (44)', us: 'XXL (44)', eu: 'XXL (54)', chest: '44" | 112cm', waist: '38" | 97cm',  hip: '45" | 114cm', collar: '17" | 43cm' },
+      { uk: 'XXXL (46)',us: 'XXXL (46)',eu: 'XXXL (56)', chest: '46" | 117cm', waist: '40" | 102cm', hip: '47" | 119cm', collar: '17.5" | 44.5cm' },
+    ],
+    trousers: [
+      { length: 'Short', measurement: '27" | 68cm' },
+      { length: 'Regular', measurement: '29" | 74cm' },
+      { length: 'Long', measurement: '31" | 79cm' },
+    ],
+    instructions: {
+      bust: 'Measure around the fullest part of your bust, ensuring you are wearing a well-fitting bra and that tape measure is flat.',
+      waist: 'Measure the narrowest part of your waist, just above your navel.',
+      hips: 'Measure the fullest part of your hips.',
+      insideLeg: 'Measure from the top of the inner thigh to the ankle.',
+      conciergeEmail: 'care@ropenix.co.ke',
+      conciergePhone: '+254 182 180 965',
+    },
   }
 };
 
@@ -393,6 +429,9 @@ router.post('/backups/create', requireAdmin, async (req: Request, res: Response)
     const backups = await getSqliteBackups();
     backups.unshift(snapshot);
     await saveSqliteBackups(backups);
+    const now = Date.now();
+    await setAppSetting('last_database_backup_time', now);
+    await setAppSetting('last_database_backup_at', snapshot.created_at);
 
     res.status(201).json({ success: true, snapshot });
   } catch (err: unknown) {

@@ -22,7 +22,9 @@ declare global {
 }
 
 export const GA_MEASUREMENT_ID = 'G-XY15BE6DS1';
-export const META_PIXEL_ID = '1146121417764208';
+export const META_PIXEL_ID =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_META_PIXEL_ID) ||
+  '1146121417764208';
 export const GA_CURRENCY = 'KES';
 
 /**
@@ -72,7 +74,9 @@ export function trackEvent(name: string, params: Record<string, any> = {}): void
 }
 
 /**
- * SPA Page View tracking event
+ * SPA Page View tracking event for GA4.
+ * Note: Meta Pixel PageView is handled exclusively by index.html (first load)
+ * and MetaPixelTracker.tsx (subsequent SPA route transitions) to avoid duplicate events.
  */
 export function trackPageView(page_path?: string, page_title?: string, page_location?: string): void {
   if (typeof window === 'undefined') return;
@@ -91,9 +95,6 @@ export function trackPageView(page_path?: string, page_title?: string, page_loca
     page_location: location,
     page_title: title,
   });
-
-  // Track Meta Pixel standard PageView event
-  trackMetaEvent('PageView');
 }
 
 export interface GA4Item {
@@ -185,11 +186,12 @@ export function trackViewItem(
   // Meta Pixel ViewContent
   trackMetaEvent('ViewContent', {
     content_name: product.name ?? product.title ?? 'Product',
-    content_category: product.category,
+    content_category: product.category || 'General',
     content_ids: [prodId],
     content_type: 'product',
     value: price,
     currency: GA_CURRENCY,
+    contents: [{ id: prodId, quantity: 1, item_price: price }],
   });
 }
 
@@ -216,11 +218,14 @@ export function trackAddToCart(
   // Meta Pixel AddToCart
   trackMetaEvent('AddToCart', {
     content_name: product.name ?? product.title ?? 'Product',
-    content_category: product.category,
+    content_category: product.category || 'General',
     content_ids: [prodId],
     content_type: 'product',
     value: price * qty,
     currency: GA_CURRENCY,
+    quantity: qty,
+    num_items: qty,
+    contents: [{ id: prodId, quantity: qty, item_price: price }],
   });
 }
 
@@ -272,7 +277,47 @@ export function trackViewCart(
 }
 
 /**
- * 6. begin_checkout
+ * Meta Pixel InitiateCheckout Event
+ * Params: content_ids (array of cart item ids), num_items, value (cart total), currency
+ */
+export function trackInitiateCheckout(
+  cartItems: Array<any>,
+  totalValue?: number
+): void {
+  if (!cartItems || cartItems.length === 0) return;
+
+  const itemIds = cartItems
+    .filter(Boolean)
+    .map((ci) => String((ci.product || ci)?.id ?? (ci.product || ci)?.productId ?? 'item'));
+  const numItems = cartItems.reduce((acc, ci) => acc + (Number(ci.quantity) || 1), 0);
+
+  const calculatedTotal = cartItems.reduce((acc, ci) => {
+    const prod = ci.product || ci;
+    return acc + (Number(prod?.price) || 0) * (Number(ci.quantity) || 1);
+  }, 0);
+
+  const val = totalValue !== undefined ? Number(totalValue) : calculatedTotal;
+
+  const contents = cartItems.filter(Boolean).map((ci) => {
+    const prod = ci.product || ci;
+    const pid = String(prod?.id ?? ci.productId ?? 'item');
+    const pPrice = Number(prod?.price ?? ci.price) || 0;
+    const qty = Number(ci.quantity) || 1;
+    return { id: pid, quantity: qty, item_price: pPrice };
+  });
+
+  trackMetaEvent('InitiateCheckout', {
+    content_ids: itemIds,
+    content_type: 'product',
+    num_items: numItems,
+    value: val,
+    currency: GA_CURRENCY,
+    contents,
+  });
+}
+
+/**
+ * 6. begin_checkout (GA4 + Meta Pixel InitiateCheckout)
  */
 export function trackBeginCheckout(
   cartItems: Array<any>,
@@ -292,23 +337,16 @@ export function trackBeginCheckout(
     return acc + (Number(prod?.price) || 0) * (Number(ci.quantity) || 1);
   }, 0);
 
+  const val = totalValue !== undefined ? Number(totalValue) : calculatedTotal;
+
   trackEvent('begin_checkout', {
     currency: GA_CURRENCY,
-    value: totalValue !== undefined ? Number(totalValue) : calculatedTotal,
+    value: val,
     items,
   });
 
-  // Meta Pixel InitiateCheckout
-  const itemIds = cartItems
-    .filter(Boolean)
-    .map((ci) => String((ci.product || ci)?.id ?? (ci.product || ci)?.productId ?? 'item'));
-  trackMetaEvent('InitiateCheckout', {
-    content_ids: itemIds,
-    content_type: 'product',
-    num_items: cartItems.length,
-    value: totalValue !== undefined ? Number(totalValue) : calculatedTotal,
-    currency: GA_CURRENCY,
-  });
+  // Track Meta Pixel InitiateCheckout
+  trackInitiateCheckout(cartItems, val);
 }
 
 /**
@@ -352,25 +390,28 @@ export function trackAddPaymentInfo(
  * Guarded with sessionStorage to strictly avoid duplicate firing on page reload.
  * No customer name, email, phone, or address is transmitted.
  */
+export const META_PIXEL_TRACKED_PURCHASES_KEY = 'meta_pixel_purchases_tracked';
 const GA4_TRACKED_PURCHASES_KEY = 'ga4_purchases_tracked';
 
-function getTrackedPurchases(): string[] {
+export function getTrackedPurchases(): string[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = sessionStorage.getItem(GA4_TRACKED_PURCHASES_KEY);
-    return raw ? JSON.parse(raw) : [];
+    const metaList = JSON.parse(sessionStorage.getItem(META_PIXEL_TRACKED_PURCHASES_KEY) || '[]');
+    const ga4List = JSON.parse(sessionStorage.getItem(GA4_TRACKED_PURCHASES_KEY) || '[]');
+    return Array.from(new Set([...metaList, ...ga4List]));
   } catch {
     return [];
   }
 }
 
-function recordPurchaseTracked(orderId: string): void {
+export function recordPurchaseTracked(orderId: string): void {
   if (typeof window === 'undefined') return;
   try {
     const list = getTrackedPurchases();
     if (!list.includes(orderId)) {
       list.push(orderId);
       sessionStorage.setItem(GA4_TRACKED_PURCHASES_KEY, JSON.stringify(list));
+      sessionStorage.setItem(META_PIXEL_TRACKED_PURCHASES_KEY, JSON.stringify(list));
     }
   } catch {}
 }
@@ -392,8 +433,6 @@ export function trackPurchase(order: any): boolean {
   const items: GA4Item[] = rawItems
     .filter(Boolean)
     .map((ci: any) => {
-      // Handles both OrderItem structure ({ productId, name, price, quantity })
-      // and CartItem structure ({ product: { id, name, price }, quantity })
       const prod = ci.product || ci;
       const itemId = String(prod.id ?? ci.productId ?? ci.id ?? 'item');
       const itemName = String(prod.name ?? prod.title ?? ci.name ?? 'Item');
@@ -440,12 +479,18 @@ export function trackPurchase(order: any): boolean {
 
   // Meta Pixel Purchase
   const itemIds = items.map((i) => i.item_id);
+  const totalQuantity = items.reduce((sum, it) => sum + (it.quantity || 1), 0);
   trackMetaEvent('Purchase', {
     content_ids: itemIds,
     content_type: 'product',
-    num_items: items.length,
+    num_items: totalQuantity,
     value: orderTotal,
     currency: GA_CURRENCY,
+    contents: items.map((it) => ({
+      id: it.item_id,
+      quantity: it.quantity || 1,
+      item_price: it.price || 0,
+    })),
   });
 
   recordPurchaseTracked(orderIdStr);

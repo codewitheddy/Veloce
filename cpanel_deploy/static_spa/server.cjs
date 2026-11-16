@@ -55,7 +55,7 @@ async function saveBase64ImageToDisk(input, prefix = "prod") {
     if (sharp && mimeSubtype !== "svg+xml") {
       const filename2 = `${prefix}_${Date.now()}_${randomHex}.webp`;
       const filePath2 = import_path.default.join(UPLOADS_DIR, filename2);
-      await sharp(buffer).rotate().resize(1600, 1600, { fit: "inside", withoutEnlargement: true }).webp({ quality: 82, effort: 4 }).toFile(filePath2);
+      await sharp(buffer).rotate().resize(1600, 1600, { fit: "inside", withoutEnlargement: true }).webp({ quality: 82, effort: 4, alphaQuality: 100 }).toFile(filePath2);
       return `/uploads/${filename2}`;
     }
     let ext = "png";
@@ -160,6 +160,41 @@ function getDbPassword() {
 function getDbName() {
   return (process.env.DB_NAME || "ropenix").trim();
 }
+function normalizeImageUrl(url) {
+  if (!url || typeof url !== "string") return "";
+  const trimmed = url.trim();
+  if (!trimmed) return "";
+  const uploadsMatch = trimmed.match(/\/uploads\/([^?#]+)/i);
+  if (uploadsMatch && uploadsMatch[1]) {
+    return `/uploads/${uploadsMatch[1].toLowerCase()}`;
+  }
+  try {
+    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+      const parsed = new URL(trimmed);
+      return `${parsed.host.toLowerCase()}${parsed.pathname.replace(/\/+$/, "").toLowerCase()}`;
+    }
+  } catch {
+  }
+  return trimmed.split("?")[0].split("#")[0].replace(/\/+$/, "").toLowerCase();
+}
+function dedupeUrls(urls) {
+  const seen = /* @__PURE__ */ new Set();
+  const result = [];
+  for (const raw of urls) {
+    if (!raw || typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = normalizeImageUrl(trimmed);
+    if (key && !seen.has(key)) {
+      seen.add(key);
+      result.push(trimmed);
+    } else if (!key && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      result.push(trimmed);
+    }
+  }
+  return result;
+}
 function getDbPort() {
   return Number(process.env.DB_PORT) || 3306;
 }
@@ -193,7 +228,7 @@ async function getDbPool() {
       password,
       database,
       waitForConnections: true,
-      connectionLimit: 15,
+      connectionLimit: 10,
       queueLimit: 0,
       connectTimeout: 6e3,
       enableKeepAlive: true,
@@ -281,6 +316,11 @@ async function initializeDatabaseSchema() {
         status VARCHAR(50) DEFAULT 'Active',
         paymentRestriction VARCHAR(50) DEFAULT 'both',
         backInStockAlert TINYINT(1) DEFAULT 0,
+        has_size_guide TINYINT(1) DEFAULT 0,
+        size_guide_type VARCHAR(100) NULL,
+        size_guide LONGTEXT NULL,
+        material TEXT NULL,
+        care_instructions TEXT NULL,
         created_at VARCHAR(100) NULL,
         updated_at VARCHAR(100) NULL
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -329,6 +369,7 @@ async function initializeDatabaseSchema() {
         description TEXT NULL,
         image LONGTEXT NULL,
         icon VARCHAR(100) NULL,
+        parentId VARCHAR(255) NULL,
         subcategories LONGTEXT NULL,
         is_active TINYINT(1) DEFAULT 1,
         display_order INT DEFAULT 0
@@ -494,7 +535,8 @@ async function initializeDatabaseSchema() {
         ctaText VARCHAR(100) NULL,
         badgeText VARCHAR(100) NULL,
         active TINYINT(1) DEFAULT 1,
-        order_index INT DEFAULT 0
+        order_index INT DEFAULT 0,
+        banner_data LONGTEXT NULL
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
     await pool.query(`
@@ -834,6 +876,17 @@ async function initializeDatabaseSchema() {
         }
       }
     };
+    await safeAddCol("products", "has_variants", "TINYINT(1) NULL DEFAULT NULL");
+    await safeAddCol("products", "options", "LONGTEXT NULL");
+    await safeAddCol("products", "variant_matrix", "LONGTEXT NULL");
+    await safeAddCol("products", "color_images", "LONGTEXT NULL");
+    await safeAddCol("products", "available_sizes", "LONGTEXT NULL");
+    await safeAddCol("products", "color_options", "LONGTEXT NULL");
+    await safeAddCol("products", "has_size_guide", "TINYINT(1) DEFAULT 0");
+    await safeAddCol("products", "size_guide_type", "VARCHAR(100) NULL");
+    await safeAddCol("products", "size_guide", "LONGTEXT NULL");
+    await safeAddCol("products", "material", "TEXT NULL");
+    await safeAddCol("products", "care_instructions", "TEXT NULL");
     await safeAddCol("orders", "paymentReference", "VARCHAR(255) NULL");
     await safeAddCol("orders", "mpesaPhone", "VARCHAR(100) NULL");
     await safeAddCol("orders", "cancellation_reason", "TEXT NULL");
@@ -855,6 +908,8 @@ async function initializeDatabaseSchema() {
     await safeAddCol("orders", "review_reminder_sent_at", "DATETIME NULL");
     await safeAddCol("users", "marketing_emails_opt_out", "TINYINT(1) NOT NULL DEFAULT 0");
     await safeAddCol("reviews", "mediaUrls", "TEXT NULL");
+    await safeAddCol("hero_banners", "banner_data", "LONGTEXT NULL");
+    await safeAddCol("categories", "parentId", "VARCHAR(255) NULL");
     try {
       await pool.query("CREATE INDEX `idx_orders_review_reminder` ON `orders` (`review_reminder_sent_at`);");
     } catch (_) {
@@ -884,6 +939,36 @@ async function initializeDatabaseSchema() {
     await safeAddCol("reviews", "title", "VARCHAR(255) NULL");
     await safeAddCol("reviews", "body", "TEXT NULL");
     await safeAddCol("reviews", "updated_at", "DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+    await safeAddCol("suppliers", "code", "VARCHAR(50) NULL");
+    await safeAddCol("suppliers", "company_name", "VARCHAR(255) NULL");
+    await safeAddCol("suppliers", "tax_pin", "VARCHAR(100) NULL");
+    await safeAddCol("suppliers", "payment_terms", "VARCHAR(100) NULL");
+    await safeAddCol("suppliers", "bank_name", "VARCHAR(255) NULL");
+    await safeAddCol("suppliers", "bank_account_number", "VARCHAR(255) NULL");
+    await safeAddCol("suppliers", "mpesa_number", "VARCHAR(100) NULL");
+    await safeAddCol("suppliers", "mpesa_account_name", "VARCHAR(255) NULL");
+    await safeAddCol("suppliers", "physical_address", "TEXT NULL");
+    await safeAddCol("suppliers", "status", "VARCHAR(50) DEFAULT 'Active'");
+    await safeAddCol("products", "supplierId", "VARCHAR(255) NULL");
+    await safeAddCol("products", "supplierName", "VARCHAR(255) NULL");
+    await safeAddCol("products", "supplierSku", "VARCHAR(255) NULL");
+    await safeAddCol("products", "agreedCostPrice", "DECIMAL(15, 2) NULL");
+    await safeAddCol("products", "leadTimeDays", "INT DEFAULT 3");
+    await safeAddCol("supplier_products", "productId", "VARCHAR(255) NULL");
+    await safeAddCol("supplier_products", "supplier_sku", "VARCHAR(255) NULL");
+    await safeAddCol("supplier_products", "quantityReceived", "INT DEFAULT 0");
+    await safeAddCol("supplier_products", "quantitySold", "INT DEFAULT 0");
+    await safeAddCol("supplier_products", "isPrimarySupplier", "TINYINT(1) DEFAULT 1");
+    await safeAddCol("supplier_batches", "productId", "VARCHAR(255) NULL");
+    await safeAddCol("supplier_batches", "productName", "VARCHAR(255) NULL");
+    await safeAddCol("supplier_batches", "productSku", "VARCHAR(255) NULL");
+    await safeAddCol("supplier_batches", "quantityReceived", "INT DEFAULT 0");
+    await safeAddCol("supplier_batches", "unitCost", "DECIMAL(15, 2) DEFAULT 0");
+    await safeAddCol("supplier_batches", "deliveryNoteRef", "VARCHAR(255) NULL");
+    await safeAddCol("supplier_batches", "receivedBy", "VARCHAR(255) NULL");
+    await safeAddCol("supplier_payments", "paymentMethod", "VARCHAR(50) DEFAULT 'M-PESA'");
+    await safeAddCol("supplier_payments", "transactionCode", "VARCHAR(255) NULL");
+    await safeAddCol("supplier_payments", "processedBy", "VARCHAR(255) NULL");
     try {
       await pool.query("UPDATE orders SET status = 'pending' WHERE LOWER(status) IN ('awaiting_delivery_quote', 'delivery_quoted', 'order_received');");
       await pool.query("UPDATE customer_orders SET status = 'pending' WHERE LOWER(status) IN ('awaiting_delivery_quote', 'delivery_quoted', 'order_received');");
@@ -1012,6 +1097,46 @@ async function updateMysqlUserPasswordById(userId, newPasswordHash) {
 }
 function parseProductRow(row) {
   if (!row) return null;
+  const rowCategory = String(row.category || "").toLowerCase();
+  const rowName = String(row.name || "").toLowerCase();
+  const isFood = rowCategory.includes("food") || rowCategory.includes("beverage") || rowCategory.includes("drink") || rowCategory.includes("snack") || rowCategory.includes("grocery") || rowName.includes("pepero");
+  const parsedVariations = typeof row.variations === "string" ? safeJsonParse(row.variations, []) : row.variations || [];
+  let parsedOptions = typeof row.options === "string" ? safeJsonParse(row.options, []) : row.options || [];
+  const parsedMatrix = typeof row.variant_matrix === "string" ? safeJsonParse(row.variant_matrix, []) : row.variantMatrix || row.variant_matrix || [];
+  const parsedColorImages = typeof row.color_images === "string" ? safeJsonParse(row.color_images, {}) : row.colorImages || row.color_images || {};
+  let parsedAvailableSizes = typeof row.available_sizes === "string" ? safeJsonParse(row.available_sizes, []) : row.availableSizes || row.available_sizes || [];
+  let parsedColorOptions = typeof row.color_options === "string" ? safeJsonParse(row.color_options, []) : row.colorOptions || row.color_options || [];
+  if (isFood) {
+    parsedAvailableSizes = [];
+    parsedColorOptions = [];
+  }
+  const hasRealMatrix = Array.isArray(parsedMatrix) && parsedMatrix.some((v) => v && v.attributes && Object.keys(v.attributes).length > 0);
+  if ((!Array.isArray(parsedOptions) || parsedOptions.length === 0) && Array.isArray(parsedVariations) && parsedVariations.length > 0 && (!isFood || hasRealMatrix)) {
+    parsedOptions = parsedVariations.filter((v) => v && v.name && Array.isArray(v.options) && v.options.length > 0).map((v, idx) => ({
+      id: `opt-${idx}`,
+      name: v.name,
+      position: idx,
+      values: v.options.map((val, vIdx) => ({
+        id: `val-${idx}-${vIdx}`,
+        name: typeof val === "string" ? val : String(val.name || val),
+        position: vIdx
+      }))
+    }));
+  }
+  const explicitFalse = Boolean(row.has_variants === 0 || row.has_variants === false || row.hasVariants === false);
+  let hasVariants = false;
+  if (explicitFalse) {
+    hasVariants = hasRealMatrix;
+  } else if (isFood) {
+    hasVariants = hasRealMatrix;
+  } else {
+    hasVariants = Boolean(
+      hasRealMatrix || Array.isArray(parsedOptions) && parsedOptions.length > 0 || Array.isArray(parsedVariations) && parsedVariations.some((v) => v && Array.isArray(v.options) && v.options.length > 0) || row.has_variants === 1 || row.has_variants === true || row.hasVariants === true
+    );
+  }
+  if (!hasVariants) {
+    parsedOptions = [];
+  }
   return {
     ...row,
     price: Number(row.price),
@@ -1023,9 +1148,52 @@ function parseProductRow(row) {
     stock: Number(row.stock || 0),
     lowStockThreshold: Number(row.lowStockThreshold || 5),
     backInStockAlert: Boolean(row.backInStockAlert),
+    hasVariants,
+    has_variants: hasVariants,
+    options: parsedOptions,
+    variantMatrix: parsedMatrix,
+    variant_matrix: parsedMatrix,
+    variants: parsedMatrix,
+    colorImages: parsedColorImages,
+    color_images: parsedColorImages,
+    availableSizes: parsedAvailableSizes,
+    available_sizes: parsedAvailableSizes,
+    colorOptions: parsedColorOptions,
+    color_options: parsedColorOptions,
+    hasSizeGuide: (() => {
+      const explicitFalse2 = row.has_size_guide === 0 || row.has_size_guide === "0" || row.has_size_guide === false || row.has_size_guide === "false" || row.hasSizeGuide === 0 || row.hasSizeGuide === "0" || row.hasSizeGuide === false || row.hasSizeGuide === "false";
+      if (explicitFalse2) return false;
+      return Boolean(
+        row.has_size_guide === 1 || row.has_size_guide === "1" || row.has_size_guide === true || row.has_size_guide === "true" || row.hasSizeGuide === 1 || row.hasSizeGuide === "1" || row.hasSizeGuide === true || row.hasSizeGuide === "true"
+      );
+    })(),
+    has_size_guide: (() => {
+      const explicitFalse2 = row.has_size_guide === 0 || row.has_size_guide === "0" || row.has_size_guide === false || row.has_size_guide === "false" || row.hasSizeGuide === 0 || row.hasSizeGuide === "0" || row.hasSizeGuide === false || row.hasSizeGuide === "false";
+      if (explicitFalse2) return false;
+      return Boolean(
+        row.has_size_guide === 1 || row.has_size_guide === "1" || row.has_size_guide === true || row.has_size_guide === "true" || row.hasSizeGuide === 1 || row.hasSizeGuide === "1" || row.hasSizeGuide === true || row.hasSizeGuide === "true"
+      );
+    })(),
+    sizeGuideType: row.size_guide_type || row.sizeGuideType || "custom_women",
+    size_guide_type: row.size_guide_type || row.sizeGuideType || "custom_women",
+    sizeGuide: row.size_guide || row.sizeGuide || "",
+    size_guide: row.size_guide || row.sizeGuide || "",
+    material: row.material || "",
+    careInstructions: row.care_instructions || row.careInstructions || "",
+    care_instructions: row.care_instructions || row.careInstructions || "",
+    supplierId: row.supplierId || row.supplier_id || void 0,
+    supplier_id: row.supplierId || row.supplier_id || void 0,
+    supplierName: row.supplierName || row.supplier_name || void 0,
+    supplier_name: row.supplierName || row.supplier_name || void 0,
+    supplierSku: row.supplierSku || row.supplier_sku || void 0,
+    supplier_sku: row.supplierSku || row.supplier_sku || void 0,
+    agreedCostPrice: row.agreedCostPrice !== null && row.agreedCostPrice !== void 0 ? Number(row.agreedCostPrice) : row.costPrice !== null && row.costPrice !== void 0 ? Number(row.costPrice) : void 0,
+    agreed_cost_price: row.agreedCostPrice !== null && row.agreedCostPrice !== void 0 ? Number(row.agreedCostPrice) : row.costPrice !== null && row.costPrice !== void 0 ? Number(row.costPrice) : void 0,
+    leadTimeDays: Number(row.leadTimeDays || row.lead_time_days || 3),
+    lead_time_days: Number(row.leadTimeDays || row.lead_time_days || 3),
     tags: typeof row.tags === "string" ? safeJsonParse(row.tags, row.tags.split(",").map((t) => t.trim())) : row.tags || [],
-    images: typeof row.images === "string" ? safeJsonParse(row.images, [row.imageUrl || ""]) : row.images || [],
-    variations: typeof row.variations === "string" ? safeJsonParse(row.variations, []) : row.variations || [],
+    images: dedupeUrls(typeof row.images === "string" ? safeJsonParse(row.images, [row.imageUrl || ""]) : Array.isArray(row.images) ? row.images : [row.imageUrl || ""]),
+    variations: parsedVariations,
     reviews: typeof row.reviews === "string" ? safeJsonParse(row.reviews, []) : row.reviews || [],
     features: typeof row.features === "string" ? safeJsonParse(row.features, []) : row.features || [],
     specifications: typeof row.specifications === "string" ? safeJsonParse(row.specifications, []) : row.specifications || []
@@ -1043,7 +1211,7 @@ async function getMysqlProducts() {
   const [rows] = await pool.query("SELECT * FROM products ORDER BY created_at DESC");
   return (rows || []).map(parseProductRow);
 }
-async function getMysqlProductById(id) {
+async function getMysqlProductById2(id) {
   const pool = await getDbPool();
   const [rows] = await pool.query("SELECT * FROM products WHERE id = ? LIMIT 1", [id]);
   if (!rows || rows.length === 0) return null;
@@ -1054,13 +1222,54 @@ async function saveMysqlProduct(p) {
   const pool = await getDbPool();
   const id = p.id || `prod-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
   const now = (/* @__PURE__ */ new Date()).toISOString();
+  const catType = String(p.category || "").toLowerCase();
+  const pName = String(p.name || "").toLowerCase();
+  const isFood = catType.includes("food") || catType.includes("beverage") || catType.includes("drink") || catType.includes("snack") || catType.includes("grocery") || pName.includes("pepero");
+  let availSizes = Array.isArray(p.availableSizes || p.available_sizes) ? p.availableSizes || p.available_sizes : [];
+  let colorOpts = Array.isArray(p.colorOptions || p.color_options) ? p.colorOptions || p.color_options : [];
+  if (isFood) {
+    availSizes = [];
+    colorOpts = [];
+    p.hasSizeGuide = false;
+    p.has_size_guide = false;
+    p.sizeGuide = "";
+  }
+  const explicitSizeGuideFalse = p.hasSizeGuide === false || p.has_size_guide === false || p.hasSizeGuide === 0 || p.has_size_guide === 0 || p.hasSizeGuide === "false" || p.has_size_guide === "false" || p.hasSizeGuide === "0" || p.has_size_guide === "0";
+  const hasSizeGuideVal = isFood || explicitSizeGuideFalse ? 0 : p.hasSizeGuide === true || p.has_size_guide === true || p.hasSizeGuide === 1 || p.has_size_guide === 1 || p.hasSizeGuide === "1" || p.has_size_guide === "1" ? 1 : 0;
+  const sizeGuideTypeVal = isFood ? null : p.sizeGuideType || p.size_guide_type || "custom_women";
+  const sizeGuideVal = isFood ? "" : p.sizeGuide || p.size_guide || "";
+  const materialVal = p.material || "";
+  const careInstructionsVal = p.careInstructions || p.care_instructions || "";
+  const explicitFalse = Boolean(
+    p.hasVariants === false || p.has_variants === false || p.hasVariants === 0 || p.has_variants === 0 || p.hasVariants === "false" || p.has_variants === "false"
+  );
+  const rawMatrix = Array.isArray(p.variantMatrix || p.variant_matrix || p.variants) ? p.variantMatrix || p.variant_matrix || p.variants : [];
+  const hasRealMatrix = rawMatrix.some((v) => v && v.attributes && Object.keys(v.attributes).length > 0);
+  let hasVarVal = 0;
+  if (explicitFalse) {
+    hasVarVal = hasRealMatrix ? 1 : 0;
+  } else if (isFood) {
+    hasVarVal = hasRealMatrix ? 1 : 0;
+  } else if (hasRealMatrix || Array.isArray(p.options) && p.options.length > 0 || Array.isArray(p.variations) && p.variations.length > 0) {
+    hasVarVal = 1;
+  } else if (p.hasVariants || p.has_variants) {
+    hasVarVal = 1;
+  }
+  const supplierIdVal = p.supplierId || p.supplier_id || null;
+  const supplierNameVal = p.supplierName || p.supplier_name || null;
+  const supplierSkuVal = p.supplierSku || p.supplier_sku || null;
+  const agreedCostPriceVal = p.agreedCostPrice !== void 0 && p.agreedCostPrice !== null && p.agreedCostPrice !== "" ? Number(p.agreedCostPrice) : p.costPrice !== void 0 && p.costPrice !== null && p.costPrice !== "" ? Number(p.costPrice) : null;
+  const leadTimeDaysVal = Number(p.leadTimeDays || p.lead_time_days || 3);
   await pool.query(
     `INSERT INTO products (
       id, sku, slug, name, brand, country_of_origin, description, shortDescription, detailedDescription,
       price, originalPrice, costPrice, previousPrice, category, subcategory, tags, type, imageUrl, images,
-      stock, lowStockThreshold, rating, reviewsCount, variations, reviews, features, specifications,
-      whatsInTheBox, digitalFileUrl, status, paymentRestriction, backInStockAlert, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      stock, lowStockThreshold, rating, reviewsCount, variations, has_variants, options, variant_matrix, color_images, available_sizes, color_options,
+      has_size_guide, size_guide_type, size_guide, material, care_instructions,
+      reviews, features, specifications, whatsInTheBox, digitalFileUrl, status, paymentRestriction, backInStockAlert,
+      supplierId, supplierName, supplierSku, agreedCostPrice, leadTimeDays,
+      created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON DUPLICATE KEY UPDATE
       sku = VALUES(sku),
       slug = VALUES(slug),
@@ -1085,6 +1294,17 @@ async function saveMysqlProduct(p) {
       rating = VALUES(rating),
       reviewsCount = VALUES(reviewsCount),
       variations = VALUES(variations),
+      has_variants = VALUES(has_variants),
+      options = VALUES(options),
+      variant_matrix = VALUES(variant_matrix),
+      color_images = VALUES(color_images),
+      available_sizes = VALUES(available_sizes),
+      color_options = VALUES(color_options),
+      has_size_guide = VALUES(has_size_guide),
+      size_guide_type = VALUES(size_guide_type),
+      size_guide = VALUES(size_guide),
+      material = VALUES(material),
+      care_instructions = VALUES(care_instructions),
       reviews = VALUES(reviews),
       features = VALUES(features),
       specifications = VALUES(specifications),
@@ -1093,6 +1313,11 @@ async function saveMysqlProduct(p) {
       status = VALUES(status),
       paymentRestriction = VALUES(paymentRestriction),
       backInStockAlert = VALUES(backInStockAlert),
+      supplierId = VALUES(supplierId),
+      supplierName = VALUES(supplierName),
+      supplierSku = VALUES(supplierSku),
+      agreedCostPrice = VALUES(agreedCostPrice),
+      leadTimeDays = VALUES(leadTimeDays),
       updated_at = VALUES(updated_at)`,
     [
       id,
@@ -1112,13 +1337,33 @@ async function saveMysqlProduct(p) {
       p.subcategory || "",
       JSON.stringify(Array.isArray(p.tags) ? p.tags : []),
       p.type || "physical",
-      p.imageUrl || Array.isArray(p.images) && p.images[0] || "",
-      JSON.stringify(Array.isArray(p.images) ? p.images : []),
+      (() => {
+        const primaryCandidate = p.imageUrl || p.image_url || (Array.isArray(p.images) ? p.images[0] : "") || "";
+        const allCandidates = Array.isArray(p.images) ? p.images : Array.isArray(p.gallery_images) ? p.gallery_images : primaryCandidate ? [primaryCandidate] : [];
+        const cleanedImgs = dedupeUrls([primaryCandidate, ...allCandidates]);
+        return primaryCandidate || cleanedImgs[0] || "";
+      })(),
+      (() => {
+        const primaryCandidate = p.imageUrl || p.image_url || (Array.isArray(p.images) ? p.images[0] : "") || "";
+        const allCandidates = Array.isArray(p.images) ? p.images : Array.isArray(p.gallery_images) ? p.gallery_images : primaryCandidate ? [primaryCandidate] : [];
+        return JSON.stringify(dedupeUrls([primaryCandidate, ...allCandidates]));
+      })(),
       Number(p.stock || 0),
       Number(p.lowStockThreshold || 5),
       Number(p.rating || 0),
       Number(p.reviewsCount || 0),
       JSON.stringify(Array.isArray(p.variations) ? p.variations : []),
+      hasVarVal,
+      JSON.stringify(Array.isArray(p.options) ? p.options : []),
+      JSON.stringify(Array.isArray(p.variantMatrix || p.variant_matrix || p.variants) ? p.variantMatrix || p.variant_matrix || p.variants : []),
+      JSON.stringify(p.colorImages || p.color_images || {}),
+      JSON.stringify(availSizes),
+      JSON.stringify(colorOpts),
+      hasSizeGuideVal,
+      sizeGuideTypeVal,
+      sizeGuideVal,
+      materialVal,
+      careInstructionsVal,
       JSON.stringify(Array.isArray(p.reviews) ? p.reviews : []),
       JSON.stringify(Array.isArray(p.features) ? p.features : []),
       JSON.stringify(Array.isArray(p.specifications) ? p.specifications : []),
@@ -1127,11 +1372,35 @@ async function saveMysqlProduct(p) {
       p.status || "Active",
       p.paymentRestriction || "both",
       p.backInStockAlert ? 1 : 0,
+      supplierIdVal,
+      supplierNameVal,
+      supplierSkuVal,
+      agreedCostPriceVal,
+      leadTimeDaysVal,
       p.created_at || now,
       now
     ]
   );
-  return getMysqlProductById(id);
+  if (supplierIdVal) {
+    try {
+      await saveMysqlSupplierProduct({
+        supplierId: supplierIdVal,
+        productId: id,
+        name: p.name || "Product",
+        sku: p.sku || "",
+        supplierSku: supplierSkuVal || p.sku || "",
+        category: p.category || "General",
+        costPrice: agreedCostPriceVal || Number(p.price || 0),
+        sellingPrice: Number(p.price || 0),
+        stock: Number(p.stock || 0),
+        leadTimeDays: leadTimeDaysVal,
+        status: p.status || "Active"
+      });
+    } catch (e) {
+      console.warn("[MySQL] Auto-link supplier_product note:", e);
+    }
+  }
+  return getMysqlProductById2(id);
 }
 async function deleteMysqlProduct(id) {
   const pool = await getDbPool();
@@ -1425,15 +1694,39 @@ async function deleteMysqlOrder(id) {
   const [res] = await pool.query("DELETE FROM orders WHERE id = ?", [id]);
   return res.affectedRows > 0;
 }
+async function setMysqlCategoriesCleared(cleared) {
+  try {
+    const pool = await getDbPool();
+    if (cleared) {
+      await pool.query(
+        `INSERT INTO site_settings (id, general, updated_at) VALUES ('categories_cleared', 'true', NOW())
+         ON DUPLICATE KEY UPDATE general = 'true', updated_at = NOW()`
+      );
+    } else {
+      await pool.query(`DELETE FROM site_settings WHERE id = 'categories_cleared'`);
+    }
+  } catch (_) {
+  }
+}
 async function getMysqlCategories() {
   const pool = await getDbPool();
   let [rows] = await pool.query("SELECT * FROM categories ORDER BY display_order ASC, name ASC");
   if (!rows || rows.length === 0) {
-    for (const c of DEFAULT_CORE_CATEGORIES) {
-      await saveMysqlCategory(c);
+    let isCleared = false;
+    try {
+      const [clearedCheck] = await pool.query('SELECT general FROM site_settings WHERE id = "categories_cleared" LIMIT 1');
+      if (clearedCheck && clearedCheck.length > 0 && clearedCheck[0].general === "true") {
+        isCleared = true;
+      }
+    } catch (_) {
     }
-    const [freshRows] = await pool.query("SELECT * FROM categories ORDER BY display_order ASC, name ASC");
-    rows = freshRows || [];
+    if (!isCleared) {
+      for (const c of DEFAULT_CORE_CATEGORIES) {
+        await saveMysqlCategory(c);
+      }
+      const [freshRows] = await pool.query("SELECT * FROM categories ORDER BY display_order ASC, name ASC");
+      rows = freshRows || [];
+    }
   }
   let productCountMap = {};
   try {
@@ -1473,39 +1766,61 @@ async function getMysqlCategories() {
 }
 async function saveMysqlCategory(cat) {
   const pool = await getDbPool();
-  const id = cat.id || `cat-${Date.now()}`;
+  let id = cat.id;
+  const nameTrimmed = String(cat.name || "Category").trim();
+  const slugTrimmed = (cat.slug ? String(cat.slug) : nameTrimmed.toLowerCase().replace(/\s+/g, "-")).trim();
+  if (!id && nameTrimmed) {
+    try {
+      const [existing] = await pool.query(
+        "SELECT id FROM categories WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) OR LOWER(TRIM(slug)) = LOWER(TRIM(?)) LIMIT 1",
+        [nameTrimmed, slugTrimmed]
+      );
+      if (existing && existing.length > 0) {
+        id = existing[0].id;
+      }
+    } catch (_) {
+    }
+  }
+  if (!id) {
+    id = `cat-${Date.now()}`;
+  }
   const isActive = cat.is_active !== void 0 ? cat.is_active ? 1 : 0 : cat.status === "Inactive" ? 0 : 1;
   const image = cat.imageUrl || cat.image || "";
   const displayOrder = Number(cat.displayOrder || cat.display_order || 0);
+  const parentId = cat.parentId !== void 0 ? cat.parentId || null : cat.parent_id !== void 0 ? cat.parent_id || null : null;
   await pool.query(
-    `INSERT INTO categories (id, name, slug, description, image, icon, subcategories, is_active, display_order)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO categories (id, name, slug, description, image, icon, parentId, subcategories, is_active, display_order)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON DUPLICATE KEY UPDATE
        name = VALUES(name),
        slug = VALUES(slug),
        description = VALUES(description),
        image = VALUES(image),
        icon = VALUES(icon),
+       parentId = VALUES(parentId),
        subcategories = VALUES(subcategories),
        is_active = VALUES(is_active),
        display_order = VALUES(display_order)`,
     [
       id,
-      cat.name || "Category",
-      cat.slug || String(cat.name || "").toLowerCase().replace(/\s+/g, "-") || "",
+      nameTrimmed,
+      slugTrimmed,
       cat.description || "",
       image,
       cat.icon || "",
+      parentId,
       JSON.stringify(Array.isArray(cat.subcategories) ? cat.subcategories : []),
       isActive,
       displayOrder
     ]
   );
+  await setMysqlCategoriesCleared(false);
   const [rows] = await pool.query("SELECT * FROM categories WHERE id = ? LIMIT 1", [id]);
   const row = rows[0];
   if (!row) return cat;
   return {
     ...row,
+    parentId: row.parentId || null,
     imageUrl: row.image || row.imageUrl || "",
     displayOrder: Number(row.display_order || 0),
     status: row.is_active ? "Active" : "Inactive",
@@ -1513,37 +1828,163 @@ async function saveMysqlCategory(cat) {
     subcategories: typeof row.subcategories === "string" ? safeJsonParse(row.subcategories, []) : row.subcategories || []
   };
 }
-async function deleteMysqlCategory(id) {
+async function deleteMysqlCategory(identifier) {
+  if (!identifier) return false;
   const pool = await getDbPool();
-  const [res] = await pool.query("DELETE FROM categories WHERE id = ?", [id]);
+  const trimmed = String(identifier).trim();
+  const [res] = await pool.query(
+    "DELETE FROM categories WHERE id = ? OR LOWER(TRIM(name)) = LOWER(TRIM(?)) OR LOWER(TRIM(slug)) = LOWER(TRIM(?))",
+    [trimmed, trimmed, trimmed]
+  );
+  try {
+    const [countRows] = await pool.query("SELECT COUNT(*) as total FROM categories");
+    if (countRows?.[0]?.total === 0) {
+      await setMysqlCategoriesCleared(true);
+    }
+  } catch (_) {
+  }
   return res.affectedRows > 0;
 }
-async function getMysqlSuppliers() {
+async function syncMysqlCategories(categories) {
+  const pool = await getDbPool();
+  if (!Array.isArray(categories) || categories.length === 0) {
+    await pool.query("DELETE FROM categories");
+    await setMysqlCategoriesCleared(true);
+    return [];
+  }
+  await setMysqlCategoriesCleared(false);
+  const incomingIds = [];
+  const incomingNames = [];
+  const incomingSlugs = [];
+  for (const cat of categories) {
+    const saved = await saveMysqlCategory(cat);
+    if (saved?.id) incomingIds.push(String(saved.id));
+    if (cat.id) incomingIds.push(String(cat.id));
+    if (cat.name) incomingNames.push(String(cat.name).trim().toLowerCase());
+    if (cat.slug) incomingSlugs.push(String(cat.slug).trim().toLowerCase());
+  }
+  const [allExisting] = await pool.query("SELECT id, name, slug FROM categories");
+  const idsToDelete = [];
+  for (const row of allExisting || []) {
+    const rowId = String(row.id);
+    const rowName = String(row.name || "").trim().toLowerCase();
+    const rowSlug = String(row.slug || "").trim().toLowerCase();
+    const matchesId = incomingIds.includes(rowId);
+    const matchesName = incomingNames.includes(rowName);
+    const matchesSlug = rowSlug && incomingSlugs.includes(rowSlug);
+    if (!matchesId && !matchesName && !matchesSlug) {
+      idsToDelete.push(rowId);
+    }
+  }
+  if (idsToDelete.length > 0) {
+    await pool.query("DELETE FROM categories WHERE id IN (?)", [idsToDelete]);
+  }
+  return getMysqlCategories();
+}
+async function getMysqlSuppliers(statusFilter) {
   const pool = await getDbPool();
   const [rows] = await pool.query("SELECT * FROM suppliers ORDER BY name ASC");
-  return (rows || []).map((s) => ({
-    ...s,
-    active: Boolean(s.active),
-    productsCount: Number(s.productsCount || 0),
-    totalSpend: Number(s.totalSpend || 0),
-    rating: Number(s.rating || 5),
-    tags: typeof s.tags === "string" ? safeJsonParse(s.tags, []) : s.tags || []
-  }));
+  const allSupplierProducts = await getMysqlSupplierProducts();
+  const allPayments = await getMysqlSupplierPayments();
+  const allBatches = await getMysqlSupplierBatches();
+  const suppliers = (rows || []).map((s) => {
+    const sId = String(s.id);
+    const sCode = s.code && String(s.code).trim() !== "" ? String(s.code).trim().toUpperCase() : `SUP-${String(s.id).replace(/\D/g, "").slice(-4).padStart(4, "0") || "0001"}`;
+    const sCompany = s.company_name || s.companyName || "";
+    const sPaymentTerms = s.payment_terms || s.paymentTerms || "Consignment Sale";
+    const sTaxPin = s.tax_pin || s.kraPin || s.tax_id || "";
+    const sAddress = s.physical_address || s.address || "";
+    const sStatus = s.status || (s.active === 0 || s.active === false ? "Inactive" : "Active");
+    const myProducts = allSupplierProducts.filter((p) => String(p.supplier) === sId || String(p.supplierId) === sId);
+    const myPayments = allPayments.filter((p) => String(p.supplierId || p.supplier) === sId);
+    const myBatches = allBatches.filter((b) => String(b.supplierId || b.supplier) === sId);
+    const totalSalesRevenue = myProducts.reduce((sum, p) => sum + (p.total_sales_revenue || 0), 0);
+    const totalCostOwed = myProducts.reduce((sum, p) => sum + (p.total_cost_owed || 0), 0);
+    const totalAmountPaid = myPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+    const outstandingBalance = Math.max(0, totalCostOwed - totalAmountPaid);
+    const grossProfit = totalSalesRevenue - totalCostOwed;
+    const profitMarginPercent = totalSalesRevenue > 0 ? Math.round(grossProfit / totalSalesRevenue * 100 * 10) / 10 : 0;
+    let paymentStatus = "Pending";
+    if (totalCostOwed > 0 && outstandingBalance <= 0) {
+      paymentStatus = "Paid";
+    } else if (totalAmountPaid > 0 && outstandingBalance > 0) {
+      paymentStatus = "Partially Paid";
+    } else {
+      paymentStatus = "Pending";
+    }
+    const totalReceivedValue = myBatches.reduce((sum, b) => sum + Number(b.totalCost || 0), 0) || myProducts.reduce((sum, p) => sum + (p.quantity_received || 0) * (p.agreed_cost_price || 0), 0);
+    return {
+      ...s,
+      id: sId,
+      code: sCode,
+      name: s.name || "Artisan Supplier",
+      company_name: sCompany,
+      companyName: sCompany,
+      email: s.email || "",
+      phone: s.phone || "",
+      physical_address: sAddress,
+      address: sAddress,
+      tax_pin: sTaxPin,
+      kraPin: sTaxPin,
+      payment_terms: sPaymentTerms,
+      paymentTerms: sPaymentTerms,
+      bank_name: s.bank_name || "",
+      bank_account_number: s.bank_account_number || "",
+      mpesa_number: s.mpesa_number || "",
+      mpesa_account_name: s.mpesa_account_name || "",
+      status: sStatus,
+      active: sStatus === "Active",
+      notes: s.notes || "",
+      // Computed & Aggregated Financial Metrics
+      total_received_value: totalReceivedValue,
+      total_sales_revenue: totalSalesRevenue,
+      total_cost_owed: totalCostOwed,
+      total_amount_paid: totalAmountPaid,
+      outstanding_balance: outstandingBalance,
+      gross_profit: grossProfit,
+      profit_margin_percent: profitMarginPercent,
+      payment_status: paymentStatus,
+      active_products_count: myProducts.length,
+      productsCount: myProducts.length,
+      totalSpend: totalSalesRevenue,
+      created_at: s.created_at || (/* @__PURE__ */ new Date()).toISOString(),
+      updated_at: s.updated_at || (/* @__PURE__ */ new Date()).toISOString()
+    };
+  });
+  if (statusFilter && statusFilter !== "all") {
+    return suppliers.filter((s) => s.status?.toLowerCase() === statusFilter.toLowerCase());
+  }
+  return suppliers;
 }
 async function saveMysqlSupplier(s) {
   const pool = await getDbPool();
   const id = s.id || `sup-${Date.now()}`;
   const now = (/* @__PURE__ */ new Date()).toISOString();
+  const code = s.code && String(s.code).trim() !== "" ? String(s.code).trim().toUpperCase() : `SUP-${Math.floor(1e3 + Math.random() * 9e3)}`;
+  const companyName = s.company_name || s.companyName || "";
+  const taxPin = s.tax_pin || s.kraPin || s.tax_id || "";
+  const paymentTerms = s.payment_terms || s.paymentTerms || "Consignment Sale";
+  const physicalAddress = s.physical_address || s.address || "";
+  const status = s.status || (s.active === 0 || s.active === false ? "Inactive" : "Active");
+  const active = status === "Active" ? 1 : 0;
+  const bankName = s.bank_name || "";
+  const bankAccountNumber = s.bank_account_number || "";
+  const mpesaNumber = s.mpesa_number || "";
+  const mpesaAccountName = s.mpesa_account_name || "";
   await pool.query(
     `INSERT INTO suppliers (
-      id, name, email, phone, address, contactPerson, category, notes, productsCount,
-      totalSpend, active, rating, currency, paymentTerms, bankDetails, kraPin, dateJoined, tags, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      id, code, name, company_name, email, phone, address, physical_address, contactPerson, category, notes, productsCount,
+      totalSpend, active, rating, currency, paymentTerms, payment_terms, bankDetails, bank_name, bank_account_number,
+      mpesa_number, mpesa_account_name, kraPin, tax_pin, status, dateJoined, tags, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON DUPLICATE KEY UPDATE
+      code = VALUES(code),
       name = VALUES(name),
+      company_name = VALUES(company_name),
       email = VALUES(email),
       phone = VALUES(phone),
       address = VALUES(address),
+      physical_address = VALUES(physical_address),
       contactPerson = VALUES(contactPerson),
       category = VALUES(category),
       notes = VALUES(notes),
@@ -1553,35 +1994,51 @@ async function saveMysqlSupplier(s) {
       rating = VALUES(rating),
       currency = VALUES(currency),
       paymentTerms = VALUES(paymentTerms),
+      payment_terms = VALUES(payment_terms),
       bankDetails = VALUES(bankDetails),
+      bank_name = VALUES(bank_name),
+      bank_account_number = VALUES(bank_account_number),
+      mpesa_number = VALUES(mpesa_number),
+      mpesa_account_name = VALUES(mpesa_account_name),
       kraPin = VALUES(kraPin),
+      tax_pin = VALUES(tax_pin),
+      status = VALUES(status),
       tags = VALUES(tags),
       updated_at = VALUES(updated_at)`,
     [
       id,
+      code,
       s.name || "Supplier",
+      companyName,
       s.email || "",
       s.phone || "",
-      s.address || "",
+      physicalAddress,
+      physicalAddress,
       s.contactPerson || "",
       s.category || "General",
       s.notes || "",
       Number(s.productsCount || 0),
       Number(s.totalSpend || 0),
-      s.active !== void 0 ? s.active ? 1 : 0 : 1,
+      active,
       Number(s.rating || 5),
       s.currency || "KSh",
-      s.paymentTerms || "Net 30",
+      paymentTerms,
+      paymentTerms,
       s.bankDetails || "",
-      s.kraPin || "",
+      bankName,
+      bankAccountNumber,
+      mpesaNumber,
+      mpesaAccountName,
+      taxPin,
+      taxPin,
+      status,
       s.dateJoined || now,
       JSON.stringify(Array.isArray(s.tags) ? s.tags : []),
       s.created_at || now,
       now
     ]
   );
-  const [rows] = await pool.query("SELECT * FROM suppliers WHERE id = ? LIMIT 1", [id]);
-  return rows[0];
+  return getSqliteSupplierById(id);
 }
 async function deleteMysqlSupplier(id) {
   const pool = await getDbPool();
@@ -1590,27 +2047,149 @@ async function deleteMysqlSupplier(id) {
 }
 async function getMysqlSupplierProducts(supplierId) {
   const pool = await getDbPool();
-  const query = supplierId ? "SELECT * FROM supplier_products WHERE supplierId = ? ORDER BY name ASC" : "SELECT * FROM supplier_products ORDER BY name ASC";
-  const params = supplierId ? [supplierId] : [];
-  const [rows] = await pool.query(query, params);
-  return (rows || []).map((sp) => ({
-    ...sp,
-    costPrice: Number(sp.costPrice),
-    sellingPrice: Number(sp.sellingPrice),
-    stock: Number(sp.stock)
+  const [allProductsRaw] = await pool.query("SELECT * FROM products");
+  const allProducts = (allProductsRaw || []).map(parseProductRow);
+  const spQuery = supplierId ? "SELECT * FROM supplier_products WHERE supplierId = ? ORDER BY name ASC" : "SELECT * FROM supplier_products ORDER BY name ASC";
+  const spParams = supplierId ? [supplierId] : [];
+  const [spRows] = await pool.query(spQuery, spParams);
+  const [orderRows] = await pool.query(
+    "SELECT items, status, total, date FROM orders WHERE LOWER(status) NOT IN ('cancelled', 'refunded')"
+  );
+  const salesByProduct = {};
+  for (const o of orderRows || []) {
+    const items = typeof o.items === "string" ? safeJsonParse(o.items, []) : o.items || [];
+    if (!Array.isArray(items)) continue;
+    for (const it of items) {
+      const itQty = Number(it.quantity || 1);
+      const itPrice = typeof it.price === "number" ? it.price : typeof it.unit_price === "number" ? it.unit_price : parseFloat(it.price || it.unit_price || "0");
+      const revenue = itQty * itPrice;
+      const keysToMap = [];
+      if (it.productId) keysToMap.push(String(it.productId));
+      if (it.product_id) keysToMap.push(String(it.product_id));
+      if (it.product) keysToMap.push(String(it.product));
+      if (it.id) keysToMap.push(String(it.id));
+      if (it.name) keysToMap.push(String(it.name).trim().toLowerCase());
+      if (it.product_name) keysToMap.push(String(it.product_name).trim().toLowerCase());
+      if (it.sku) keysToMap.push(String(it.sku).trim().toLowerCase());
+      for (const k of keysToMap) {
+        if (!salesByProduct[k]) {
+          salesByProduct[k] = { quantity_sold: 0, total_revenue: 0 };
+        }
+        salesByProduct[k].quantity_sold += itQty;
+        salesByProduct[k].total_revenue += revenue;
+      }
+    }
+  }
+  const [batches] = await pool.query("SELECT * FROM supplier_batches");
+  const batchesList = (batches || []).map((b) => ({
+    ...b,
+    items: typeof b.items === "string" ? safeJsonParse(b.items, []) : b.items || []
   }));
+  const resultMap = /* @__PURE__ */ new Map();
+  const addSourcedProduct = (supId, prod, spRow) => {
+    if (!supId) return;
+    if (supplierId && supId !== supplierId) return;
+    const prodId = String(prod.id);
+    const prodName = prod.name || spRow?.name || "Sourced Product";
+    const prodSku = prod.sku || spRow?.sku || "";
+    const costPrice = Number(prod.agreedCostPrice ?? spRow?.costPrice ?? prod.costPrice ?? 0);
+    const sellingPrice = Number(prod.price ?? spRow?.sellingPrice ?? 0);
+    const currentStock = Number(prod.stock ?? spRow?.stock ?? 0);
+    const sales = salesByProduct[prodId] || (prodSku ? salesByProduct[prodSku.toLowerCase()] : null) || salesByProduct[prodName.toLowerCase()] || { quantity_sold: 0, total_revenue: 0 };
+    const qtySold = sales.quantity_sold;
+    const salesRevenue = sales.total_revenue || qtySold * sellingPrice;
+    const costOwed = qtySold * costPrice;
+    const grossProfit = salesRevenue - costOwed;
+    const marginPercent = salesRevenue > 0 ? grossProfit / salesRevenue * 100 : 0;
+    let qtyReceived = currentStock + qtySold;
+    for (const b of batchesList) {
+      if (String(b.supplierId) === supId) {
+        if (b.productId === prodId || b.productName && b.productName.toLowerCase() === prodName.toLowerCase()) {
+          qtyReceived += Number(b.quantityReceived || 0);
+        }
+      }
+    }
+    const supplierSku = prod.supplierSku || spRow?.supplier_sku || spRow?.sku || prodSku || "";
+    resultMap.set(prodId, {
+      id: spRow?.id || `sp-${prodId}`,
+      supplier: supId,
+      supplierId: supId,
+      product: prodId,
+      productId: prodId,
+      product_name: prodName,
+      name: prodName,
+      product_sku: prodSku,
+      sku: prodSku,
+      product_image_url: prod.imageUrl || (Array.isArray(prod.images) ? prod.images[0] : "") || "",
+      product_category: prod.category || spRow?.category || "General",
+      product_stock: currentStock,
+      stock: currentStock,
+      supplier_sku: supplierSku,
+      supplierSku,
+      agreed_cost_price: costPrice,
+      costPrice,
+      selling_price: sellingPrice,
+      sellingPrice,
+      quantity_received: qtyReceived,
+      quantityReceived: qtyReceived,
+      quantity_sold: qtySold,
+      quantitySold: qtySold,
+      remaining_stock: currentStock,
+      total_cost_owed: costOwed,
+      total_sales_revenue: salesRevenue,
+      gross_profit: grossProfit,
+      profit_margin_percent: Math.round(marginPercent * 10) / 10,
+      lead_time_days: Number(prod.leadTimeDays || spRow?.leadTimeDays || 3),
+      leadTimeDays: Number(prod.leadTimeDays || spRow?.leadTimeDays || 3),
+      is_primary_supplier: true,
+      created_at: spRow?.created_at || prod.created_at || (/* @__PURE__ */ new Date()).toISOString(),
+      updated_at: spRow?.updated_at || prod.updated_at || (/* @__PURE__ */ new Date()).toISOString()
+    });
+  };
+  for (const sp of spRows || []) {
+    const linkedProd = allProducts.find(
+      (p) => String(p.id) === String(sp.productId || sp.id) || p.sku && p.sku === sp.sku || p.name && p.name.toLowerCase() === sp.name.toLowerCase()
+    ) || {
+      id: sp.productId || sp.id,
+      name: sp.name,
+      sku: sp.sku,
+      category: sp.category,
+      price: Number(sp.sellingPrice || 0),
+      costPrice: Number(sp.costPrice || 0),
+      stock: Number(sp.stock || 0),
+      created_at: sp.created_at,
+      updated_at: sp.updated_at
+    };
+    addSourcedProduct(String(sp.supplierId), linkedProd, sp);
+  }
+  for (const prod of allProducts) {
+    if (prod.supplierId && !resultMap.has(String(prod.id))) {
+      addSourcedProduct(String(prod.supplierId), prod);
+    }
+  }
+  return Array.from(resultMap.values());
 }
 async function saveMysqlSupplierProduct(sp) {
   const pool = await getDbPool();
   const id = sp.id || `sp-${Date.now()}`;
   const now = (/* @__PURE__ */ new Date()).toISOString();
+  const supplierId = sp.supplierId || sp.supplier;
+  const productId = sp.productId || sp.product || null;
+  const name = sp.name || sp.product_name || "Product";
+  const sku = sp.sku || sp.product_sku || "";
+  const supplierSku = sp.supplierSku || sp.supplier_sku || sp.sku || "";
+  const costPrice = Number(sp.costPrice ?? sp.agreed_cost_price ?? sp.supplier_price ?? 0);
+  const sellingPrice = Number(sp.sellingPrice ?? sp.selling_price ?? 0);
+  const leadTimeDays = Number(sp.leadTimeDays ?? sp.lead_time_days ?? 7);
   await pool.query(
     `INSERT INTO supplier_products (
-      id, supplierId, name, sku, category, costPrice, sellingPrice, stock, minOrderQty, leadTimeDays, status, notes, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      id, supplierId, productId, name, sku, supplier_sku, category, costPrice, sellingPrice, stock, minOrderQty, leadTimeDays, status, notes, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON DUPLICATE KEY UPDATE
+      productId = VALUES(productId),
       name = VALUES(name),
       sku = VALUES(sku),
+      supplier_sku = VALUES(supplier_sku),
       category = VALUES(category),
       costPrice = VALUES(costPrice),
       sellingPrice = VALUES(sellingPrice),
@@ -1622,21 +2201,32 @@ async function saveMysqlSupplierProduct(sp) {
       updated_at = VALUES(updated_at)`,
     [
       id,
-      sp.supplierId,
-      sp.name || "Product",
-      sp.sku || "",
+      supplierId,
+      productId,
+      name,
+      sku,
+      supplierSku,
       sp.category || "",
-      Number(sp.costPrice || 0),
-      Number(sp.sellingPrice || 0),
+      costPrice,
+      sellingPrice,
       Number(sp.stock || 0),
       Number(sp.minOrderQty || 1),
-      Number(sp.leadTimeDays || 7),
+      leadTimeDays,
       sp.status || "Active",
       sp.notes || "",
       sp.created_at || now,
       now
     ]
   );
+  if (productId) {
+    try {
+      await pool.query(
+        "UPDATE products SET supplierId = ?, agreedCostPrice = ?, supplierSku = ? WHERE id = ?",
+        [supplierId, costPrice, supplierSku, productId]
+      );
+    } catch (_) {
+    }
+  }
   const [rows] = await pool.query("SELECT * FROM supplier_products WHERE id = ? LIMIT 1", [id]);
   return rows[0];
 }
@@ -1713,18 +2303,6 @@ async function saveMysqlSupplierPayment(p) {
   );
   const [rows] = await pool.query("SELECT * FROM supplier_payments WHERE id = ? LIMIT 1", [id]);
   return rows[0];
-}
-async function getMysqlSupplierLedger(supplierId) {
-  const pool = await getDbPool();
-  const [rows] = await pool.query(
-    "SELECT * FROM supplier_ledger WHERE supplierId = ? ORDER BY date ASC, created_at ASC",
-    [supplierId]
-  );
-  return (rows || []).map((l) => ({
-    ...l,
-    amount: Number(l.amount),
-    balance: Number(l.balance)
-  }));
 }
 async function getAllMysqlCustomers() {
   const pool = await getDbPool();
@@ -1831,31 +2409,127 @@ async function saveMysqlSiteSettings(settings) {
 async function getMysqlHeroBanners() {
   const pool = await getDbPool();
   const [rows] = await pool.query("SELECT * FROM hero_banners ORDER BY order_index ASC");
-  return (rows || []).map((b) => ({
-    ...b,
-    active: Boolean(b.active),
-    order: Number(b.order_index)
-  }));
+  return (rows || []).map((b, index) => {
+    let extra = {};
+    if (b.banner_data && typeof b.banner_data === "string") {
+      try {
+        const parsed = JSON.parse(b.banner_data);
+        if (parsed && typeof parsed === "object") {
+          extra = parsed;
+        }
+      } catch {
+      }
+    }
+    const isActive = extra.is_active !== void 0 ? Boolean(extra.is_active) : b.active !== void 0 ? Boolean(b.active) : true;
+    const orderVal = Number(b.order_index ?? extra.display_order ?? extra.displayOrder ?? index + 1);
+    const hasExtraData = Object.keys(extra).length > 0;
+    const rawResolvedHeroImg = (hasExtraData ? extra.hero_image_url ?? extra.heroImage ?? extra.hero_image ?? "" : b.imageUrl || "").trim();
+    const resolvedBgImg = (extra.background_image_url ?? extra.backgroundImage ?? extra.bgImageUrl ?? extra.background_image ?? "").trim();
+    const resolvedHeroImg = resolvedBgImg && rawResolvedHeroImg === resolvedBgImg ? "" : rawResolvedHeroImg;
+    const resolvedBgType = extra.background_type || extra.backgroundType || (resolvedBgImg ? "image" : "color");
+    const resolvedImageUrl = resolvedHeroImg;
+    const { banner_data: _omittedBannerData, ...cleanRow } = b;
+    return {
+      ...cleanRow,
+      ...extra,
+      id: b.id,
+      title: extra.title || b.title || "Untitled Banner",
+      subtitle: extra.subtitle !== void 0 ? extra.subtitle : b.subtitle || "",
+      description: extra.description !== void 0 ? extra.description : b.subtitle || "",
+      imageUrl: resolvedImageUrl,
+      hero_image_url: resolvedHeroImg,
+      heroImage: resolvedHeroImg,
+      background_type: resolvedBgType,
+      backgroundType: resolvedBgType,
+      background_gradient: extra.background_gradient || extra.backgroundGradient || "",
+      backgroundGradient: extra.backgroundGradient || extra.background_gradient || "",
+      background_image_url: resolvedBgImg,
+      backgroundImage: resolvedBgImg,
+      bgImageUrl: resolvedBgImg,
+      link: extra.primary_button_url || extra.primaryButtonUrl || b.link || "store",
+      primary_button_url: extra.primary_button_url || extra.primaryButtonUrl || b.link || "store",
+      primaryButtonUrl: extra.primaryButtonUrl || extra.primary_button_url || b.link || "store",
+      ctaText: extra.primary_button_text || extra.primaryButtonText || b.ctaText || "Shop Now",
+      primary_button_text: extra.primary_button_text || extra.primaryButtonText || b.ctaText || "Shop Now",
+      primaryButtonText: extra.primaryButtonText || extra.primary_button_text || b.ctaText || "Shop Now",
+      primary_button_style: extra.primary_button_style || extra.primaryButtonStyle || "fill",
+      primaryButtonStyle: extra.primary_button_style || extra.primaryButtonStyle || "fill",
+      primary_button_color: extra.primary_button_color || extra.primaryButtonColor || "",
+      primaryButtonColor: extra.primary_button_color || extra.primaryButtonColor || "",
+      primary_button_text_color: extra.primary_button_text_color || extra.primaryButtonTextColor || "",
+      primaryButtonTextColor: extra.primary_button_text_color || extra.primaryButtonTextColor || "",
+      secondary_button_text: extra.secondary_button_text || extra.secondaryButtonText || "",
+      secondaryButtonText: extra.secondary_button_text || extra.secondaryButtonText || "",
+      secondary_button_url: extra.secondary_button_url || extra.secondaryButtonUrl || "",
+      secondaryButtonUrl: extra.secondary_button_url || extra.secondaryButtonUrl || "",
+      secondary_button_style: extra.secondary_button_style || extra.secondaryButtonStyle || "outline",
+      secondaryButtonStyle: extra.secondary_button_style || extra.secondaryButtonStyle || "outline",
+      secondary_button_color: extra.secondary_button_color || extra.secondaryButtonColor || "",
+      secondaryButtonColor: extra.secondary_button_color || extra.secondaryButtonColor || "",
+      secondary_button_text_color: extra.secondary_button_text_color || extra.secondaryButtonTextColor || "",
+      secondaryButtonTextColor: extra.secondary_button_text_color || extra.secondaryButtonTextColor || "",
+      badgeText: extra.badgeText !== void 0 ? extra.badgeText : b.badgeText || "",
+      badge_text: extra.badge_text !== void 0 ? extra.badge_text : b.badgeText || "",
+      active: isActive,
+      is_active: isActive,
+      order: orderVal,
+      order_index: orderVal,
+      display_order: extra.display_order ?? orderVal,
+      displayOrder: extra.displayOrder ?? orderVal
+    };
+  });
 }
 async function saveMysqlHeroBanners(banners) {
   const pool = await getDbPool();
+  if (!heroBannerColsEnsured) {
+    try {
+      await pool.query("ALTER TABLE `hero_banners` ADD COLUMN `banner_data` LONGTEXT NULL;");
+    } catch {
+    }
+    heroBannerColsEnsured = true;
+  }
   await pool.query("DELETE FROM hero_banners");
   for (let i = 0; i < banners.length; i++) {
-    const b = banners[i];
+    const b = banners[i] || {};
     const id = b.id || `banner-${i + 1}`;
+    const resolvedBgImg = (b.background_image_url || b.backgroundImage || b.bgImageUrl || b.background_image || "").trim();
+    const rawResolvedHeroImg = (b.hero_image_url || b.heroImage || b.hero_image || "").trim();
+    const resolvedHeroImg = resolvedBgImg && rawResolvedHeroImg === resolvedBgImg ? "" : rawResolvedHeroImg;
+    const resolvedImageUrl = resolvedHeroImg;
+    const isActive = b.is_active !== void 0 ? Boolean(b.is_active) : b.active !== void 0 ? Boolean(b.active) : true;
+    const orderIdx = typeof b.display_order === "number" ? b.display_order : typeof b.order_index === "number" ? b.order_index : i + 1;
+    const payloadToStore = {
+      ...b,
+      id,
+      imageUrl: resolvedImageUrl,
+      hero_image_url: resolvedHeroImg,
+      heroImage: resolvedHeroImg,
+      background_image_url: resolvedBgImg,
+      backgroundImage: resolvedBgImg,
+      bgImageUrl: resolvedBgImg,
+      background_type: b.background_type || b.backgroundType || (resolvedBgImg ? "image" : "color"),
+      backgroundType: b.backgroundType || b.background_type || (resolvedBgImg ? "image" : "color"),
+      background_gradient: b.background_gradient || b.backgroundGradient || "",
+      backgroundGradient: b.backgroundGradient || b.background_gradient || "",
+      is_active: isActive,
+      active: isActive,
+      display_order: orderIdx,
+      displayOrder: orderIdx
+    };
     await pool.query(
-      `INSERT INTO hero_banners (id, title, subtitle, imageUrl, link, ctaText, badgeText, active, order_index)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO hero_banners (id, title, subtitle, imageUrl, link, ctaText, badgeText, active, order_index, banner_data)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         b.title || "Untitled Banner",
-        b.subtitle || "",
-        b.imageUrl || "",
-        b.link || "/store",
-        b.ctaText || "Shop Now",
-        b.badgeText || "",
-        b.active !== void 0 ? b.active ? 1 : 0 : 1,
-        i
+        b.subtitle || b.description || "",
+        resolvedImageUrl,
+        b.primary_button_url || b.primaryButtonUrl || b.link || "/store",
+        b.primary_button_text || b.primaryButtonText || b.ctaText || "Shop Now",
+        b.badge_text || b.badgeText || "",
+        isActive ? 1 : 0,
+        orderIdx,
+        JSON.stringify(payloadToStore)
       ]
     );
   }
@@ -2604,7 +3278,19 @@ async function saveSqliteCategories(categories) {
 async function deleteSqliteCategoriesBulk(ids) {
   if (!ids || ids.length === 0) return;
   const pool = await getDbPool();
-  await pool.query(`DELETE FROM categories WHERE id IN (?)`, [ids]);
+  const clean = ids.map(String).map((s) => s.trim()).filter(Boolean);
+  if (clean.length === 0) return;
+  await pool.query(
+    `DELETE FROM categories WHERE id IN (?) OR name IN (?) OR slug IN (?)`,
+    [clean, clean, clean]
+  );
+  try {
+    const [countRows] = await pool.query("SELECT COUNT(*) as total FROM categories");
+    if (countRows?.[0]?.total === 0) {
+      await setMysqlCategoriesCleared(true);
+    }
+  } catch (_) {
+  }
 }
 async function getSqliteOrdersByUser(userIdOrEmail) {
   const pool = await getDbPool();
@@ -2620,53 +3306,405 @@ async function syncSqliteOrders(orders) {
   }
 }
 async function getSqliteSupplierById(id) {
-  const pool = await getDbPool();
-  const [rows] = await pool.query("SELECT * FROM suppliers WHERE id = ? LIMIT 1", [id]);
-  return rows[0] || null;
+  const suppliers = await getMysqlSuppliers();
+  return suppliers.find(
+    (s) => String(s.id) === String(id) || s.code && String(s.code).toUpperCase() === String(id).toUpperCase()
+  ) || null;
 }
-async function getSqliteSupplierStatement(supplierId) {
+async function getSqliteSupplierStatement(supplierId, startDate, endDate) {
   const supplier = await getSqliteSupplierById(supplierId);
   if (!supplier) return null;
-  const batches = await getMysqlSupplierBatches(supplierId);
+  const products = await getMysqlSupplierProducts(supplierId);
   const payments = await getMysqlSupplierPayments(supplierId);
-  const ledger = await getMysqlSupplierLedger(supplierId);
-  const totalInvoiced = batches.reduce((sum, b) => sum + Number(b.totalCost || 0), 0);
-  const totalPaid = payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+  const batches = await getMysqlSupplierBatches(supplierId);
+  const [ordersRaw] = await (await getDbPool()).query(
+    "SELECT id, items, status, date, total FROM orders WHERE LOWER(status) NOT IN ('cancelled', 'refunded') ORDER BY date ASC"
+  );
+  const transactions = [];
+  for (const b of batches) {
+    transactions.push({
+      id: `tx-grn-${b.id}`,
+      date: b.dateReceived || b.created_at || (/* @__PURE__ */ new Date()).toISOString(),
+      entry_type: "STOCK_INTAKE",
+      reference: b.batchNumber || `GRN-${b.id}`,
+      description: `Stock Received: ${b.quantityReceived || 0} units (${b.notes || "Warehouse GRN"})`,
+      debit: 0,
+      credit: Number(b.totalCost || 0),
+      running_balance: 0
+    });
+  }
+  for (const o of ordersRaw || []) {
+    const items = typeof o.items === "string" ? safeJsonParse(o.items, []) : o.items || [];
+    if (!Array.isArray(items)) continue;
+    for (const it of items) {
+      const itQty = Number(it.quantity || 1);
+      const matchedProd = products.find(
+        (p) => String(p.product) === String(it.productId || it.product_id || it.id) || p.product_sku && p.product_sku.toLowerCase() === String(it.sku || "").toLowerCase() || p.product_name && p.product_name.toLowerCase() === String(it.name || it.product_name || "").toLowerCase()
+      );
+      if (matchedProd) {
+        const costPrice = Number(matchedProd.agreed_cost_price || 0);
+        const itemCostOwed = itQty * costPrice;
+        if (itemCostOwed > 0) {
+          transactions.push({
+            id: `tx-sale-${o.id}-${matchedProd.product}`,
+            date: o.date || (/* @__PURE__ */ new Date()).toISOString(),
+            entry_type: "SALE_PAYABLE",
+            reference: String(o.id),
+            description: `Consignment Sale: ${itQty}x ${matchedProd.product_name}`,
+            debit: 0,
+            credit: itemCostOwed,
+            running_balance: 0
+          });
+        }
+      }
+    }
+  }
+  for (const p of payments) {
+    transactions.push({
+      id: `tx-pmt-${p.id}`,
+      date: p.date || p.payment_date || p.created_at || (/* @__PURE__ */ new Date()).toISOString(),
+      entry_type: "PAYMENT_DISBURSED",
+      reference: p.referenceNumber || p.payment_reference || `PAY-${p.id}`,
+      description: `Settlement Disbursement via ${p.paymentMethod || "M-PESA"} (${p.status || "Completed"})`,
+      debit: Number(p.amount || 0),
+      credit: 0,
+      running_balance: 0
+    });
+  }
+  transactions.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+  let filteredTx = transactions;
+  if (startDate) {
+    filteredTx = filteredTx.filter((t) => new Date(t.date).getTime() >= new Date(startDate).getTime());
+  }
+  if (endDate) {
+    filteredTx = filteredTx.filter((t) => new Date(t.date).getTime() <= new Date(endDate).getTime());
+  }
+  let currentBalance = 0;
+  for (const tx of filteredTx) {
+    currentBalance = currentBalance + tx.credit - tx.debit;
+    tx.running_balance = Math.max(0, currentBalance);
+  }
+  const totalDebited = filteredTx.reduce((sum, tx) => sum + tx.debit, 0);
+  const totalCredited = filteredTx.reduce((sum, tx) => sum + tx.credit, 0);
   return {
+    supplier_id: supplier.id,
+    supplier_name: supplier.name,
+    company_name: supplier.company_name,
+    code: supplier.code,
+    tax_pin: supplier.tax_pin,
+    payment_terms: supplier.payment_terms,
+    statement_period: {
+      start: startDate || (transactions[0]?.date ? transactions[0].date : supplier.created_at) || "2026-01-01",
+      end: endDate || (/* @__PURE__ */ new Date()).toISOString()
+    },
+    total_debited: totalDebited,
+    total_credited: totalCredited,
+    closing_balance: Math.max(0, totalCredited - totalDebited),
+    transactions: filteredTx,
+    // Legacy fields for backward compatibility:
     supplier,
     openingBalance: 0,
-    closingBalance: totalInvoiced - totalPaid,
-    totalInvoiced,
-    totalPaid,
+    closingBalance: Math.max(0, totalCredited - totalDebited),
+    totalInvoiced: totalCredited,
+    totalPaid: totalDebited,
     batches,
     payments,
-    ledgerEntries: ledger,
-    periodStart: supplier.created_at || (/* @__PURE__ */ new Date()).toISOString(),
-    periodEnd: (/* @__PURE__ */ new Date()).toISOString()
+    ledgerEntries: filteredTx,
+    periodStart: startDate || supplier.created_at || (/* @__PURE__ */ new Date()).toISOString(),
+    periodEnd: endDate || (/* @__PURE__ */ new Date()).toISOString()
   };
 }
 async function getSqliteSupplierDashboardAnalytics() {
   const suppliers = await getMysqlSuppliers();
+  const products = await getMysqlSupplierProducts();
   const batches = await getMysqlSupplierBatches();
   const payments = await getMysqlSupplierPayments();
-  const totalPurchases = batches.reduce((sum, b) => sum + Number(b.totalCost || 0), 0);
-  const totalPayments = payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+  const totalSuppliers = suppliers.length;
+  const totalProducts = products.length;
+  const totalUnitsReceived = products.reduce((acc, p) => acc + (p.quantity_received || 0), 0);
+  const totalUnitsSold = products.reduce((acc, p) => acc + (p.quantity_sold || 0), 0);
+  const totalReceivedValue = products.reduce((acc, p) => acc + (p.quantity_received || 0) * (p.agreed_cost_price || 0), 0);
+  const totalRevenue = products.reduce((acc, p) => acc + (p.total_sales_revenue || 0), 0);
+  const totalCost = products.reduce((acc, p) => acc + (p.total_cost_owed || 0), 0);
+  const totalPaid = payments.reduce((acc, p) => acc + (p.amount || 0), 0);
+  const totalBalance = Math.max(0, totalCost - totalPaid);
+  const totalProfit = totalRevenue - totalCost;
+  const margin = totalRevenue > 0 ? totalProfit / totalRevenue * 100 : 0;
+  const topProfitableProducts = products.filter((p) => (p.quantity_sold || 0) > 0).sort((a, b) => (b.gross_profit || 0) - (a.gross_profit || 0)).slice(0, 5).map((p) => {
+    const sup = suppliers.find((s) => s.id === p.supplier);
+    return {
+      product_id: p.product,
+      product_name: p.product_name,
+      sku: p.product_sku || "-",
+      supplier_name: sup?.name || "Artisan",
+      selling_price: p.selling_price || 0,
+      supplier_cost: p.agreed_cost_price || 0,
+      quantity_sold: p.quantity_sold || 0,
+      revenue: p.total_sales_revenue || 0,
+      gross_profit: p.gross_profit || 0,
+      profit_margin: p.profit_margin_percent || 0
+    };
+  });
+  const topSuppliers = suppliers.slice().sort((a, b) => (b.total_sales_revenue || 0) - (a.total_sales_revenue || 0)).slice(0, 5).map((s) => ({
+    supplier_id: s.id,
+    supplier_name: s.name,
+    company_name: s.company_name || "Individual",
+    products_count: s.active_products_count || 0,
+    total_revenue: s.total_sales_revenue || 0,
+    total_cost: s.total_cost_owed || 0,
+    gross_profit: s.gross_profit || 0,
+    outstanding_balance: s.outstanding_balance || 0,
+    margin_percent: s.profit_margin_percent || 0
+  }));
   return {
-    totalSuppliers: suppliers.length,
+    metrics: {
+      total_suppliers: totalSuppliers,
+      total_products_sourced: totalProducts,
+      total_units_received: totalUnitsReceived,
+      total_units_sold: totalUnitsSold,
+      total_received_value: totalReceivedValue,
+      total_sales_revenue: totalRevenue,
+      total_supplier_costs: totalCost,
+      total_paid_to_suppliers: totalPaid,
+      total_outstanding_balance: totalBalance,
+      total_gross_profit: totalProfit,
+      overall_profit_margin: Math.round(margin * 10) / 10
+    },
+    status_distribution: {
+      Paid: suppliers.filter((s) => s.payment_status === "Paid" && (s.total_cost_owed || 0) > 0).length,
+      "Partially Paid": suppliers.filter((s) => s.payment_status === "Partially Paid" && (s.total_cost_owed || 0) > 0).length,
+      Pending: suppliers.filter((s) => s.payment_status === "Pending" || (s.total_cost_owed || 0) === 0).length
+    },
+    top_profitable_products: topProfitableProducts,
+    top_suppliers: topSuppliers,
+    // Legacy backward-compatibility:
+    totalSuppliers,
     activeSuppliers: suppliers.filter((s) => s.active).length,
-    totalPurchases,
-    totalOutstanding: totalPurchases - totalPayments,
+    totalPurchases: totalCost,
+    totalOutstanding: totalBalance,
     totalBatchesReceived: batches.length,
-    pendingPaymentsCount: 0,
-    topSuppliersByVolume: suppliers.slice(0, 5).map((s) => ({ supplierId: s.id, supplierName: s.name, totalVolume: Number(s.totalSpend || 0) }))
+    pendingPaymentsCount: suppliers.filter((s) => s.outstanding_balance > 0).length,
+    topSuppliersByVolume: topSuppliers.map((s) => ({
+      supplierId: s.supplier_id,
+      supplierName: s.supplier_name,
+      totalVolume: s.total_revenue
+    }))
   };
 }
-async function getSqliteSupplierReport(range) {
+async function getSqliteSupplierReport(type = "outstanding_balances", supplierId, startDate, endDate) {
+  const allSuppliers = await getMysqlSuppliers();
+  const allProducts = await getMysqlSupplierProducts();
+  const allBatches = await getMysqlSupplierBatches();
+  const allPayments = await getMysqlSupplierPayments();
   const metrics = await getSqliteSupplierDashboardAnalytics();
-  const suppliers = await getMysqlSuppliers();
-  const batches = await getMysqlSupplierBatches();
-  const payments = await getMysqlSupplierPayments();
+  const suppliers = supplierId && supplierId !== "all" ? allSuppliers.filter((s) => s.id === supplierId || s.code === supplierId) : allSuppliers;
+  const products = supplierId && supplierId !== "all" ? allProducts.filter((p) => p.supplier === supplierId || p.supplierId === supplierId) : allProducts;
+  const payments = supplierId && supplierId !== "all" ? allPayments.filter((p) => p.supplierId === supplierId || p.supplier === supplierId) : allPayments;
+  const batches = supplierId && supplierId !== "all" ? allBatches.filter((b) => b.supplierId === supplierId || b.supplier === supplierId) : allBatches;
+  const reportType = type || "outstanding_balances";
+  let title = "Supplier Outstanding Balances & Aging Summary";
+  let columns = [];
+  let rows = [];
+  switch (reportType) {
+    case "outstanding_balances":
+      title = "Supplier Outstanding Balances & Aging Summary";
+      columns = ["Supplier Code", "Supplier Name", "Company", "Cost Owed (KSh)", "Disbursed (KSh)", "Outstanding Balance (KSh)", "Payment Terms", "Status"];
+      rows = suppliers.map((s) => ({
+        code: s.code,
+        name: s.name,
+        company: s.company_name || "N/A",
+        cost_owed: s.total_cost_owed,
+        disbursed: s.total_amount_paid,
+        balance: s.outstanding_balance,
+        terms: s.payment_terms,
+        status: s.payment_status
+      }));
+      break;
+    case "payment_history":
+      title = "Supplier Payment History & Settlement Audit";
+      columns = ["Date", "Reference", "Supplier", "Payment Method", "Amount (KSh)", "Status", "Processed By"];
+      rows = payments.map((p) => {
+        const sup = allSuppliers.find((s) => s.id === (p.supplierId || p.supplier));
+        return {
+          date: p.date ? new Date(p.date).toLocaleDateString() : "-",
+          reference: p.referenceNumber || p.reference_number || `PAY-${p.id}`,
+          supplier: sup ? `${sup.name} (${sup.code})` : "Supplier",
+          method: p.paymentMethod || "M-PESA",
+          amount: Number(p.amount || 0),
+          status: p.status || "Completed",
+          processed_by: p.processed_by || "Finance Admin"
+        };
+      });
+      break;
+    case "products_received":
+      title = "Goods Received Notes (GRN) & Intake Inventory";
+      columns = ["GRN Ref", "Arrival Date", "Supplier", "Product Name", "SKU", "Qty Received", "Unit Cost (KSh)", "Total Value (KSh)", "Status"];
+      rows = batches.map((b) => {
+        const sup = allSuppliers.find((s) => s.id === (b.supplierId || b.supplier));
+        return {
+          grn: b.batchNumber || `GRN-${b.id}`,
+          date: b.dateReceived ? new Date(b.dateReceived).toLocaleDateString() : "-",
+          supplier: sup ? `${sup.name} (${sup.code})` : "Supplier",
+          product_name: b.productName || "Assorted Batch",
+          sku: b.productSku || "-",
+          qty_received: Number(b.quantityReceived || 0),
+          unit_cost: Number(b.unitCost || 0),
+          total_value: Number(b.totalCost || 0),
+          status: b.status || "Received"
+        };
+      });
+      break;
+    case "products_sold":
+      title = "Consignment Products Sold & Inventory Velocity";
+      columns = ["Product Name", "SKU", "Supplier", "Qty Sourced", "Units Sold", "Remaining Stock", "Selling Price (KSh)", "Revenue (KSh)", "Cost Owed (KSh)"];
+      rows = products.map((sp) => {
+        const sup = allSuppliers.find((s) => s.id === sp.supplier);
+        return {
+          product_name: sp.product_name,
+          sku: sp.product_sku || "-",
+          supplier: sup ? `${sup.name} (${sup.code})` : "Supplier",
+          qty_sourced: sp.quantity_received || 0,
+          units_sold: sp.quantity_sold || 0,
+          remaining_stock: sp.remaining_stock || 0,
+          selling_price: sp.selling_price || 0,
+          revenue: sp.total_sales_revenue || 0,
+          cost_owed: sp.total_cost_owed || 0
+        };
+      });
+      break;
+    case "profitability_by_supplier":
+      title = "Gross Profitability & Margin Matrix by Supplier";
+      columns = ["Supplier Name", "Company", "Products Sourced", "Sales Revenue (KSh)", "COGS Owed (KSh)", "Gross Profit (KSh)", "Margin %"];
+      rows = suppliers.map((s) => ({
+        name: s.name,
+        company: s.company_name || "Individual",
+        products_count: s.active_products_count || 0,
+        revenue: s.total_sales_revenue || 0,
+        cost_owed: s.total_cost_owed || 0,
+        gross_profit: s.gross_profit || 0,
+        margin_percent: `${s.profit_margin_percent || 0}%`
+      }));
+      break;
+    case "profitability_by_product":
+      title = "Product-Level Unit Economics & Profitability Breakdown";
+      columns = ["Product Name", "SKU", "Supplier", "Unit Cost (KSh)", "Selling Price (KSh)", "Units Sold", "Sales Revenue (KSh)", "Gross Profit (KSh)", "Margin %"];
+      rows = products.map((sp) => {
+        const sup = allSuppliers.find((s) => s.id === sp.supplier);
+        return {
+          name: sp.product_name,
+          sku: sp.product_sku || "-",
+          supplier: sup ? sup.name : "Supplier",
+          unit_cost: sp.agreed_cost_price || 0,
+          selling_price: sp.selling_price || 0,
+          units_sold: sp.quantity_sold || 0,
+          revenue: sp.total_sales_revenue || 0,
+          gross_profit: sp.gross_profit || 0,
+          margin_percent: `${sp.profit_margin_percent || 0}%`
+        };
+      });
+      break;
+    case "overall_profitability":
+      title = "Comprehensive Business Financial Health & Matrix";
+      columns = ["Key Performance Indicator", "Aggregate Metric Value", "Operational Summary"];
+      rows = [
+        { kpi: "Total Active Sourcing Suppliers", value: metrics.metrics.total_suppliers, summary: "Registered artisan suppliers & brands" },
+        { kpi: "Total Catalog Sourced Products", value: metrics.metrics.total_products_sourced, summary: "SKUs currently linked to external suppliers" },
+        { kpi: "Total Units Sourced / Received", value: metrics.metrics.total_units_received, summary: "Cumulative stock received into inventory" },
+        { kpi: "Total Sourced Units Sold to Date", value: metrics.metrics.total_units_sold, summary: "Units delivered and completed across orders" },
+        { kpi: "Total Gross Store Sales Revenue", value: metrics.metrics.total_sales_revenue, summary: "Gross sales value collected for supplier items" },
+        { kpi: "Total Cost of Goods Sold Owed (COGS)", value: metrics.metrics.total_supplier_costs, summary: "Accumulated supplier purchase liability" },
+        { kpi: "Total Settlement Disbursed to Suppliers", value: metrics.metrics.total_paid_to_suppliers, summary: "Total paid out via M-PESA and Bank Transfer" },
+        { kpi: "Net Outstanding Balance Payable", value: metrics.metrics.total_outstanding_balance, summary: "Remaining balance due for immediate disbursement" },
+        { kpi: "Store Gross Profit on Sourced Goods", value: metrics.metrics.total_gross_profit, summary: "Net retained earnings (Revenue minus COGS)" },
+        { kpi: "Consolidated Gross Profit Margin", value: `${metrics.metrics.overall_profit_margin}%`, summary: "Average store margin on consignment sales" }
+      ];
+      break;
+    case "sales_by_supplier":
+      title = "Supplier Sales Volume & Order Contribution Summary";
+      columns = ["Supplier Name", "Supplier Code", "Products Count", "Units Sold", "Gross Sales Revenue (KSh)", "Supplier Cost Owed (KSh)", "Net Store Profit (KSh)"];
+      rows = suppliers.map((s) => {
+        const myProds = products.filter((p) => p.supplier === s.id);
+        const unitsSold = myProds.reduce((sum, p) => sum + (p.quantity_sold || 0), 0);
+        return {
+          name: s.name,
+          code: s.code,
+          products_count: s.active_products_count || 0,
+          units_sold: unitsSold,
+          gross_revenue: s.total_sales_revenue || 0,
+          cost_owed: s.total_cost_owed || 0,
+          net_profit: s.gross_profit || 0
+        };
+      });
+      break;
+    case "outstanding_payments":
+      title = "Actionable Settlements & Immediate Disbursements Due";
+      columns = ["Supplier Name", "Payment Contact / Account", "Payment Terms", "Total Cost Owed (KSh)", "Disbursed (KSh)", "Amount Due Now (KSh)", "Status"];
+      rows = suppliers.filter((s) => s.outstanding_balance > 0 || s.total_cost_owed > 0).map((s) => ({
+        name: s.name,
+        contact: s.mpesa_number || s.phone || s.bank_account_number || "On File",
+        terms: s.payment_terms,
+        cost_owed: s.total_cost_owed,
+        disbursed: s.total_amount_paid,
+        due_now: s.outstanding_balance,
+        status: s.payment_status
+      }));
+      break;
+    case "supplier_statement":
+      title = supplierId && supplierId !== "all" ? `Statement of Account \u2014 ${suppliers[0]?.name || "Supplier"}` : "Consolidated Statement of Accounts Ledger";
+      columns = ["Date", "Entry Type", "Reference", "Description", "Debit / Paid (KSh)", "Credit / Owed (KSh)", "Running Balance (KSh)"];
+      if (supplierId && supplierId !== "all") {
+        const stmt = await getSqliteSupplierStatement(supplierId, startDate, endDate);
+        rows = (stmt?.transactions || []).map((t) => ({
+          date: t.date ? new Date(t.date).toLocaleDateString() : "-",
+          entry_type: t.entry_type,
+          reference: t.reference,
+          description: t.description,
+          debit: t.debit,
+          credit: t.credit,
+          running_balance: t.running_balance
+        }));
+      } else {
+        const allTransactions = [];
+        for (const s of suppliers) {
+          const sStmt = await getSqliteSupplierStatement(s.id, startDate, endDate);
+          if (sStmt?.transactions) {
+            allTransactions.push(...sStmt.transactions.map((t) => ({ ...t, supplier_name: s.name })));
+          }
+        }
+        allTransactions.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+        rows = allTransactions.map((t) => ({
+          date: t.date ? new Date(t.date).toLocaleDateString() : "-",
+          entry_type: t.entry_type,
+          reference: t.reference,
+          description: `[${t.supplier_name}] ${t.description}`,
+          debit: t.debit,
+          credit: t.credit,
+          running_balance: t.running_balance
+        }));
+      }
+      break;
+    default:
+      title = "Supplier Outstanding Balances & Aging Summary";
+      columns = ["Supplier Code", "Supplier Name", "Company", "Cost Owed (KSh)", "Disbursed (KSh)", "Outstanding Balance (KSh)", "Payment Terms", "Status"];
+      rows = suppliers.map((s) => ({
+        code: s.code,
+        name: s.name,
+        company: s.company_name || "N/A",
+        cost_owed: s.total_cost_owed,
+        disbursed: s.total_amount_paid,
+        balance: s.outstanding_balance,
+        terms: s.payment_terms,
+        status: s.payment_status
+      }));
+      break;
+  }
   return {
+    report_type: reportType,
+    title,
+    generated_at: (/* @__PURE__ */ new Date()).toISOString(),
+    columns,
+    rows,
+    // Legacy fields for backward compatibility
     generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
     metrics,
     suppliers,
@@ -3399,32 +4437,54 @@ async function getMysqlOrderItemsWithReviews(orderIds) {
   const map = /* @__PURE__ */ new Map();
   if (!orderIds || orderIds.length === 0) return map;
   const pool = await getDbPool();
-  const [items] = await pool.query(
-    `SELECT * FROM order_items WHERE order_id IN (?) ORDER BY order_id, id ASC`,
-    [orderIds]
-  );
-  if (!items || items.length === 0) return map;
-  const itemIds = items.map((it) => it.id);
+  let items = [];
+  try {
+    const [dbItems] = await pool.query(
+      `SELECT * FROM order_items WHERE order_id IN (?) ORDER BY order_id, id ASC`,
+      [orderIds]
+    );
+    items = dbItems || [];
+  } catch (err) {
+    console.warn("[MySQL] Could not query order_items:", err);
+  }
+  const itemIds = items.map((it) => String(it.id));
+  for (const it of items) {
+    const oid = String(it.order_id);
+    const prodId = String(it.product_id || it.productId || "");
+    if (prodId) {
+      itemIds.push(prodId);
+      itemIds.push(`oi_${oid}_${prodId}`);
+    }
+  }
   let reviews = [];
   try {
-    const [revRows] = await pool.query(
-      `SELECT id, product_id, order_item_id, rating, title, body, status, created_at 
-       FROM reviews 
-       WHERE order_item_id IN (?)`,
-      [itemIds]
-    );
+    const likeClauses = orderIds.map(() => "order_item_id LIKE ?").join(" OR ");
+    const likeParams = orderIds.map((oid) => `oi_${oid}_%`);
+    let query = `SELECT id, product_id, productId, order_item_id, rating, title, body, status, userEmail, user_id, created_at FROM reviews WHERE `;
+    const params = [];
+    if (itemIds.length > 0) {
+      query += `(order_item_id IN (?) OR (${likeClauses}))`;
+      params.push(itemIds, ...likeParams);
+    } else {
+      query += `(${likeClauses})`;
+      params.push(...likeParams);
+    }
+    const [revRows] = await pool.query(query, params);
     reviews = revRows || [];
   } catch (revErr) {
     console.warn("[MySQL] Could not query reviews for order items:", revErr);
   }
-  const reviewsByItemId = /* @__PURE__ */ new Map();
-  for (const rev of reviews || []) {
-    reviewsByItemId.set(String(rev.order_item_id), rev);
-  }
+  const reviewsList = reviews || [];
   for (const it of items) {
     const oid = String(it.order_id);
     const existing = map.get(oid) || [];
-    const rev = reviewsByItemId.get(String(it.id));
+    const prodId = String(it.product_id || it.productId || "");
+    const itemId = String(it.id);
+    const rev = reviewsList.find((r) => {
+      const rItemId = String(r.order_item_id || "");
+      const rProdId = String(r.product_id || r.productId || "");
+      return rItemId === itemId || rItemId === `oi_${oid}_${prodId}` || rItemId === `oi_${oid}_${itemId}` || prodId && rItemId === prodId || prodId && rItemId.startsWith(`oi_${oid}_`) && rItemId.endsWith(`_${prodId}`) || prodId && rProdId === prodId && rItemId.startsWith(`oi_${oid}_`);
+    });
     const hasReviewed = Boolean(rev);
     existing.push({
       ...it,
@@ -3434,7 +4494,7 @@ async function getMysqlOrderItemsWithReviews(orderIds) {
       rating: rev ? Number(rev.rating) : null,
       review: rev ? {
         id: String(rev.id),
-        productId: rev.product_id,
+        productId: rev.product_id || rev.productId,
         orderItemId: rev.order_item_id,
         rating: Number(rev.rating),
         title: rev.title,
@@ -3451,10 +4511,27 @@ async function enrichOrdersWithReviewEligibility(orders) {
   if (!orders || !Array.isArray(orders) || orders.length === 0) return [];
   const orderIds = orders.map((o) => String(o.id)).filter(Boolean);
   if (orderIds.length === 0) return orders;
+  const pool = await getDbPool();
   const itemsMap = await getMysqlOrderItemsWithReviews(orderIds);
+  let fallbackReviews = [];
+  try {
+    const emails = orders.map((o) => (o.customerEmail || o.customer_email || "").toLowerCase().trim()).filter(Boolean);
+    const likeClauses = orderIds.map(() => "order_item_id LIKE ?").join(" OR ");
+    const params = orderIds.map((oid) => `oi_${oid}_%`);
+    let query = `SELECT id, product_id, productId, order_item_id, rating, title, body, status, userEmail, user_id, created_at FROM reviews WHERE (${likeClauses})`;
+    if (emails.length > 0) {
+      query += ` OR userEmail IN (?)`;
+      params.push(emails);
+    }
+    const [rows] = await pool.query(query, params);
+    fallbackReviews = rows || [];
+  } catch (err) {
+    console.warn("[MySQL] Could not query fallback reviews for orders:", err);
+  }
   return orders.map((order) => {
     const oid = String(order.id);
     const dbItems = itemsMap.get(oid);
+    const orderEmail = (order.customerEmail || order.customer_email || "").toLowerCase().trim();
     const isDelivered = (order.status === "delivered" || order.status === "completed" || order.deliveryConfirmed === true || order.deliveryConfirmed === 1 || order.delivery_confirmed === true || order.delivery_confirmed === 1) && order.status !== "cancelled" && order.status !== "refunded";
     let enrichedItems = [];
     if (dbItems && dbItems.length > 0) {
@@ -3476,27 +4553,50 @@ async function enrichOrdersWithReviewEligibility(orders) {
         }
       })() : [];
       enrichedItems = rawItems.map((item, idx) => {
-        const prodId = item.productId || item.product_id || item.id;
-        const canReview = Boolean(isDelivered && prodId);
+        const prodId = String(item.productId || item.product_id || item.id || "");
         const rawItemId = item.id ? String(item.id).trim() : "";
         const effectiveId = rawItemId && rawItemId !== "undefined" && rawItemId !== "[object Object]" ? rawItemId.startsWith("oi_") ? rawItemId : `oi_${oid}_${rawItemId}` : `oi_${oid}_${idx}`;
+        const rev = fallbackReviews.find((r) => {
+          const rItemId = String(r.order_item_id || "");
+          const rProdId = String(r.product_id || r.productId || "");
+          const rEmail = (r.userEmail || "").toLowerCase().trim();
+          return rItemId === effectiveId || rItemId === rawItemId || rItemId === `oi_${oid}_${prodId}` || rItemId === `oi_${oid}_${idx}` || prodId && rItemId.startsWith(`oi_${oid}_`) && rItemId.endsWith(`_${prodId}`) || prodId && (rItemId === prodId || rProdId === prodId) && (rItemId.startsWith(`oi_${oid}_`) || orderEmail && rEmail === orderEmail);
+        });
+        const hasReviewed2 = Boolean(rev);
+        const canReview = Boolean(isDelivered && !hasReviewed2 && prodId);
         return {
           ...item,
           id: effectiveId,
           productId: prodId,
           name: item.name || item.product_name,
           canReview,
-          hasReviewed: false,
-          reviewId: null,
-          rating: null,
-          review: null
+          hasReviewed: hasReviewed2,
+          hasReview: hasReviewed2,
+          reviewId: rev ? String(rev.id) : null,
+          rating: rev ? Number(rev.rating) : null,
+          review: rev ? {
+            id: String(rev.id),
+            productId: rev.product_id || rev.productId,
+            orderItemId: rev.order_item_id,
+            rating: Number(rev.rating),
+            title: rev.title,
+            body: rev.body,
+            status: rev.status,
+            createdAt: rev.created_at
+          } : null
         };
       });
     }
+    const reviewedCount = enrichedItems.filter((it) => it.hasReviewed || it.hasReview || it.reviewId).length;
+    const hasReviewed = reviewedCount > 0;
+    const allReviewed = enrichedItems.length > 0 && enrichedItems.every((it) => it.hasReviewed || it.hasReview || it.reviewId);
     const unreviewedCount = isDelivered ? enrichedItems.filter((it) => it.canReview).length : 0;
     return {
       ...order,
       items: enrichedItems,
+      hasReviewed,
+      allReviewed,
+      reviewedCount,
       unreviewedCount
     };
   });
@@ -3528,7 +4628,7 @@ async function isMysqlUserOptedOutOfMarketing(email) {
   if (!rows || rows.length === 0) return false;
   return Boolean(rows[0].marketing_emails_opt_out);
 }
-var import_promise, import_dotenv, import_crypto2, dbPool, isInitialized, isInitializing, DEFAULT_CORE_CATEGORIES, getSqliteUserByEmail, getSqliteUserById, saveSqliteUser, getAllSqliteUsers, getSqlitePendingRegistration, saveSqlitePendingRegistration, deleteSqlitePendingRegistration, updateSqlitePendingRegistrationAttempts, deleteSqliteProduct, getAllSqliteCategories, deleteSqliteCategory, getAllSqliteOrders, getSqliteOrderById, saveSqliteOrder, deleteSqliteOrder, getAllSqliteSuppliers, saveSqliteSupplier, deleteSqliteSupplier, getAllSqliteSupplierProducts, saveSqliteSupplierProduct, getAllSqliteSupplierIntakes, saveSqliteSupplierIntake, getAllSqliteSupplierPayments, saveSqliteSupplierPayment, getAllSqliteCustomers, saveSqliteCustomer, getAllSqliteHeroBanners, saveSqliteHeroBanners, getSqliteCustomClothingRequests, saveSqliteCustomClothingRequest, updateSqliteCustomClothingRequestStatus, getSqliteInventoryAuditLogs, addSqliteInventoryAuditLog, pullSyncDataSqlite;
+var import_promise, import_dotenv, import_crypto2, dbPool, isInitialized, isInitializing, DEFAULT_CORE_CATEGORIES, heroBannerColsEnsured, getSqliteUserByEmail, getSqliteUserById, saveSqliteUser, getAllSqliteUsers, getSqlitePendingRegistration, saveSqlitePendingRegistration, deleteSqlitePendingRegistration, updateSqlitePendingRegistrationAttempts, deleteSqliteProduct, getAllSqliteCategories, deleteSqliteCategory, syncSqliteCategories, getAllSqliteOrders, getSqliteOrderById, saveSqliteOrder, deleteSqliteOrder, getAllSqliteSuppliers, saveSqliteSupplier, deleteSqliteSupplier, getAllSqliteSupplierProducts, saveSqliteSupplierProduct, getAllSqliteSupplierIntakes, saveSqliteSupplierIntake, getAllSqliteSupplierPayments, saveSqliteSupplierPayment, getAllSqliteCustomers, saveSqliteCustomer, getAllSqliteHeroBanners, saveSqliteHeroBanners, getSqliteCustomClothingRequests, saveSqliteCustomClothingRequest, updateSqliteCustomClothingRequestStatus, getSqliteInventoryAuditLogs, addSqliteInventoryAuditLog, pullSyncDataSqlite;
 var init_mysql_db = __esm({
   "src/lib/mysql-db.ts"() {
     import_promise = __toESM(require("mysql2/promise"), 1);
@@ -3585,6 +4685,7 @@ var init_mysql_db = __esm({
         display_order: 4
       }
     ];
+    heroBannerColsEnsured = false;
     getSqliteUserByEmail = getMysqlUserByEmail;
     getSqliteUserById = getMysqlUserById;
     saveSqliteUser = saveMysqlUser;
@@ -3596,6 +4697,7 @@ var init_mysql_db = __esm({
     deleteSqliteProduct = deleteMysqlProduct;
     getAllSqliteCategories = getMysqlCategories;
     deleteSqliteCategory = deleteMysqlCategory;
+    syncSqliteCategories = syncMysqlCategories;
     getAllSqliteOrders = getMysqlOrders;
     getSqliteOrderById = getMysqlOrderById;
     saveSqliteOrder = saveMysqlOrder;
@@ -4362,10 +5464,10 @@ var init_types = __esm({
 });
 
 // server/email/urlHelper.ts
-function buildUrl(path3 = "", params) {
+function buildUrl(path4 = "", params) {
   const config2 = getEmailConfig();
   const base = config2.urls.frontendUrl.replace(/\/+$/, "");
-  const cleanPath = path3.startsWith("/") ? path3 : path3 ? `/${path3}` : "";
+  const cleanPath = path4.startsWith("/") ? path4 : path4 ? `/${path4}` : "";
   let url = `${base}${cleanPath || "/"}`;
   if (params) {
     const searchParams = new URLSearchParams();
@@ -4384,10 +5486,10 @@ function buildUrl(path3 = "", params) {
 function buildTrackUrl(orderId) {
   return buildUrl("/", { trackOrder: orderId });
 }
-function buildAdminUrl(path3 = "", params) {
+function buildAdminUrl(path4 = "", params) {
   const config2 = getEmailConfig();
   const base = config2.urls.adminUrl.replace(/\/+$/, "");
-  const cleanPath = path3.startsWith("/") ? path3 : `/${path3}`;
+  const cleanPath = path4.startsWith("/") ? path4 : `/${path4}`;
   let url = `${base}${cleanPath}`;
   if (params) {
     const searchParams = new URLSearchParams();
@@ -7249,8 +8351,8 @@ module.exports = __toCommonJS(server_exports);
 
 // server/index.ts
 var import_express20 = __toESM(require("express"), 1);
-var import_path2 = __toESM(require("path"), 1);
-var import_fs2 = __toESM(require("fs"), 1);
+var import_path3 = __toESM(require("path"), 1);
+var import_fs3 = __toESM(require("fs"), 1);
 var import_url = require("url");
 var import_dotenv5 = __toESM(require("dotenv"), 1);
 init_mysql_db();
@@ -9193,6 +10295,73 @@ async function loadProductsCache(force = false) {
     if (products && Array.isArray(products)) {
       productsCache = products;
       isCacheLoaded = true;
+      for (const p of productsCache) {
+        let modified = false;
+        const pCat = String(p.category || "").toLowerCase();
+        const pName = String(p.name || "").toLowerCase();
+        const isFoodOrBeverage = pCat.includes("food") || pCat.includes("beverage") || pCat.includes("drink") || pCat.includes("snack") || pCat.includes("grocery") || pName.includes("pepero");
+        const matrix = Array.isArray(p.variantMatrix || p.variant_matrix) ? p.variantMatrix || p.variant_matrix : [];
+        const hasRealMatrix = matrix.length > 0 && matrix.some((v) => v && v.attributes && Object.keys(v.attributes).length > 0);
+        if (isFoodOrBeverage && !hasRealMatrix) {
+          if (p.hasVariants || p.has_variants || Array.isArray(p.options) && p.options.length > 0 || Array.isArray(p.variations) && p.variations.length > 0 || Array.isArray(p.availableSizes) && p.availableSizes.length > 0 || Array.isArray(p.colorOptions) && p.colorOptions.length > 0 || p.hasSizeGuide || p.sizeGuide) {
+            p.hasVariants = false;
+            p.has_variants = false;
+            p.options = [];
+            p.variations = [];
+            p.variantMatrix = [];
+            p.variant_matrix = [];
+            p.variants = [];
+            p.availableSizes = [];
+            p.available_sizes = [];
+            p.colorOptions = [];
+            p.color_options = [];
+            p.colorImages = {};
+            p.color_images = {};
+            p.hasSizeGuide = false;
+            p.has_size_guide = false;
+            p.sizeGuide = "";
+            p.sizeGuideType = void 0;
+            modified = true;
+          }
+        } else if (p.hasVariants === false || p.has_variants === false || p.hasVariants === 0 || p.has_variants === 0) {
+          if (!hasRealMatrix && (Array.isArray(p.options) && p.options.length > 0 || Array.isArray(p.variations) && p.variations.length > 0)) {
+            p.options = [];
+            p.variations = [];
+            modified = true;
+          }
+        }
+        if (typeof p.detailedDescription === "string" && p.detailedDescription.includes("amper your skin")) {
+          p.detailedDescription = p.detailedDescription.replace(/\bamper your skin\b/gi, "Pamper your skin");
+          modified = true;
+        }
+        if (typeof p.description === "string" && p.description.includes("amper your skin")) {
+          p.description = p.description.replace(/\bamper your skin\b/gi, "Pamper your skin");
+          modified = true;
+        }
+        if (Array.isArray(p.images) || p.imageUrl || p.image_url) {
+          const rawImgs = Array.isArray(p.images) ? p.images : typeof p.images === "string" && p.images.trim().startsWith("[") ? (() => {
+            try {
+              return JSON.parse(p.images);
+            } catch {
+              return [];
+            }
+          })() : [];
+          const primary = p.imageUrl || p.image_url || rawImgs[0] || "";
+          const cleaned = dedupeUrls([primary, ...rawImgs]);
+          if (!Array.isArray(p.images) || cleaned.length !== p.images.length || cleaned.some((u, i) => u !== p.images[i])) {
+            p.images = cleaned;
+            p.gallery_images = cleaned;
+            if (primary) {
+              p.imageUrl = primary;
+              p.image_url = primary;
+            }
+            modified = true;
+          }
+        }
+        if (modified && p.id) {
+          saveMysqlProduct(p).catch((err) => console.warn("[Products Router] Error auto-updating product:", err));
+        }
+      }
     }
   } catch (err) {
     console.warn("[Products Router] Error loading products from MySQL:", err);
@@ -9212,7 +10381,10 @@ async function persistProductsCache() {
 }
 function normalizeProductVariants(p) {
   if (!p) return p;
-  const opts = Array.isArray(p.options) ? p.options : typeof p.options === "string" && p.options.trim().startsWith("[") ? (() => {
+  const pCat = String(p.category || "").toLowerCase();
+  const pName = String(p.name || "").toLowerCase();
+  const isFoodOrBeverage = pCat.includes("food") || pCat.includes("beverage") || pCat.includes("drink") || pCat.includes("snack") || pCat.includes("grocery") || pName.includes("pepero");
+  let opts = Array.isArray(p.options) ? p.options : typeof p.options === "string" && p.options.trim().startsWith("[") ? (() => {
     try {
       return JSON.parse(p.options);
     } catch {
@@ -9240,6 +10412,20 @@ function normalizeProductVariants(p) {
       return [];
     }
   })() : [];
+  let availSizes = Array.isArray(p.availableSizes || p.available_sizes) ? p.availableSizes || p.available_sizes : typeof (p.availableSizes || p.available_sizes) === "string" && (p.availableSizes || p.available_sizes).trim().startsWith("[") ? (() => {
+    try {
+      return JSON.parse(p.availableSizes || p.available_sizes);
+    } catch {
+      return [];
+    }
+  })() : [];
+  let colorOpts = Array.isArray(p.colorOptions || p.color_options) ? p.colorOptions || p.color_options : typeof (p.colorOptions || p.color_options) === "string" && (p.colorOptions || p.color_options).trim().startsWith("[") ? (() => {
+    try {
+      return JSON.parse(p.colorOptions || p.color_options);
+    } catch {
+      return [];
+    }
+  })() : [];
   const colorImgs = (p.colorImages || p.color_images) && typeof (p.colorImages || p.color_images) === "object" ? p.colorImages || p.color_images : typeof (p.colorImages || p.color_images) === "string" && (p.colorImages || p.color_images).trim().startsWith("{") ? (() => {
     try {
       return JSON.parse(p.colorImages || p.color_images);
@@ -9247,23 +10433,90 @@ function normalizeProductVariants(p) {
       return {};
     }
   })() : {};
+  if (isFoodOrBeverage) {
+    availSizes = [];
+    colorOpts = [];
+  }
+  const hasRealMatrix = matrix.length > 0 && matrix.some((v) => v && v.attributes && Object.keys(v.attributes).length > 0);
+  if (opts.length === 0 && variations.length > 0 && (!isFoodOrBeverage || hasRealMatrix)) {
+    opts = variations.filter((v) => v && v.name && Array.isArray(v.options) && v.options.length > 0).map((v, idx) => ({
+      id: `opt-${idx}`,
+      name: v.name,
+      position: idx,
+      values: v.options.map((val, vIdx) => ({
+        id: `val-${idx}-${vIdx}`,
+        name: typeof val === "string" ? val : String(val.name || val),
+        position: vIdx
+      }))
+    }));
+  }
   const explicitFalse = Boolean(
     p.hasVariants === false || p.has_variants === false || p.hasVariants === 0 || p.has_variants === 0 || p.hasVariants === "false" || p.has_variants === "false"
   );
-  const hasVar = !explicitFalse && Boolean(
-    p.hasVariants === true || p.has_variants === true || p.hasVariants === 1 || p.has_variants === 1 || p.hasVariants === "true" || p.has_variants === "true"
-  );
+  let hasVar = false;
+  if (explicitFalse) {
+    hasVar = hasRealMatrix;
+  } else if (isFoodOrBeverage) {
+    hasVar = hasRealMatrix;
+  } else {
+    hasVar = Boolean(
+      hasRealMatrix || opts.length > 0 || matrix.length > 0 || vars.length > 0 || variations.some((v) => v && Array.isArray(v.options) && v.options.length > 0) || p.hasVariants === true || p.has_variants === true || p.hasVariants === 1 || p.has_variants === 1 || p.hasVariants === "true" || p.has_variants === "true"
+    );
+  }
+  if (!hasVar) {
+    opts = [];
+  }
+  const rawImages = Array.isArray(p.images) ? p.images : typeof p.images === "string" && p.images.trim().startsWith("[") ? (() => {
+    try {
+      return JSON.parse(p.images);
+    } catch {
+      return [];
+    }
+  })() : typeof p.images === "string" && p.images.trim() ? [p.images.trim()] : [];
+  const primaryImg = p.imageUrl || p.image_url || rawImages[0] || "";
+  const cleanImages = dedupeUrls([primaryImg, ...rawImages]);
   return {
     ...p,
+    imageUrl: primaryImg || cleanImages[0] || "",
+    image_url: primaryImg || cleanImages[0] || "",
+    images: cleanImages,
+    gallery_images: cleanImages,
     hasVariants: hasVar,
     has_variants: hasVar,
-    options: hasVar ? opts : [],
-    variantMatrix: hasVar ? matrix : [],
-    variant_matrix: hasVar ? matrix : [],
-    variants: hasVar ? vars : [],
-    variations: hasVar ? variations : [],
-    colorImages: hasVar ? colorImgs : {},
-    color_images: hasVar ? colorImgs : {}
+    hasSizeGuide: (() => {
+      if (isFoodOrBeverage) return false;
+      const explicitFalse2 = p.hasSizeGuide === false || p.has_size_guide === false || p.hasSizeGuide === 0 || p.has_size_guide === 0 || p.hasSizeGuide === "false" || p.has_size_guide === "false" || p.hasSizeGuide === "0" || p.has_size_guide === "0";
+      if (explicitFalse2) return false;
+      return Boolean(
+        p.hasSizeGuide === true || p.has_size_guide === true || p.hasSizeGuide === 1 || p.has_size_guide === 1 || p.hasSizeGuide === "1" || p.has_size_guide === "1"
+      );
+    })(),
+    has_size_guide: (() => {
+      if (isFoodOrBeverage) return false;
+      const explicitFalse2 = p.hasSizeGuide === false || p.has_size_guide === false || p.hasSizeGuide === 0 || p.has_size_guide === 0 || p.hasSizeGuide === "false" || p.has_size_guide === "false" || p.hasSizeGuide === "0" || p.has_size_guide === "0";
+      if (explicitFalse2) return false;
+      return Boolean(
+        p.hasSizeGuide === true || p.has_size_guide === true || p.hasSizeGuide === 1 || p.has_size_guide === 1 || p.hasSizeGuide === "1" || p.has_size_guide === "1"
+      );
+    })(),
+    sizeGuideType: isFoodOrBeverage ? void 0 : p.sizeGuideType || p.size_guide_type || "custom_women",
+    size_guide_type: isFoodOrBeverage ? void 0 : p.sizeGuideType || p.size_guide_type || "custom_women",
+    sizeGuide: isFoodOrBeverage ? "" : p.sizeGuide || p.size_guide || "",
+    size_guide: isFoodOrBeverage ? "" : p.sizeGuide || p.size_guide || "",
+    material: p.material || "",
+    careInstructions: p.careInstructions || p.care_instructions || "",
+    care_instructions: p.careInstructions || p.care_instructions || "",
+    options: opts,
+    variantMatrix: matrix,
+    variant_matrix: matrix,
+    variants: vars,
+    variations,
+    availableSizes: availSizes,
+    available_sizes: availSizes,
+    colorOptions: colorOpts,
+    color_options: colorOpts,
+    colorImages: colorImgs,
+    color_images: colorImgs
   };
 }
 router3.get(["/categories", "/categories/"], async (_req, res) => {
@@ -9281,8 +10534,25 @@ router3.post(["/categories/bulk_sync", "/categories/bulk_sync/"], requireAdmin, 
     if (!Array.isArray(categoriesData)) {
       return res.status(400).json({ success: false, error: "Expected an array of categories." });
     }
-    const saved = await saveSqliteCategories(categoriesData);
-    res.json({ success: true, message: `Synchronized ${saved.length} categories successfully.`, categories: saved });
+    if (categoriesData.length === 0) {
+      await syncSqliteCategories([]);
+      return res.json({ success: true, message: "All categories cleared successfully.", categories: [] });
+    }
+    const seenNames = /* @__PURE__ */ new Set();
+    const seenSlugs = /* @__PURE__ */ new Set();
+    const deduplicatedData = categoriesData.filter((item) => {
+      const nameKey = String(item.name || "").trim().toLowerCase();
+      const slugKey = String(item.slug || "").trim().toLowerCase();
+      if (!nameKey) return false;
+      if (seenNames.has(nameKey) || slugKey && seenSlugs.has(slugKey)) {
+        return false;
+      }
+      seenNames.add(nameKey);
+      if (slugKey) seenSlugs.add(slugKey);
+      return true;
+    });
+    const fresh = await syncSqliteCategories(deduplicatedData);
+    res.json({ success: true, message: `Synchronized ${fresh.length} categories successfully.`, categories: fresh });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to sync categories.";
     res.status(500).json({ success: false, error: message });
@@ -9290,55 +10560,91 @@ router3.post(["/categories/bulk_sync", "/categories/bulk_sync/"], requireAdmin, 
 });
 router3.post(["/categories/bulk_action", "/categories/bulk_action/"], requireAdmin, async (req, res) => {
   try {
-    const { category_ids, ids, action, status: newStatus, target_parent_id, resolution_mode } = req.body || {};
-    const catIds = (Array.isArray(category_ids) ? category_ids : Array.isArray(ids) ? ids : []).map((id) => String(id));
-    if (catIds.length === 0) {
-      return res.status(400).json({ success: false, error: "category_ids array is required." });
+    const { category_ids, ids, category_names, category_slugs, action, status: newStatus, target_parent_id, resolution_mode } = req.body || {};
+    const catIds = (Array.isArray(category_ids) ? category_ids : Array.isArray(ids) ? ids : []).map((id) => String(id).trim()).filter(Boolean);
+    const catNames = (Array.isArray(category_names) ? category_names : []).map((n) => String(n).trim()).filter(Boolean);
+    const catSlugs = (Array.isArray(category_slugs) ? category_slugs : []).map((s) => String(s).trim()).filter(Boolean);
+    if (catIds.length === 0 && catNames.length === 0 && catSlugs.length === 0) {
+      return res.status(400).json({ success: false, error: "category_ids or category_names array is required." });
     }
     let currentCats = await getAllSqliteCategories();
     let affectedCount = 0;
+    const isTarget = (c) => {
+      const cId = String(c.id).trim();
+      const cName = String(c.name || "").trim().toLowerCase();
+      const cSlug = String(c.slug || "").trim().toLowerCase();
+      return catIds.includes(cId) || catNames.some((n) => n.toLowerCase() === cName) || cSlug && catSlugs.some((s) => s.toLowerCase() === cSlug);
+    };
     if (action === "delete") {
       if (resolution_mode === "cascade") {
-        const toDeleteSet = new Set(catIds);
+        const toDeleteIds = /* @__PURE__ */ new Set();
+        const toDeleteNames = /* @__PURE__ */ new Set();
+        const toDeleteSlugs = /* @__PURE__ */ new Set();
+        for (const c of currentCats) {
+          if (isTarget(c)) {
+            toDeleteIds.add(String(c.id));
+            if (c.name) toDeleteNames.add(String(c.name).trim().toLowerCase());
+            if (c.slug) toDeleteSlugs.add(String(c.slug).trim().toLowerCase());
+          }
+        }
+        for (const id of catIds) toDeleteIds.add(id);
+        for (const n of catNames) toDeleteNames.add(n.toLowerCase());
+        for (const s of catSlugs) toDeleteSlugs.add(s.toLowerCase());
         let addedNew = true;
         while (addedNew) {
           addedNew = false;
           for (const c of currentCats) {
-            if (c.parentId && toDeleteSet.has(String(c.parentId)) && !toDeleteSet.has(String(c.id))) {
-              toDeleteSet.add(String(c.id));
-              addedNew = true;
+            const pId = c.parentId ? String(c.parentId) : null;
+            if (pId && (toDeleteIds.has(pId) || toDeleteNames.has(pId.toLowerCase()) || toDeleteSlugs.has(pId.toLowerCase()))) {
+              if (!toDeleteIds.has(String(c.id))) {
+                toDeleteIds.add(String(c.id));
+                if (c.name) toDeleteNames.add(String(c.name).trim().toLowerCase());
+                if (c.slug) toDeleteSlugs.add(String(c.slug).trim().toLowerCase());
+                addedNew = true;
+              }
             }
           }
         }
-        const finalDeleteArray = Array.from(toDeleteSet);
-        currentCats = currentCats.filter((c) => !toDeleteSet.has(String(c.id)));
-        await deleteSqliteCategoriesBulk(finalDeleteArray);
-        affectedCount = finalDeleteArray.length;
+        const allIdentifiers = Array.from(/* @__PURE__ */ new Set([...toDeleteIds, ...toDeleteNames, ...toDeleteSlugs]));
+        await deleteSqliteCategoriesBulk(allIdentifiers);
+        currentCats = await getAllSqliteCategories();
+        affectedCount = toDeleteIds.size;
       } else {
         const targetParentVal = target_parent_id || null;
-        currentCats = currentCats.map((c) => {
-          if (c.parentId && catIds.includes(String(c.parentId)) && !catIds.includes(String(c.id))) {
-            return { ...c, parentId: targetParentVal, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+        const targetIds = currentCats.filter(isTarget).map((c) => String(c.id));
+        const allTargetIds = Array.from(/* @__PURE__ */ new Set([...catIds, ...targetIds]));
+        for (const c of currentCats) {
+          if (c.parentId && allTargetIds.includes(String(c.parentId)) && !allTargetIds.includes(String(c.id))) {
+            await saveSqliteCategories([{ ...c, parentId: targetParentVal }]);
           }
-          return c;
-        }).filter((c) => !catIds.includes(String(c.id)));
-        await deleteSqliteCategoriesBulk(catIds);
-        affectedCount = catIds.length;
+        }
+        const allIdentifiers = Array.from(/* @__PURE__ */ new Set([...catIds, ...catNames, ...catSlugs, ...targetIds]));
+        await deleteSqliteCategoriesBulk(allIdentifiers);
+        currentCats = await getAllSqliteCategories();
+        affectedCount = allTargetIds.length;
       }
-      await saveSqliteCategories(currentCats);
     } else if (action === "status_active" || action === "update_status" && newStatus === "Active") {
-      currentCats = currentCats.map((c) => catIds.includes(String(c.id)) ? { ...c, status: "Active", updatedAt: (/* @__PURE__ */ new Date()).toISOString() } : c);
-      await saveSqliteCategories(currentCats);
-      affectedCount = catIds.length;
+      const toUpdate = currentCats.filter(isTarget);
+      for (const c of toUpdate) {
+        await saveSqliteCategories([{ ...c, status: "Active", is_active: 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }]);
+      }
+      currentCats = await getAllSqliteCategories();
+      affectedCount = toUpdate.length;
     } else if (action === "status_inactive" || action === "update_status" && newStatus === "Inactive") {
-      currentCats = currentCats.map((c) => catIds.includes(String(c.id)) ? { ...c, status: "Inactive", updatedAt: (/* @__PURE__ */ new Date()).toISOString() } : c);
-      await saveSqliteCategories(currentCats);
-      affectedCount = catIds.length;
+      const toUpdate = currentCats.filter(isTarget);
+      for (const c of toUpdate) {
+        await saveSqliteCategories([{ ...c, status: "Inactive", is_active: 0, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }]);
+      }
+      currentCats = await getAllSqliteCategories();
+      affectedCount = toUpdate.length;
     } else if (action === "reparent") {
       const parentVal = target_parent_id || null;
-      currentCats = currentCats.map((c) => catIds.includes(String(c.id)) ? { ...c, parentId: parentVal, updatedAt: (/* @__PURE__ */ new Date()).toISOString() } : c);
-      await saveSqliteCategories(currentCats);
-      affectedCount = catIds.length;
+      const toUpdate = currentCats.filter(isTarget);
+      for (const c of toUpdate) {
+        await saveSqliteCategories([{ ...c, parentId: parentVal, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }]);
+      }
+      currentCats = await getAllSqliteCategories();
+      affectedCount = toUpdate.length;
     }
     res.json({
       success: true,
@@ -9354,16 +10660,40 @@ router3.post(["/categories/bulk_action", "/categories/bulk_action/"], requireAdm
 router3.post(["/categories", "/categories/"], requireAdmin, async (req, res) => {
   try {
     const cat = req.body || {};
+    if (!cat.name || !String(cat.name).trim()) {
+      return res.status(400).json({ success: false, error: "Category name is required." });
+    }
+    const trimmedName = String(cat.name).trim();
+    const trimmedSlug = (cat.slug ? String(cat.slug) : trimmedName.toLowerCase().replace(/\s+/g, "-")).trim().toLowerCase();
+    const current = await getAllSqliteCategories();
+    const duplicateByName = current.find(
+      (c) => c.name && c.name.trim().toLowerCase() === trimmedName.toLowerCase()
+    );
+    if (duplicateByName) {
+      return res.status(400).json({
+        success: false,
+        error: `A category named "${trimmedName}" already exists. Duplicate categories are not allowed.`,
+        existingCategory: duplicateByName
+      });
+    }
+    const duplicateBySlug = current.find(
+      (c) => c.slug && c.slug.trim().toLowerCase() === trimmedSlug.toLowerCase()
+    );
+    if (duplicateBySlug) {
+      return res.status(400).json({
+        success: false,
+        error: `A category with URL slug "${trimmedSlug}" already exists (category: "${duplicateBySlug.name}"). Duplicate categories are not allowed.`,
+        existingCategory: duplicateBySlug
+      });
+    }
+    cat.name = trimmedName;
+    cat.slug = trimmedSlug;
     if (!cat.id) {
       cat.id = `cat-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     }
-    if (!cat.slug && cat.name) {
-      cat.slug = String(cat.name).toLowerCase().replace(/\s+/g, "-");
-    }
-    const current = await getAllSqliteCategories();
     const updated = [...current.filter((c) => String(c.id) !== String(cat.id)), cat];
     const saved = await saveSqliteCategories(updated);
-    const createdCat = saved.find((c) => String(c.id) === String(cat.id)) || cat;
+    const createdCat = (Array.isArray(saved) ? saved.find((c) => String(c.id) === String(cat.id)) : null) || cat;
     res.status(201).json({ success: true, message: "Category created successfully.", category: createdCat });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to create category.";
@@ -9376,9 +10706,37 @@ router3.put(["/categories/:id", "/categories/:id/"], requireAdmin, async (req, r
     const cat = req.body || {};
     cat.id = id;
     const current = await getAllSqliteCategories();
+    if (cat.name && String(cat.name).trim()) {
+      const trimmedName = String(cat.name).trim();
+      const duplicateByName = current.find(
+        (c) => String(c.id) !== String(id) && c.name && c.name.trim().toLowerCase() === trimmedName.toLowerCase()
+      );
+      if (duplicateByName) {
+        return res.status(400).json({
+          success: false,
+          error: `Another category named "${trimmedName}" already exists. Duplicate categories are not allowed.`,
+          existingCategory: duplicateByName
+        });
+      }
+      cat.name = trimmedName;
+    }
+    if (cat.slug && String(cat.slug).trim()) {
+      const trimmedSlug = String(cat.slug).trim().toLowerCase();
+      const duplicateBySlug = current.find(
+        (c) => String(c.id) !== String(id) && c.slug && c.slug.trim().toLowerCase() === trimmedSlug.toLowerCase()
+      );
+      if (duplicateBySlug) {
+        return res.status(400).json({
+          success: false,
+          error: `Another category with URL slug "${trimmedSlug}" already exists (category: "${duplicateBySlug.name}").`,
+          existingCategory: duplicateBySlug
+        });
+      }
+      cat.slug = trimmedSlug;
+    }
     const updated = current.map((c) => String(c.id) === String(id) ? { ...c, ...cat, updatedAt: (/* @__PURE__ */ new Date()).toISOString() } : c);
     const saved = await saveSqliteCategories(updated);
-    const updatedCat = saved.find((c) => String(c.id) === String(id)) || cat;
+    const updatedCat = (Array.isArray(saved) ? saved.find((c) => String(c.id) === String(id)) : null) || cat;
     res.json({ success: true, message: "Category updated successfully.", category: updatedCat });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to update category.";
@@ -9390,8 +10748,8 @@ router3.delete(["/categories/:id", "/categories/:id/"], requireAdmin, async (req
     const { id } = req.params;
     await deleteSqliteCategory(id);
     const current = await getAllSqliteCategories();
-    const updated = current.filter((c) => String(c.id) !== String(id));
-    await saveSqliteCategories(updated);
+    const updated = current.filter((c) => String(c.id) !== String(id) && c.name?.toLowerCase() !== id.toLowerCase() && c.slug?.toLowerCase() !== id.toLowerCase());
+    await syncSqliteCategories(updated);
     res.json({ success: true, message: "Category deleted successfully." });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to delete category.";
@@ -9450,9 +10808,10 @@ router3.post(["/bulk_action", "/bulk_action/"], requireAdmin, async (req, res) =
   }
   res.json({ success: true, message: `Bulk action '${action}' completed.`, affected_count: affectedCount });
 });
-router3.get("/:id/variants", async (req, res) => {
+router3.get(["/:id/variants", "/:id/variants/"], async (req, res) => {
   await loadProductsCache();
-  const product = productsCache.find((p) => p.id === req.params.id);
+  const pid = String(req.params.id);
+  const product = productsCache.find((p) => String(p.id) === pid);
   if (!product) {
     return res.status(404).json({ success: false, error: "Product not found" });
   }
@@ -9464,9 +10823,10 @@ router3.get("/:id/variants", async (req, res) => {
     variants: product.variants || product.variantMatrix || product.variant_matrix || []
   });
 });
-router3.put("/:id/options", requireAdmin, async (req, res) => {
+router3.put(["/:id/options", "/:id/options/"], requireAdmin, async (req, res) => {
   await loadProductsCache();
-  const idx = productsCache.findIndex((p) => p.id === req.params.id);
+  const pid = String(req.params.id);
+  const idx = productsCache.findIndex((p) => String(p.id) === pid);
   if (idx === -1) {
     return res.status(404).json({ success: false, error: "Product not found" });
   }
@@ -9498,9 +10858,10 @@ router3.put("/:id/options", requireAdmin, async (req, res) => {
   });
   res.json({ success: true, message: "Options updated successfully.", options, hasVariants });
 });
-router3.post("/:id/variants/generate", requireAdmin, async (req, res) => {
+router3.post(["/:id/variants/generate", "/:id/variants/generate/"], requireAdmin, async (req, res) => {
   await loadProductsCache();
-  const product = productsCache.find((p) => p.id === req.params.id);
+  const pid = String(req.params.id);
+  const product = productsCache.find((p) => String(p.id) === pid);
   if (!product) {
     return res.status(404).json({ success: false, error: "Product not found" });
   }
@@ -9556,9 +10917,10 @@ router3.post("/:id/variants/generate", requireAdmin, async (req, res) => {
   });
   res.json({ success: true, variants: newVariants });
 });
-router3.put("/:id/variants", requireAdmin, async (req, res) => {
+router3.put(["/:id/variants", "/:id/variants/"], requireAdmin, async (req, res) => {
   await loadProductsCache();
-  const idx = productsCache.findIndex((p) => p.id === req.params.id);
+  const pid = String(req.params.id);
+  const idx = productsCache.findIndex((p) => String(p.id) === pid);
   if (idx === -1) {
     return res.status(404).json({ success: false, error: "Product not found" });
   }
@@ -9603,7 +10965,8 @@ router3.put("/:id/variants", requireAdmin, async (req, res) => {
   });
   res.json({ success: true, message: "Variants updated successfully.", variants, hasVariants });
 });
-router3.get("/", async (req, res) => {
+router3.get(["/", ""], async (req, res) => {
+  res.setHeader("Cache-Control", "public, max-age=15, stale-while-revalidate=120");
   await loadProductsCache();
   let result = productsCache.map(normalizeProductVariants);
   const { status: statusFilter, category, search, type, on_sale, onSale } = req.query;
@@ -9670,6 +11033,19 @@ router3.get("/", async (req, res) => {
       return String(b.id || "").localeCompare(String(a.id || ""));
     });
   }
+  const page = parseInt(req.query.page, 10);
+  const limit = parseInt(req.query.limit, 10);
+  if (!isNaN(page) && !isNaN(limit) && page > 0 && limit > 0) {
+    const startIndex = (page - 1) * limit;
+    const paginatedItems = result.slice(startIndex, startIndex + limit);
+    return res.json({
+      results: paginatedItems,
+      total: result.length,
+      page,
+      limit,
+      totalPages: Math.ceil(result.length / limit)
+    });
+  }
   res.json(result);
 });
 router3.get(["/:id/reviews/summary", "/:id/reviews/summary/"], async (req, res) => {
@@ -9709,15 +11085,27 @@ router3.get(["/:id/reviews", "/:id/reviews/"], async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router3.get("/:id", async (req, res) => {
+router3.get(["/:id", "/:id/"], async (req, res) => {
+  res.setHeader("Cache-Control", "public, max-age=15, stale-while-revalidate=120");
   await loadProductsCache();
-  const item = productsCache.find((p) => p.id === req.params.id || p.slug === req.params.id);
+  const pid = String(req.params.id);
+  let item = productsCache.find((p) => String(p.id) === pid || p.slug === pid || p.sku === pid);
+  if (!item) {
+    try {
+      const dbProduct = await getMysqlProductById(pid);
+      if (dbProduct) {
+        productsCache.push(dbProduct);
+        item = dbProduct;
+      }
+    } catch {
+    }
+  }
   if (!item) {
     return res.status(404).json({ success: false, error: "Product not found" });
   }
   res.json(normalizeProductVariants(item));
 });
-router3.post("/", requireAdmin, async (req, res) => {
+router3.post(["/", ""], requireAdmin, async (req, res) => {
   await loadProductsCache();
   const rawImages = req.body.images || req.body.gallery_images;
   let parsedImages = [];
@@ -9734,11 +11122,7 @@ router3.post("/", requireAdmin, async (req, res) => {
     parsedImages = [rawImages.trim()];
   }
   const primaryImg = req.body.image_url || req.body.imageUrl || parsedImages[0] || "";
-  if (parsedImages.length === 0 && primaryImg) {
-    parsedImages = [primaryImg];
-  } else if (parsedImages.length > 0 && !parsedImages.includes(primaryImg)) {
-    parsedImages = [primaryImg, ...parsedImages];
-  }
+  parsedImages = dedupeUrls([primaryImg, ...parsedImages]);
   const rawOpts = req.body.options || [];
   const rawMatrix = req.body.variant_matrix || req.body.variantMatrix || req.body.variants || [];
   const rawVars = req.body.variants || req.body.variantMatrix || req.body.variant_matrix || [];
@@ -9748,7 +11132,7 @@ router3.post("/", requireAdmin, async (req, res) => {
     req.body.has_variants === false || req.body.hasVariants === false || req.body.has_variants === 0 || req.body.hasVariants === 0 || req.body.has_variants === "false" || req.body.hasVariants === "false"
   );
   const hasVariantsComputed = !explicitDisabled && Boolean(
-    req.body.has_variants === true || req.body.hasVariants === true || req.body.has_variants === 1 || req.body.hasVariants === 1 || req.body.has_variants === "true" || req.body.hasVariants === "true"
+    req.body.has_variants === true || req.body.hasVariants === true || req.body.has_variants === 1 || req.body.hasVariants === 1 || req.body.has_variants === "true" || req.body.hasVariants === "true" || Array.isArray(rawOpts) && rawOpts.length > 0 || Array.isArray(rawMatrix) && rawMatrix.length > 0 || Array.isArray(rawVars) && rawVars.length > 0 || Array.isArray(rawVariations) && rawVariations.some((v) => v && Array.isArray(v.options) && v.options.length > 0)
   );
   const rawFeatures = req.body.features;
   let parsedFeatures = [];
@@ -9763,6 +11147,14 @@ router3.post("/", requireAdmin, async (req, res) => {
     }
   } else if (typeof rawFeatures === "string" && rawFeatures.trim()) {
     parsedFeatures = rawFeatures.split("\n").map((s) => s.trim()).filter(Boolean);
+  }
+  const submittedPrice = Number(req.body.price || req.body.basePrice || 0);
+  const submittedCost = req.body.cost_price !== void 0 && req.body.cost_price !== null && req.body.cost_price !== "" ? Number(req.body.cost_price) : req.body.costPrice !== void 0 && req.body.costPrice !== null && req.body.costPrice !== "" ? Number(req.body.costPrice) : null;
+  if (submittedCost !== null && submittedCost > 0 && submittedPrice > 0 && submittedPrice < submittedCost) {
+    return res.status(400).json({
+      success: false,
+      error: `Base Selling Price (${submittedPrice}) cannot be lower than Cost Price (${submittedCost}).`
+    });
   }
   const newProduct = {
     ...req.body,
@@ -9796,6 +11188,29 @@ router3.post("/", requireAdmin, async (req, res) => {
     track_stock: req.body.track_stock !== false,
     is_featured: Boolean(req.body.is_featured),
     tags: typeof req.body.tags === "string" ? req.body.tags : Array.isArray(req.body.tags) ? req.body.tags.join(", ") : "",
+    has_size_guide: (() => {
+      const explicitFalse = req.body.has_size_guide === false || req.body.hasSizeGuide === false || req.body.has_size_guide === 0 || req.body.hasSizeGuide === 0 || req.body.has_size_guide === "false" || req.body.hasSizeGuide === "false" || req.body.has_size_guide === "0" || req.body.hasSizeGuide === "0";
+      if (explicitFalse) return false;
+      const v = req.body.has_size_guide !== void 0 ? req.body.has_size_guide : req.body.hasSizeGuide;
+      return Boolean(v === true || v === 1 || v === "1" || v === "true");
+    })(),
+    hasSizeGuide: (() => {
+      const explicitFalse = req.body.has_size_guide === false || req.body.hasSizeGuide === false || req.body.has_size_guide === 0 || req.body.hasSizeGuide === 0 || req.body.has_size_guide === "false" || req.body.hasSizeGuide === "false" || req.body.has_size_guide === "0" || req.body.hasSizeGuide === "0";
+      if (explicitFalse) return false;
+      const v = req.body.has_size_guide !== void 0 ? req.body.has_size_guide : req.body.hasSizeGuide;
+      return Boolean(v === true || v === 1 || v === "1" || v === "true");
+    })(),
+    size_guide_type: req.body.size_guide_type || req.body.sizeGuideType || "custom_women",
+    sizeGuideType: req.body.size_guide_type || req.body.sizeGuideType || "custom_women",
+    size_guide: req.body.size_guide || req.body.sizeGuide || "",
+    sizeGuide: req.body.size_guide || req.body.sizeGuide || "",
+    available_sizes: Array.isArray(req.body.available_sizes || req.body.availableSizes) ? req.body.available_sizes || req.body.availableSizes : [],
+    availableSizes: Array.isArray(req.body.available_sizes || req.body.availableSizes) ? req.body.available_sizes || req.body.availableSizes : [],
+    color_options: Array.isArray(req.body.color_options || req.body.colorOptions) ? req.body.color_options || req.body.colorOptions : [],
+    colorOptions: Array.isArray(req.body.color_options || req.body.colorOptions) ? req.body.color_options || req.body.colorOptions : [],
+    material: req.body.material || "",
+    care_instructions: req.body.care_instructions || req.body.careInstructions || "",
+    careInstructions: req.body.care_instructions || req.body.careInstructions || "",
     has_variants: hasVariantsComputed,
     hasVariants: hasVariantsComputed,
     options: hasVariantsComputed ? rawOpts : [],
@@ -9843,11 +11258,60 @@ router3.post("/", requireAdmin, async (req, res) => {
   }
   res.status(201).json({ success: true, message: "Product created successfully.", product: savedProduct });
 });
-router3.put("/:id", requireAdmin, async (req, res) => {
+router3.put(["/:id", "/:id/"], requireAdmin, async (req, res) => {
   await loadProductsCache();
-  const idx = productsCache.findIndex((p) => p.id === req.params.id);
+  const pid = String(req.params.id);
+  let idx = productsCache.findIndex((p) => String(p.id) === pid || p.sku && p.sku === pid || p.slug && p.slug === pid);
   if (idx === -1) {
-    return res.status(404).json({ success: false, error: "Product not found" });
+    try {
+      const mysqlProduct = await getMysqlProductById(pid);
+      if (mysqlProduct) {
+        productsCache.push(mysqlProduct);
+        idx = productsCache.length - 1;
+      }
+    } catch (lookupErr) {
+      console.warn("[Products API] Fallback MySQL lookup warning for ID:", pid, lookupErr);
+    }
+  }
+  if (idx === -1) {
+    const rawImages2 = req.body.images || req.body.gallery_images;
+    let parsedImages2 = [];
+    if (Array.isArray(rawImages2)) {
+      parsedImages2 = rawImages2.filter((img) => typeof img === "string" && img.trim().length > 0);
+    } else if (typeof rawImages2 === "string" && rawImages2.trim().startsWith("[")) {
+      try {
+        const parsed = JSON.parse(rawImages2);
+        if (Array.isArray(parsed)) parsedImages2 = parsed.filter((img) => typeof img === "string" && img.trim().length > 0);
+      } catch {
+        parsedImages2 = rawImages2.split(",").map((s) => s.trim()).filter(Boolean);
+      }
+    } else if (typeof rawImages2 === "string" && rawImages2.trim()) {
+      parsedImages2 = [rawImages2.trim()];
+    }
+    const primaryImg2 = req.body.image_url || req.body.imageUrl || parsedImages2[0] || "";
+    parsedImages2 = dedupeUrls([primaryImg2, ...parsedImages2]);
+    const createdProduct = {
+      ...req.body,
+      id: pid,
+      name: req.body.name || "Product",
+      sku: req.body.sku || `SKU-${pid}`,
+      image_url: primaryImg2,
+      imageUrl: primaryImg2,
+      images: parsedImages2,
+      gallery_images: parsedImages2,
+      updated_at: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    try {
+      const saved = await saveMysqlProduct(createdProduct);
+      if (saved) {
+        productsCache.unshift(saved);
+        return res.json({ success: true, message: "Product updated successfully.", product: saved });
+      }
+    } catch (upsertErr) {
+      console.error("[Products API] Upsert notice:", upsertErr);
+    }
+    productsCache.unshift(createdProduct);
+    return res.json({ success: true, message: "Product updated successfully.", product: createdProduct });
   }
   const previousStock = productsCache[idx].stock !== void 0 ? Number(productsCache[idx].stock) : 0;
   const rawImages = req.body.images || req.body.gallery_images;
@@ -9863,7 +11327,17 @@ router3.put("/:id", requireAdmin, async (req, res) => {
     }
   }
   const primaryImg = req.body.image_url || req.body.imageUrl || parsedImages && parsedImages[0] || productsCache[idx].imageUrl;
+  if (parsedImages) {
+    parsedImages = dedupeUrls([primaryImg, ...parsedImages]);
+  }
   const costVal = req.body.cost_price !== void 0 && req.body.cost_price !== null && req.body.cost_price !== "" ? Number(req.body.cost_price) : req.body.costPrice !== void 0 && req.body.costPrice !== null && req.body.costPrice !== "" ? Number(req.body.costPrice) : productsCache[idx].costPrice !== void 0 && productsCache[idx].costPrice !== null ? productsCache[idx].costPrice : productsCache[idx].cost_price;
+  const updatedPrice = req.body.price !== void 0 ? Number(req.body.price) : req.body.basePrice !== void 0 ? Number(req.body.basePrice) : Number(productsCache[idx].price || 0);
+  if (costVal !== void 0 && costVal !== null && Number(costVal) > 0 && updatedPrice > 0 && updatedPrice < Number(costVal)) {
+    return res.status(400).json({
+      success: false,
+      error: `Base Selling Price (${updatedPrice}) cannot be lower than Cost Price (${costVal}).`
+    });
+  }
   const rawOpts = req.body.options !== void 0 ? req.body.options : productsCache[idx].options || [];
   const rawMatrix = req.body.variant_matrix || req.body.variantMatrix || req.body.variants || productsCache[idx].variant_matrix || productsCache[idx].variantMatrix || productsCache[idx].variants || [];
   const rawVars = req.body.variants || req.body.variantMatrix || req.body.variant_matrix || productsCache[idx].variants || productsCache[idx].variantMatrix || productsCache[idx].variant_matrix || [];
@@ -9873,7 +11347,7 @@ router3.put("/:id", requireAdmin, async (req, res) => {
     req.body.has_variants === false || req.body.hasVariants === false || req.body.has_variants === 0 || req.body.hasVariants === 0 || req.body.has_variants === "false" || req.body.hasVariants === "false"
   );
   const hasVariantsComputed = !explicitDisabled && Boolean(
-    req.body.has_variants === true || req.body.hasVariants === true || req.body.has_variants === 1 || req.body.hasVariants === 1 || req.body.has_variants === "true" || req.body.hasVariants === "true"
+    req.body.has_variants === true || req.body.hasVariants === true || req.body.has_variants === 1 || req.body.hasVariants === 1 || req.body.has_variants === "true" || req.body.hasVariants === "true" || Array.isArray(rawOpts) && rawOpts.length > 0 || Array.isArray(rawMatrix) && rawMatrix.length > 0 || Array.isArray(rawVars) && rawVars.length > 0 || Array.isArray(rawVariations) && rawVariations.some((v) => v && Array.isArray(v.options) && v.options.length > 0)
   );
   const updatedStock = req.body.stock !== void 0 ? Number(req.body.stock) : productsCache[idx].stock;
   let updatedFeatures = productsCache[idx].features || [];
@@ -9903,8 +11377,8 @@ router3.put("/:id", requireAdmin, async (req, res) => {
     costPrice: costVal !== void 0 ? costVal : null,
     image_url: primaryImg,
     imageUrl: primaryImg,
-    images: parsedImages || (primaryImg ? [primaryImg] : []),
-    gallery_images: parsedImages || (primaryImg ? [primaryImg] : []),
+    images: parsedImages && parsedImages.length > 0 ? parsedImages : primaryImg ? [primaryImg] : [],
+    gallery_images: parsedImages && parsedImages.length > 0 ? parsedImages : primaryImg ? [primaryImg] : [],
     has_variants: hasVariantsComputed,
     hasVariants: hasVariantsComputed,
     options: hasVariantsComputed ? rawOpts : [],
@@ -9914,6 +11388,39 @@ router3.put("/:id", requireAdmin, async (req, res) => {
     variant_matrix: hasVariantsComputed ? rawMatrix : [],
     variantMatrix: hasVariantsComputed ? rawMatrix : [],
     variants: hasVariantsComputed ? rawVars : [],
+    has_size_guide: (() => {
+      const explicitFalse = req.body.has_size_guide === false || req.body.hasSizeGuide === false || req.body.has_size_guide === 0 || req.body.hasSizeGuide === 0 || req.body.has_size_guide === "false" || req.body.hasSizeGuide === "false" || req.body.has_size_guide === "0" || req.body.hasSizeGuide === "0";
+      if (explicitFalse) return false;
+      if (req.body.has_size_guide !== void 0) {
+        return Boolean(req.body.has_size_guide === true || req.body.has_size_guide === 1 || req.body.has_size_guide === "1" || req.body.has_size_guide === "true");
+      }
+      if (req.body.hasSizeGuide !== void 0) {
+        return Boolean(req.body.hasSizeGuide === true || req.body.hasSizeGuide === 1 || req.body.hasSizeGuide === "1" || req.body.hasSizeGuide === "true");
+      }
+      return Boolean(productsCache[idx].has_size_guide || productsCache[idx].hasSizeGuide);
+    })(),
+    hasSizeGuide: (() => {
+      const explicitFalse = req.body.has_size_guide === false || req.body.hasSizeGuide === false || req.body.has_size_guide === 0 || req.body.hasSizeGuide === 0 || req.body.has_size_guide === "false" || req.body.hasSizeGuide === "false" || req.body.has_size_guide === "0" || req.body.hasSizeGuide === "0";
+      if (explicitFalse) return false;
+      if (req.body.has_size_guide !== void 0) {
+        return Boolean(req.body.has_size_guide === true || req.body.has_size_guide === 1 || req.body.has_size_guide === "1" || req.body.has_size_guide === "true");
+      }
+      if (req.body.hasSizeGuide !== void 0) {
+        return Boolean(req.body.hasSizeGuide === true || req.body.hasSizeGuide === 1 || req.body.hasSizeGuide === "1" || req.body.hasSizeGuide === "true");
+      }
+      return Boolean(productsCache[idx].has_size_guide || productsCache[idx].hasSizeGuide);
+    })(),
+    size_guide_type: req.body.size_guide_type || req.body.sizeGuideType || productsCache[idx].size_guide_type || productsCache[idx].sizeGuideType || "custom_women",
+    sizeGuideType: req.body.size_guide_type || req.body.sizeGuideType || productsCache[idx].size_guide_type || productsCache[idx].sizeGuideType || "custom_women",
+    size_guide: req.body.size_guide !== void 0 ? req.body.size_guide : req.body.sizeGuide !== void 0 ? req.body.sizeGuide : productsCache[idx].size_guide,
+    sizeGuide: req.body.size_guide !== void 0 ? req.body.size_guide : req.body.sizeGuide !== void 0 ? req.body.sizeGuide : productsCache[idx].sizeGuide,
+    available_sizes: Array.isArray(req.body.available_sizes || req.body.availableSizes) ? req.body.available_sizes || req.body.availableSizes : productsCache[idx].available_sizes,
+    availableSizes: Array.isArray(req.body.available_sizes || req.body.availableSizes) ? req.body.available_sizes || req.body.availableSizes : productsCache[idx].availableSizes,
+    color_options: Array.isArray(req.body.color_options || req.body.colorOptions) ? req.body.color_options || req.body.colorOptions : productsCache[idx].color_options,
+    colorOptions: Array.isArray(req.body.color_options || req.body.colorOptions) ? req.body.color_options || req.body.colorOptions : productsCache[idx].colorOptions,
+    material: req.body.material !== void 0 ? req.body.material : productsCache[idx].material,
+    care_instructions: req.body.care_instructions !== void 0 ? req.body.care_instructions : req.body.careInstructions !== void 0 ? req.body.careInstructions : productsCache[idx].care_instructions,
+    careInstructions: req.body.care_instructions !== void 0 ? req.body.care_instructions : req.body.careInstructions !== void 0 ? req.body.careInstructions : productsCache[idx].careInstructions,
     unit_measurement: req.body.unit_measurement || req.body.unitMeasurement || productsCache[idx].unit_measurement || "",
     unit_value: req.body.unit_value !== void 0 ? req.body.unit_value : req.body.unitValue !== void 0 ? req.body.unitValue : productsCache[idx].unit_value,
     updated_at: (/* @__PURE__ */ new Date()).toISOString()
@@ -10081,8 +11588,24 @@ router4.post(["/bulk_sync", "/bulk_sync/"], requireAdmin, async (req, res) => {
     if (!Array.isArray(categoriesData)) {
       return res.status(400).json({ success: false, error: "Expected an array of categories." });
     }
-    await saveSqliteCategories(categoriesData);
-    const fresh = await getAllSqliteCategories();
+    if (categoriesData.length === 0) {
+      await syncSqliteCategories([]);
+      return res.json({ success: true, message: "All categories cleared successfully.", categories: [] });
+    }
+    const seenNames = /* @__PURE__ */ new Set();
+    const seenSlugs = /* @__PURE__ */ new Set();
+    const deduplicatedData = categoriesData.filter((item) => {
+      const nameKey = String(item.name || "").trim().toLowerCase();
+      const slugKey = String(item.slug || "").trim().toLowerCase();
+      if (!nameKey) return false;
+      if (seenNames.has(nameKey) || slugKey && seenSlugs.has(slugKey)) {
+        return false;
+      }
+      seenNames.add(nameKey);
+      if (slugKey) seenSlugs.add(slugKey);
+      return true;
+    });
+    const fresh = await syncSqliteCategories(deduplicatedData);
     res.json({ success: true, message: `Synchronized ${fresh.length} categories successfully.`, categories: fresh });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to sync categories.";
@@ -10091,35 +11614,97 @@ router4.post(["/bulk_sync", "/bulk_sync/"], requireAdmin, async (req, res) => {
 });
 router4.post(["/bulk_action", "/bulk_action/"], requireAdmin, async (req, res) => {
   try {
-    const { category_ids, ids, action, status: newStatus } = req.body || {};
-    const catIds = (Array.isArray(category_ids) ? category_ids : Array.isArray(ids) ? ids : []).map((id) => String(id));
-    if (catIds.length === 0) {
-      return res.status(400).json({ success: false, error: "category_ids array is required." });
+    const { category_ids, ids, category_names, category_slugs, action, status: newStatus, target_parent_id, resolution_mode } = req.body || {};
+    const catIds = (Array.isArray(category_ids) ? category_ids : Array.isArray(ids) ? ids : []).map((id) => String(id).trim()).filter(Boolean);
+    const catNames = (Array.isArray(category_names) ? category_names : []).map((n) => String(n).trim()).filter(Boolean);
+    const catSlugs = (Array.isArray(category_slugs) ? category_slugs : []).map((s) => String(s).trim()).filter(Boolean);
+    if (catIds.length === 0 && catNames.length === 0 && catSlugs.length === 0) {
+      return res.status(400).json({ success: false, error: "category_ids or category_names array is required." });
     }
-    const currentCats = await getAllSqliteCategories();
+    let currentCats = await getAllSqliteCategories();
     let affectedCount = 0;
+    const isTarget = (c) => {
+      const cId = String(c.id).trim();
+      const cName = String(c.name || "").trim().toLowerCase();
+      const cSlug = String(c.slug || "").trim().toLowerCase();
+      return catIds.includes(cId) || catNames.some((n) => n.toLowerCase() === cName) || cSlug && catSlugs.some((s) => s.toLowerCase() === cSlug);
+    };
     if (action === "delete") {
-      await deleteSqliteCategoriesBulk(catIds);
-      affectedCount = catIds.length;
+      if (resolution_mode === "cascade") {
+        const toDeleteIds = /* @__PURE__ */ new Set();
+        const toDeleteNames = /* @__PURE__ */ new Set();
+        const toDeleteSlugs = /* @__PURE__ */ new Set();
+        for (const c of currentCats) {
+          if (isTarget(c)) {
+            toDeleteIds.add(String(c.id));
+            if (c.name) toDeleteNames.add(String(c.name).trim().toLowerCase());
+            if (c.slug) toDeleteSlugs.add(String(c.slug).trim().toLowerCase());
+          }
+        }
+        for (const id of catIds) toDeleteIds.add(id);
+        for (const n of catNames) toDeleteNames.add(n.toLowerCase());
+        for (const s of catSlugs) toDeleteSlugs.add(s.toLowerCase());
+        let addedNew = true;
+        while (addedNew) {
+          addedNew = false;
+          for (const c of currentCats) {
+            const pId = c.parentId ? String(c.parentId) : null;
+            if (pId && (toDeleteIds.has(pId) || toDeleteNames.has(pId.toLowerCase()) || toDeleteSlugs.has(pId.toLowerCase()))) {
+              if (!toDeleteIds.has(String(c.id))) {
+                toDeleteIds.add(String(c.id));
+                if (c.name) toDeleteNames.add(String(c.name).trim().toLowerCase());
+                if (c.slug) toDeleteSlugs.add(String(c.slug).trim().toLowerCase());
+                addedNew = true;
+              }
+            }
+          }
+        }
+        const allIdentifiers = Array.from(/* @__PURE__ */ new Set([...toDeleteIds, ...toDeleteNames, ...toDeleteSlugs]));
+        await deleteSqliteCategoriesBulk(allIdentifiers);
+        currentCats = await getAllSqliteCategories();
+        affectedCount = toDeleteIds.size;
+      } else {
+        const targetParentVal = target_parent_id || null;
+        const targetIds = currentCats.filter(isTarget).map((c) => String(c.id));
+        const allTargetIds = Array.from(/* @__PURE__ */ new Set([...catIds, ...targetIds]));
+        for (const c of currentCats) {
+          if (c.parentId && allTargetIds.includes(String(c.parentId)) && !allTargetIds.includes(String(c.id))) {
+            await saveMysqlCategory({ ...c, parentId: targetParentVal });
+          }
+        }
+        const allIdentifiers = Array.from(/* @__PURE__ */ new Set([...catIds, ...catNames, ...catSlugs, ...targetIds]));
+        await deleteSqliteCategoriesBulk(allIdentifiers);
+        currentCats = await getAllSqliteCategories();
+        affectedCount = allTargetIds.length;
+      }
     } else if (action === "status_active" || action === "update_status" && newStatus === "Active") {
-      for (const id of catIds) {
-        const c = currentCats.find((item) => String(item.id) === String(id));
-        if (c) await saveMysqlCategory({ ...c, is_active: 1, status: "Active" });
+      const toUpdate = currentCats.filter(isTarget);
+      for (const c of toUpdate) {
+        await saveMysqlCategory({ ...c, is_active: 1, status: "Active" });
       }
-      affectedCount = catIds.length;
+      currentCats = await getAllSqliteCategories();
+      affectedCount = toUpdate.length;
     } else if (action === "status_inactive" || action === "update_status" && newStatus === "Inactive") {
-      for (const id of catIds) {
-        const c = currentCats.find((item) => String(item.id) === String(id));
-        if (c) await saveMysqlCategory({ ...c, is_active: 0, status: "Inactive" });
+      const toUpdate = currentCats.filter(isTarget);
+      for (const c of toUpdate) {
+        await saveMysqlCategory({ ...c, is_active: 0, status: "Inactive" });
       }
-      affectedCount = catIds.length;
+      currentCats = await getAllSqliteCategories();
+      affectedCount = toUpdate.length;
+    } else if (action === "reparent") {
+      const parentVal = target_parent_id || null;
+      const toUpdate = currentCats.filter(isTarget);
+      for (const c of toUpdate) {
+        await saveMysqlCategory({ ...c, parentId: parentVal });
+      }
+      currentCats = await getAllSqliteCategories();
+      affectedCount = toUpdate.length;
     }
-    const updated = await getAllSqliteCategories();
     res.json({
       success: true,
       message: `Category bulk action '${action}' completed successfully for ${affectedCount} categories.`,
       affected_count: affectedCount,
-      categories: updated
+      categories: currentCats
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to execute category bulk action.";
@@ -10129,11 +11714,36 @@ router4.post(["/bulk_action", "/bulk_action/"], requireAdmin, async (req, res) =
 router4.post(["/", ""], requireAdmin, async (req, res) => {
   try {
     const cat = req.body || {};
+    if (!cat.name || !String(cat.name).trim()) {
+      return res.status(400).json({ success: false, error: "Category name is required." });
+    }
+    const trimmedName = String(cat.name).trim();
+    const trimmedSlug = (cat.slug ? String(cat.slug) : trimmedName.toLowerCase().replace(/\s+/g, "-")).trim().toLowerCase();
+    const currentCats = await getAllSqliteCategories();
+    const duplicateByName = currentCats.find(
+      (c) => c.name && c.name.trim().toLowerCase() === trimmedName.toLowerCase()
+    );
+    if (duplicateByName) {
+      return res.status(400).json({
+        success: false,
+        error: `A category named "${trimmedName}" already exists. Duplicate categories are not allowed.`,
+        existingCategory: duplicateByName
+      });
+    }
+    const duplicateBySlug = currentCats.find(
+      (c) => c.slug && c.slug.trim().toLowerCase() === trimmedSlug.toLowerCase()
+    );
+    if (duplicateBySlug) {
+      return res.status(400).json({
+        success: false,
+        error: `A category with URL slug "${trimmedSlug}" already exists (category: "${duplicateBySlug.name}"). Duplicate categories are not allowed.`,
+        existingCategory: duplicateBySlug
+      });
+    }
+    cat.name = trimmedName;
+    cat.slug = trimmedSlug;
     if (!cat.id) {
       cat.id = `cat-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-    }
-    if (!cat.slug && cat.name) {
-      cat.slug = String(cat.name).toLowerCase().replace(/\s+/g, "-");
     }
     const createdCat = await saveMysqlCategory(cat);
     res.status(201).json({ success: true, message: "Category created successfully.", category: createdCat });
@@ -10147,6 +11757,35 @@ router4.put(["/:id", "/:id/"], requireAdmin, async (req, res) => {
     const { id } = req.params;
     const cat = req.body || {};
     cat.id = id;
+    const currentCats = await getAllSqliteCategories();
+    if (cat.name && String(cat.name).trim()) {
+      const trimmedName = String(cat.name).trim();
+      const duplicateByName = currentCats.find(
+        (c) => String(c.id) !== String(id) && c.name && c.name.trim().toLowerCase() === trimmedName.toLowerCase()
+      );
+      if (duplicateByName) {
+        return res.status(400).json({
+          success: false,
+          error: `Another category named "${trimmedName}" already exists. Duplicate categories are not allowed.`,
+          existingCategory: duplicateByName
+        });
+      }
+      cat.name = trimmedName;
+    }
+    if (cat.slug && String(cat.slug).trim()) {
+      const trimmedSlug = String(cat.slug).trim().toLowerCase();
+      const duplicateBySlug = currentCats.find(
+        (c) => String(c.id) !== String(id) && c.slug && c.slug.trim().toLowerCase() === trimmedSlug.toLowerCase()
+      );
+      if (duplicateBySlug) {
+        return res.status(400).json({
+          success: false,
+          error: `Another category with URL slug "${trimmedSlug}" already exists (category: "${duplicateBySlug.name}").`,
+          existingCategory: duplicateBySlug
+        });
+      }
+      cat.slug = trimmedSlug;
+    }
     const updatedCat = await saveMysqlCategory(cat);
     res.json({ success: true, message: "Category updated successfully.", category: updatedCat });
   } catch (err) {
@@ -10448,9 +12087,10 @@ async function executeOrderTransition(orderId, targetStatus, changedBy = "Admin"
         }
       }
       const rawRef = String(currentOrder.paymentReference || currentOrder.mpesaReceiptNumber || "").trim();
-      const hasValidRef = rawRef !== "" && !rawRef.toUpperCase().includes("PENDING") && !rawRef.toUpperCase().includes("UNPAID");
-      const isPaidOrder = Boolean(
-        currentOrder.isPaid === 1 || currentOrder.paymentStatus === "paid" || hasValidRef || fromStatus === "payment_confirmed" || paymentMethod === "mpesa" && ["confirmed", "processing", "shipped"].includes(fromStatus) && (currentOrder.isPaid || currentOrder.paymentStatus === "paid" || hasValidRef) || fromStatus === "payment_received"
+      const hasValidRef = rawRef !== "" && !rawRef.toUpperCase().includes("PENDING") && !rawRef.toUpperCase().includes("UNPAID") && !rawRef.toUpperCase().includes("NONE") && rawRef !== "\u2014" && rawRef !== "-" && rawRef !== "\u2014 None \u2014";
+      const isExplicitlyUnpaid = currentOrder.paymentStatus === "unpaid";
+      const isPaidOrder = !isExplicitlyUnpaid && Boolean(
+        currentOrder.isPaid === 1 || currentOrder.paymentStatus === "paid" || hasValidRef && paymentMethod !== "cod" || fromStatus === "payment_confirmed" || paymentMethod === "mpesa" && ["confirmed", "processing", "shipped"].includes(fromStatus) && (currentOrder.isPaid || currentOrder.paymentStatus === "paid" || hasValidRef) || fromStatus === "payment_received"
       );
       if (isPaidOrder) {
         const claimId = `ref-claim-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
@@ -10488,6 +12128,9 @@ async function executeOrderTransition(orderId, targetStatus, changedBy = "Admin"
           created_at: nowIso,
           updated_at: nowIso
         };
+      } else {
+        updateSets.push("paymentStatus = ?", "isPaid = 0");
+        updateVals.push("unpaid");
       }
     }
     updateVals.push(orderId);
@@ -10594,12 +12237,44 @@ async function customerCancelOrder(orderId, customerEmail, cancellationReason) {
 }
 async function processRefundClaimAction(claimId, action, adminUser = "Admin", payload) {
   const pool = await getDbPool();
-  const [rows] = await pool.query("SELECT * FROM refund_claims WHERE id = ? LIMIT 1", [claimId]);
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  let [rows] = await pool.query("SELECT * FROM refund_claims WHERE id = ? LIMIT 1", [claimId]);
+  if (!rows || rows.length === 0) {
+    const cleanOrderId = claimId.replace(/^ref-claim-/, "");
+    [rows] = await pool.query("SELECT * FROM refund_claims WHERE order_id = ? LIMIT 1", [cleanOrderId]);
+    if (!rows || rows.length === 0) {
+      const [ordRows] = await pool.query("SELECT * FROM orders WHERE id = ? LIMIT 1", [cleanOrderId]);
+      if (ordRows && ordRows.length > 0) {
+        const ord = ordRows[0];
+        const newClaimId = `ref-claim-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+        await pool.query(
+          `INSERT INTO refund_claims (
+            id, order_id, amount, reason, payment_reference, status,
+            customer_name, customer_email, customer_phone, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            newClaimId,
+            cleanOrderId,
+            Number(ord.payment_amount || ord.total || 0),
+            ord.cancellation_reason || "Order cancelled after payment",
+            ord.paymentReference || ord.mpesaReceiptNumber || "M-PESA",
+            "refund_requested",
+            ord.customerName || "Customer",
+            (ord.customerEmail || "").trim().toLowerCase(),
+            ord.customerPhone || ord.phone || ord.mpesaPhone || "",
+            nowIso,
+            nowIso
+          ]
+        );
+        [rows] = await pool.query("SELECT * FROM refund_claims WHERE id = ? LIMIT 1", [newClaimId]);
+      }
+    }
+  }
   if (!rows || rows.length === 0) {
     return { success: false, error: "Refund claim not found.", statusCode: 404 };
   }
   const claim = rows[0];
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const activeClaimId = claim.id;
   if (claim.status === "refund_paid") {
     return { success: false, error: "Refund claim is already completed and paid.", statusCode: 400 };
   }
@@ -10612,7 +12287,7 @@ async function processRefundClaimAction(claimId, action, adminUser = "Admin", pa
     }
     await pool.query(
       "UPDATE refund_claims SET status = ?, approved_by = ?, approved_at = ?, updated_at = ? WHERE id = ?",
-      ["refund_approved", adminUser, nowIso, nowIso, claimId]
+      ["refund_approved", adminUser, nowIso, nowIso, activeClaimId]
     );
   } else if (action === "pay") {
     const refCode = (payload?.refundPaymentReference || "").trim();
@@ -10621,18 +12296,22 @@ async function processRefundClaimAction(claimId, action, adminUser = "Admin", pa
     }
     await pool.query(
       "UPDATE refund_claims SET status = ?, refund_payment_reference = ?, refunded_by = ?, refunded_at = ?, updated_at = ? WHERE id = ?",
-      ["refund_paid", refCode.toUpperCase(), adminUser, nowIso, nowIso, claimId]
+      ["refund_paid", refCode.toUpperCase(), adminUser, nowIso, nowIso, activeClaimId]
+    );
+    await pool.query(
+      "UPDATE orders SET paymentStatus = 'refunded', updated_at = ? WHERE id = ?",
+      [nowIso, claim.order_id]
     );
   } else if (action === "reject") {
     const reason = (payload?.rejectionReason || "Rejected by administrator").trim();
     await pool.query(
       "UPDATE refund_claims SET status = ?, rejected_by = ?, rejected_at = ?, rejection_reason = ?, updated_at = ? WHERE id = ?",
-      ["refund_rejected", adminUser, nowIso, reason, nowIso, claimId]
+      ["refund_rejected", adminUser, nowIso, reason, nowIso, activeClaimId]
     );
   } else {
     return { success: false, error: `Invalid action '${action}'.`, statusCode: 400 };
   }
-  const [updatedRows] = await pool.query("SELECT * FROM refund_claims WHERE id = ? LIMIT 1", [claimId]);
+  const [updatedRows] = await pool.query("SELECT * FROM refund_claims WHERE id = ? LIMIT 1", [activeClaimId]);
   const updatedClaim = updatedRows[0];
   if (updatedClaim) {
     updatedClaim.amount = Number(updatedClaim.amount);
@@ -11028,77 +12707,77 @@ router5.get("/track/:orderId", trackingRateLimiter, async (req, res) => {
     if (!order) {
       return res.status(404).json({ success: false, error: "Order not found" });
     }
-    const paymentMethod = normalizePaymentMethod(order.paymentMethod || order.payment_method);
-    const normalizedStatus = normalizeOrderStatus(order.status, paymentMethod);
-    const trackingNumber = order.trackingNumber || `ROP-TRK-${String(order.id).slice(-6).toUpperCase()}`;
-    const refundClaim = await getMysqlRefundClaimByOrderId(order.id);
-    const history = await getMysqlOrderStatusHistory(order.id);
+    const [enrichedOrder] = await enrichOrdersWithReviewEligibility([order]);
+    const effectiveOrder = enrichedOrder || order;
+    const paymentMethod = normalizePaymentMethod(effectiveOrder.paymentMethod || effectiveOrder.payment_method);
+    const normalizedStatus = normalizeOrderStatus(effectiveOrder.status, paymentMethod);
+    const trackingNumber = effectiveOrder.trackingNumber || `ROP-TRK-${String(effectiveOrder.id).slice(-6).toUpperCase()}`;
+    const refundClaim = await getMysqlRefundClaimByOrderId(effectiveOrder.id);
+    const history = await getMysqlOrderStatusHistory(effectiveOrder.id);
     let checkpoints = [];
     if (paymentMethod === "cod") {
       const isReceived = true;
       const isProcessing = ["processing", "shipped", "payment_received", "completed"].includes(normalizedStatus);
       const isShipped = ["shipped", "payment_received", "completed"].includes(normalizedStatus);
-      const isPaid = ["payment_received", "completed"].includes(normalizedStatus) || Boolean(order.isPaid);
+      const isPaid = ["payment_received", "completed"].includes(normalizedStatus) || Boolean(effectiveOrder.isPaid);
       const isCompleted = normalizedStatus === "completed";
       checkpoints = [
-        { status: "Order Received", code: "order_received", timestamp: order.createdAt || order.date || null, completed: isReceived },
+        { status: "Order Received", code: "order_received", timestamp: effectiveOrder.createdAt || effectiveOrder.date || null, completed: isReceived },
         { status: "Processing & Packaging", code: "processing", timestamp: null, completed: isProcessing },
         { status: "Dispatched with Courier", code: "shipped", timestamp: null, completed: isShipped },
-        { status: "Cash Payment Received", code: "payment_received", timestamp: order.payment_collected_at || order.paidAt || null, completed: isPaid },
-        { status: "Delivered & Completed", code: "completed", timestamp: order.deliveredAt || null, completed: isCompleted }
+        { status: "Cash Payment Received", code: "payment_received", timestamp: effectiveOrder.payment_collected_at || effectiveOrder.paidAt || null, completed: isPaid },
+        { status: "Delivered & Completed", code: "completed", timestamp: effectiveOrder.deliveredAt || null, completed: isCompleted }
       ];
     } else {
       const isReceived = true;
-      const isConfirmed = ["payment_confirmed", "processing", "shipped", "completed"].includes(normalizedStatus) || Boolean(order.isPaid || order.paymentStatus === "paid");
+      const isConfirmed = ["payment_confirmed", "processing", "shipped", "completed"].includes(normalizedStatus) || Boolean(effectiveOrder.isPaid || effectiveOrder.paymentStatus === "paid");
       const isProcessing = ["processing", "shipped", "completed"].includes(normalizedStatus);
       const isShipped = ["shipped", "completed"].includes(normalizedStatus);
       const isCompleted = normalizedStatus === "completed";
       checkpoints = [
-        { status: "Order Received", code: "order_received", timestamp: order.createdAt || order.date || null, completed: isReceived },
-        { status: "M-Pesa Payment Confirmed", code: "payment_confirmed", timestamp: order.payment_confirmed_at || order.paidAt || null, completed: isConfirmed },
+        { status: "Order Received", code: "order_received", timestamp: effectiveOrder.createdAt || effectiveOrder.date || null, completed: isReceived },
+        { status: "M-Pesa Payment Confirmed", code: "payment_confirmed", timestamp: effectiveOrder.payment_confirmed_at || effectiveOrder.paidAt || null, completed: isConfirmed },
         { status: "Processing & Packaging", code: "processing", timestamp: null, completed: isProcessing },
         { status: "Dispatched with Courier", code: "shipped", timestamp: null, completed: isShipped },
-        { status: "Delivered & Completed", code: "completed", timestamp: order.deliveredAt || null, completed: isCompleted }
+        { status: "Delivered & Completed", code: "completed", timestamp: effectiveOrder.deliveredAt || null, completed: isCompleted }
       ];
     }
     const canCancel = normalizedStatus === "order_received" || normalizedStatus === "pending" || normalizedStatus === "confirmed" || normalizedStatus === "processing" || normalizedStatus === "payment_confirmed";
     return res.json({
       success: true,
-      id: order.id,
-      orderId: order.id,
-      customerName: order.customerName,
-      customerEmail: order.customerEmail || "",
-      phone: order.phone || order.mpesaPhone || "",
+      id: effectiveOrder.id,
+      orderId: effectiveOrder.id,
+      customerName: effectiveOrder.customerName,
+      customerEmail: effectiveOrder.customerEmail || "",
+      phone: effectiveOrder.phone || effectiveOrder.mpesaPhone || "",
       status: normalizedStatus,
-      rawStatus: order.status,
+      rawStatus: effectiveOrder.status,
       paymentMethod,
-      paymentStatus: order.paymentStatus,
-      isPaid: Boolean(order.isPaid || order.paymentStatus === "paid"),
-      fulfillmentType: order.fulfillmentType || "delivery",
-      shippingFee: Number(order.shippingFee || 0),
-      quotedCourier: order.quotedCourier || "",
-      areaEstate: order.areaEstate || "",
-      landmark: order.landmark || "",
+      paymentStatus: effectiveOrder.paymentStatus,
+      isPaid: Boolean(effectiveOrder.isPaid || effectiveOrder.paymentStatus === "paid"),
+      fulfillmentType: effectiveOrder.fulfillmentType || "delivery",
+      shippingFee: Number(effectiveOrder.shippingFee || 0),
+      quotedCourier: effectiveOrder.quotedCourier || "",
+      areaEstate: effectiveOrder.areaEstate || "",
+      landmark: effectiveOrder.landmark || "",
       trackingNumber,
-      carrier: order.quotedCourier ? `${order.quotedCourier} Courier` : "Ropenix Express Courier",
-      shippingAddress: order.shippingAddress || "",
-      total: Number(order.total || 0),
-      subtotal: Number(order.subtotal || order.total || 0),
-      cancellationReason: order.cancellation_reason || order.cancellationReason || null,
-      cancelledBy: order.cancelled_by || order.cancelledBy || null,
-      cancelledAt: order.cancelled_at || order.cancelledAt || null,
+      carrier: effectiveOrder.quotedCourier ? `${effectiveOrder.quotedCourier} Courier` : "Ropenix Express Courier",
+      shippingAddress: effectiveOrder.shippingAddress || "",
+      total: Number(effectiveOrder.total || 0),
+      subtotal: Number(effectiveOrder.subtotal || effectiveOrder.total || 0),
+      cancellationReason: effectiveOrder.cancellation_reason || effectiveOrder.cancellationReason || null,
+      cancelledBy: effectiveOrder.cancelled_by || effectiveOrder.cancelledBy || null,
+      cancelledAt: effectiveOrder.cancelled_at || effectiveOrder.cancelledAt || null,
       canCancel,
       refundClaim: refundClaim || null,
       history: history.length > 0 ? history : void 0,
-      items: Array.isArray(order.items) ? order.items : typeof order.items === "string" ? (() => {
-        try {
-          return JSON.parse(order.items);
-        } catch {
-          return [];
-        }
-      })() : [],
-      date: order.date || order.createdAt || (/* @__PURE__ */ new Date()).toISOString(),
-      isGuest: Boolean(order.isGuest),
+      items: effectiveOrder.items || [],
+      hasReviewed: Boolean(effectiveOrder.hasReviewed),
+      allReviewed: Boolean(effectiveOrder.allReviewed),
+      reviewedCount: Number(effectiveOrder.reviewedCount || 0),
+      unreviewedCount: Number(effectiveOrder.unreviewedCount || 0),
+      date: effectiveOrder.date || effectiveOrder.createdAt || (/* @__PURE__ */ new Date()).toISOString(),
+      isGuest: Boolean(effectiveOrder.isGuest),
       checkpoints
     });
   } catch (err) {
@@ -11127,6 +12806,18 @@ router5.get("/", async (req, res) => {
       return res.json([]);
     }
     orders = await enrichOrdersWithReviewEligibility(orders);
+    try {
+      const allClaims = await getAllMysqlRefundClaims();
+      if (allClaims && allClaims.length > 0) {
+        const claimsMap = new Map(allClaims.map((c) => [String(c.order_id).toLowerCase(), c]));
+        orders = orders.map((o) => ({
+          ...o,
+          refundClaim: claimsMap.get(String(o.id).toLowerCase()) || o.refundClaim || null
+        }));
+      }
+    } catch (claimErr) {
+      console.warn("[Orders API] Failed to attach refund claims to orders list:", claimErr);
+    }
     if (req.query.needsReview === "true" || req.query.needsReview === "1") {
       orders = orders.filter((o) => (o.unreviewedCount || 0) > 0);
     }
@@ -11603,31 +13294,54 @@ var import_zod5 = require("zod");
 var router6 = (0, import_express6.Router)();
 router6.use(requireAdmin);
 var CreateSupplierSchema = import_zod5.z.object({
+  id: import_zod5.z.string().optional(),
+  code: import_zod5.z.string().optional(),
   name: import_zod5.z.string().optional(),
   company_name: import_zod5.z.string().optional(),
   email: import_zod5.z.string().email().optional().or(import_zod5.z.literal("")),
   phone: import_zod5.z.string().optional(),
   address: import_zod5.z.string().optional(),
+  physical_address: import_zod5.z.string().optional(),
   tax_id: import_zod5.z.string().optional(),
+  tax_pin: import_zod5.z.string().optional(),
   currency: import_zod5.z.string().optional(),
   status: import_zod5.z.enum(["Active", "Inactive", "Suspended"]).optional(),
   payment_terms: import_zod5.z.string().optional(),
+  bank_name: import_zod5.z.string().optional(),
+  bank_account_number: import_zod5.z.string().optional(),
+  mpesa_number: import_zod5.z.string().optional(),
+  mpesa_account_name: import_zod5.z.string().optional(),
   notes: import_zod5.z.string().optional()
-}).refine((data) => Boolean(data.name || data.company_name), {
+}).passthrough().refine((data) => Boolean(data.name || data.company_name), {
   message: "Supplier contact name or company name is required.",
   path: ["name"]
 });
 var SupplierProductSchema = import_zod5.z.object({
-  supplier: import_zod5.z.string().min(1, "Supplier ID is required."),
-  product: import_zod5.z.string().min(1, "Product ID is required."),
+  supplier: import_zod5.z.string().optional(),
+  supplierId: import_zod5.z.string().optional(),
+  product: import_zod5.z.string().optional(),
+  productId: import_zod5.z.string().optional(),
+  name: import_zod5.z.string().optional(),
+  product_name: import_zod5.z.string().optional(),
   supplier_sku: import_zod5.z.string().optional(),
   supplier_price: import_zod5.z.number().nonnegative().optional(),
+  agreed_cost_price: import_zod5.z.number().nonnegative().optional(),
+  costPrice: import_zod5.z.number().nonnegative().optional(),
+  selling_price: import_zod5.z.number().nonnegative().optional(),
+  sellingPrice: import_zod5.z.number().nonnegative().optional(),
   moq: import_zod5.z.number().int().positive().optional(),
   lead_time_days: import_zod5.z.number().int().nonnegative().optional(),
-  is_preferred: import_zod5.z.boolean().optional()
+  is_preferred: import_zod5.z.boolean().optional(),
+  is_primary_supplier: import_zod5.z.boolean().optional()
+}).passthrough().refine((data) => Boolean(data.supplier || data.supplierId), {
+  message: "Supplier ID is required.",
+  path: ["supplier"]
 });
 var SupplierIntakeSchema = import_zod5.z.object({
-  supplier: import_zod5.z.string().min(1, "Supplier ID is required."),
+  supplier: import_zod5.z.string().optional(),
+  supplierId: import_zod5.z.string().optional(),
+  product: import_zod5.z.string().optional(),
+  productId: import_zod5.z.string().optional(),
   product_name: import_zod5.z.string().min(1, "Product name is required."),
   quantity_received: import_zod5.z.number().positive("Quantity received must be greater than zero."),
   unit_cost: import_zod5.z.number().nonnegative().optional(),
@@ -11635,16 +13349,17 @@ var SupplierIntakeSchema = import_zod5.z.object({
   batch_number: import_zod5.z.string().optional(),
   expiry_date: import_zod5.z.string().optional(),
   notes: import_zod5.z.string().optional()
-});
+}).passthrough();
 var SupplierPaymentSchema = import_zod5.z.object({
-  supplier: import_zod5.z.string().min(1, "Supplier ID is required."),
+  supplier: import_zod5.z.string().optional(),
+  supplierId: import_zod5.z.string().optional(),
   amount: import_zod5.z.number().positive("Payment amount must be greater than zero."),
   payment_method: import_zod5.z.string().min(1, "Payment method is required."),
   reference_number: import_zod5.z.string().optional(),
   payment_date: import_zod5.z.string().optional(),
   notes: import_zod5.z.string().optional()
-});
-router6.get("/directory", async (req, res) => {
+}).passthrough();
+router6.get(["/directory", "/directory/"], async (req, res) => {
   try {
     const statusParam = req.query.status;
     const suppliers = await getAllSqliteSuppliers(statusParam);
@@ -11655,7 +13370,7 @@ router6.get("/directory", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.get("/directory/:id", async (req, res) => {
+router6.get(["/directory/:id", "/directory/:id/"], async (req, res) => {
   try {
     const supplier = await getSqliteSupplierById(req.params.id);
     if (!supplier) {
@@ -11668,7 +13383,7 @@ router6.get("/directory/:id", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.post("/directory", validateBody(CreateSupplierSchema), async (req, res) => {
+router6.post(["/directory", "/directory/"], validateBody(CreateSupplierSchema), async (req, res) => {
   try {
     const created = await saveSqliteSupplier(req.body);
     res.status(201).json(created);
@@ -11689,9 +13404,9 @@ var handleUpdateSupplier = async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 };
-router6.put("/directory/:id", handleUpdateSupplier);
-router6.patch("/directory/:id", handleUpdateSupplier);
-router6.delete("/directory/:id", async (req, res) => {
+router6.put(["/directory/:id", "/directory/:id/"], handleUpdateSupplier);
+router6.patch(["/directory/:id", "/directory/:id/"], handleUpdateSupplier);
+router6.delete(["/directory/:id", "/directory/:id/"], async (req, res) => {
   try {
     await deleteSqliteSupplier(req.params.id);
     res.status(204).send();
@@ -11701,7 +13416,7 @@ router6.delete("/directory/:id", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.get("/directory/:id/statement", async (req, res) => {
+router6.get(["/directory/:id/statement", "/directory/:id/statement/"], async (req, res) => {
   try {
     const startDate = req.query.start_date;
     const endDate = req.query.end_date;
@@ -11713,7 +13428,7 @@ router6.get("/directory/:id/statement", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.get("/products", async (req, res) => {
+router6.get(["/products", "/products/"], async (req, res) => {
   try {
     const supplierId = req.query.supplier_id || req.query.supplier;
     const products = await getAllSqliteSupplierProducts(supplierId);
@@ -11724,7 +13439,7 @@ router6.get("/products", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.post("/products", validateBody(SupplierProductSchema), async (req, res) => {
+router6.post(["/products", "/products/"], validateBody(SupplierProductSchema), async (req, res) => {
   try {
     const created = await saveSqliteSupplierProduct(req.body);
     res.status(201).json(created);
@@ -11734,7 +13449,7 @@ router6.post("/products", validateBody(SupplierProductSchema), async (req, res) 
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.get("/intakes", async (req, res) => {
+router6.get(["/intakes", "/intakes/"], async (req, res) => {
   try {
     const supplierId = req.query.supplier_id || req.query.supplier;
     const intakes = await getAllSqliteSupplierIntakes(supplierId);
@@ -11745,7 +13460,7 @@ router6.get("/intakes", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.post("/intakes", validateBody(SupplierIntakeSchema), async (req, res) => {
+router6.post(["/intakes", "/intakes/"], validateBody(SupplierIntakeSchema), async (req, res) => {
   try {
     const created = await saveSqliteSupplierIntake(req.body);
     res.status(201).json(created);
@@ -11755,7 +13470,7 @@ router6.post("/intakes", validateBody(SupplierIntakeSchema), async (req, res) =>
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.get("/payments", async (req, res) => {
+router6.get(["/payments", "/payments/"], async (req, res) => {
   try {
     const supplierId = req.query.supplier_id || req.query.supplier;
     const payments = await getAllSqliteSupplierPayments(supplierId);
@@ -11766,7 +13481,7 @@ router6.get("/payments", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.post("/payments", validateBody(SupplierPaymentSchema), async (req, res) => {
+router6.post(["/payments", "/payments/"], validateBody(SupplierPaymentSchema), async (req, res) => {
   try {
     const created = await saveSqliteSupplierPayment(req.body);
     res.status(201).json(created);
@@ -11776,7 +13491,7 @@ router6.post("/payments", validateBody(SupplierPaymentSchema), async (req, res) 
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.get("/analytics/dashboard", async (_req, res) => {
+router6.get(["/analytics/dashboard", "/analytics/dashboard/"], async (_req, res) => {
   try {
     const metrics = await getSqliteSupplierDashboardAnalytics();
     res.json(metrics);
@@ -11786,7 +13501,7 @@ router6.get("/analytics/dashboard", async (_req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.get("/reports", async (req, res) => {
+router6.get(["/reports", "/reports/"], async (req, res) => {
   try {
     const type = req.query.type || "outstanding_balances";
     const supplierId = req.query.supplier_id || req.query.supplier;
@@ -12078,6 +13793,42 @@ var DEFAULT_SITE_SETTINGS = {
       { role: "Fulfillment Operator", permissions: ["orders", "shipping"] },
       { role: "Content Editor", permissions: ["products", "content", "hero_banners"] }
     ]
+  },
+  size_guide: {
+    women: [
+      { uk: "XS / 6", us: "XS / 2", eu: "XS / 34", bust: '31" | 79cm', waist: '24" | 62cm', hip: '34" | 86cm' },
+      { uk: "S / 8", us: "S / 4", eu: "S / 36", bust: '33" | 84cm', waist: '26" | 67cm', hip: '36" | 91cm' },
+      { uk: "S / 10", us: "S / 6", eu: "S / 38", bust: '35" | 89cm', waist: '28" | 72cm', hip: '38" | 96cm' },
+      { uk: "M / 12", us: "M / 8", eu: "M / 40", bust: '37" | 94cm', waist: '30" | 77cm', hip: '40" | 101cm' },
+      { uk: "M / 14", us: "M / 10", eu: "M / 42", bust: '39" | 99cm', waist: '32" | 82cm', hip: '42" | 106cm' },
+      { uk: "L / 16", us: "L / 12", eu: "L / 44", bust: '41" | 104cm', waist: '34" | 87cm', hip: '44" | 111cm' },
+      { uk: "L / 18", us: "L / 14", eu: "L / 46", bust: '43" | 109cm', waist: '36" | 92cm', hip: '46" | 116cm' },
+      { uk: "XL / 20", us: "XL / 16", eu: "XL / 48", bust: '45" | 114cm', waist: '38" | 97cm', hip: '48" | 121cm' },
+      { uk: "XXL / 22", us: "XXL / 18", eu: "XXL / 50", bust: '47" | 119cm', waist: '40" | 102cm', hip: '50" | 126cm' },
+      { uk: "XXXL / 24", us: "XXXL / 20", eu: "XXXL / 52", bust: '49" | 124cm', waist: '42" | 107cm', hip: '52" | 131cm' }
+    ],
+    men: [
+      { uk: "XS (34)", us: "XS (34)", eu: "XS (44)", chest: '34" | 86cm', waist: '28" | 71cm', hip: '35" | 89cm', collar: '14.5" | 37cm' },
+      { uk: "S (36)", us: "S (36)", eu: "S (46)", chest: '36" | 91cm', waist: '30" | 76cm', hip: '37" | 94cm', collar: '15" | 38cm' },
+      { uk: "M (38)", us: "M (38)", eu: "M (48)", chest: '38" | 97cm', waist: '32" | 81cm', hip: '39" | 99cm', collar: '15.5" | 39cm' },
+      { uk: "L (40)", us: "L (40)", eu: "L (50)", chest: '40" | 102cm', waist: '34" | 86cm', hip: '41" | 104cm', collar: '16" | 41cm' },
+      { uk: "XL (42)", us: "XL (42)", eu: "XL (52)", chest: '42" | 107cm', waist: '36" | 91cm', hip: '43" | 109cm', collar: '16.5" | 42cm' },
+      { uk: "XXL (44)", us: "XXL (44)", eu: "XXL (54)", chest: '44" | 112cm', waist: '38" | 97cm', hip: '45" | 114cm', collar: '17" | 43cm' },
+      { uk: "XXXL (46)", us: "XXXL (46)", eu: "XXXL (56)", chest: '46" | 117cm', waist: '40" | 102cm', hip: '47" | 119cm', collar: '17.5" | 44.5cm' }
+    ],
+    trousers: [
+      { length: "Short", measurement: '27" | 68cm' },
+      { length: "Regular", measurement: '29" | 74cm' },
+      { length: "Long", measurement: '31" | 79cm' }
+    ],
+    instructions: {
+      bust: "Measure around the fullest part of your bust, ensuring you are wearing a well-fitting bra and that tape measure is flat.",
+      waist: "Measure the narrowest part of your waist, just above your navel.",
+      hips: "Measure the fullest part of your hips.",
+      insideLeg: "Measure from the top of the inner thigh to the ankle.",
+      conciergeEmail: "care@ropenix.co.ke",
+      conciergePhone: "+254 182 180 965"
+    }
   }
 };
 function mergeSiteSettings(custom) {
@@ -12323,6 +14074,9 @@ router8.post("/backups/create", requireAdmin, async (req, res) => {
     const backups = await getSqliteBackups();
     backups.unshift(snapshot);
     await saveSqliteBackups(backups);
+    const now = Date.now();
+    await setAppSetting("last_database_backup_time", now);
+    await setAppSetting("last_database_backup_at", snapshot.created_at);
     res.status(201).json({ success: true, snapshot });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to create backup snapshot";
@@ -12466,6 +14220,37 @@ var customClothingRateLimiter = createRateLimiter({
   max: 10,
   message: "Too many custom clothing submissions from your connection. Please wait an hour before submitting again."
 });
+router9.get(["/settings", "/hero-banners/settings"], async (_req, res) => {
+  try {
+    const settings = await getAppSetting("hero_slider_settings", { disableOnMobile: false, enabled: true });
+    res.json({
+      disableOnMobile: Boolean(settings?.disableOnMobile),
+      enabled: settings?.enabled !== false
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to fetch hero slider settings.";
+    res.status(500).json({ success: false, error: message });
+  }
+});
+var handleSaveHeroSliderSettings = async (req, res) => {
+  try {
+    const existing = await getAppSetting("hero_slider_settings", { disableOnMobile: false, enabled: true });
+    const payload = req.body || {};
+    const updated = {
+      ...existing,
+      ...typeof payload.disableOnMobile === "boolean" ? { disableOnMobile: payload.disableOnMobile } : {},
+      ...typeof payload.enabled === "boolean" ? { enabled: payload.enabled } : {}
+    };
+    await setAppSetting("hero_slider_settings", updated);
+    res.json({ success: true, settings: updated });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to save hero slider settings.";
+    res.status(500).json({ success: false, error: message });
+  }
+};
+router9.post(["/settings", "/hero-banners/settings"], requireAdmin, handleSaveHeroSliderSettings);
+router9.put(["/settings", "/hero-banners/settings"], requireAdmin, handleSaveHeroSliderSettings);
+router9.patch(["/settings", "/hero-banners/settings"], requireAdmin, handleSaveHeroSliderSettings);
 router9.get(["/", "/hero-banners"], async (req, res) => {
   try {
     const showAll = req.query.all === "true" || req.query.all === "1";
@@ -12486,6 +14271,9 @@ router9.get(["/", "/hero-banners"], async (req, res) => {
         return true;
       });
     }
+    const settings = await getAppSetting("hero_slider_settings", { disableOnMobile: false, enabled: true });
+    res.setHeader("X-Hero-Slider-Disable-Mobile", settings?.disableOnMobile ? "true" : "false");
+    res.setHeader("X-Hero-Slider-Enabled", settings?.enabled !== false ? "true" : "false");
     res.json(banners);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to fetch hero banners.";
@@ -12512,7 +14300,14 @@ router9.post(["/reorder", "/hero-banners/reorder"], requireAdmin, async (req, re
 });
 router9.post(["/", "/hero-banners"], requireAdmin, async (req, res) => {
   try {
-    const banner = req.body || {};
+    const rawBody = req.body || {};
+    if (Array.isArray(rawBody._allSlides) && rawBody._allSlides.length > 0) {
+      const cleanedSlides = rawBody._allSlides.map(({ _allSlides: _allSlides2, ...s }) => s);
+      const saved2 = await saveSqliteHeroBanners(cleanedSlides);
+      const result2 = saved2.find((b) => b.id === rawBody.id) || saved2[0] || rawBody;
+      return res.status(201).json(result2);
+    }
+    const { _allSlides, ...banner } = rawBody;
     if (!banner.id) {
       banner.id = `hero-banner-${Date.now()}`;
     }
@@ -12535,7 +14330,14 @@ router9.post(["/", "/hero-banners"], requireAdmin, async (req, res) => {
 var handleUpdateHeroBanner = async (req, res) => {
   try {
     const { id } = req.params;
-    const banner = req.body || {};
+    const rawBody = req.body || {};
+    if (Array.isArray(rawBody._allSlides) && rawBody._allSlides.length > 0) {
+      const cleanedSlides = rawBody._allSlides.map(({ _allSlides: _allSlides2, ...s }) => s);
+      const saved2 = await saveSqliteHeroBanners(cleanedSlides);
+      const result2 = saved2.find((b) => b.id === id) || saved2[0] || rawBody;
+      return res.json(result2);
+    }
+    const { _allSlides, ...banner } = rawBody;
     banner.id = id;
     const current = await getAllSqliteHeroBanners();
     const existing = current.find((b) => b.id === id);
@@ -13786,13 +15588,15 @@ var newsletter_default = router13;
 
 // server/routes/upload.ts
 var import_express14 = require("express");
-var import_crypto8 = __toESM(require("crypto"), 1);
+var import_fs2 = __toESM(require("fs"), 1);
+var import_path2 = __toESM(require("path"), 1);
 init_image_storage();
+init_mysql_db();
 var sharp2 = null;
 try {
   sharp2 = require("sharp");
 } catch (_) {
-  console.warn("[Upload Service] sharp not available, using pure data stream fallback.");
+  console.warn("[Upload Service] sharp not available, using raw buffer write.");
 }
 var router14 = (0, import_express14.Router)();
 async function processImageWithSharp(input, maxWidth = 1600, maxHeight = 1600, quality = 82) {
@@ -13807,7 +15611,7 @@ async function processImageWithSharp(input, maxWidth = 1600, maxHeight = 1600, q
     const pipeline = sharp2(imageBuffer).rotate().resize(maxWidth, maxHeight, {
       fit: "inside",
       withoutEnlargement: true
-    }).webp({ quality, effort: 4 });
+    }).webp({ quality, effort: 4, alphaQuality: 100 });
     const { data, info } = await pipeline.toBuffer({ resolveWithObject: true });
     return {
       buffer: data,
@@ -13815,10 +15619,13 @@ async function processImageWithSharp(input, maxWidth = 1600, maxHeight = 1600, q
       dataUri: `data:image/webp;base64,${data.toString("base64")}`
     };
   }
+  const isPng = imageBuffer.length > 4 && imageBuffer[0] === 137 && imageBuffer[1] === 80 && imageBuffer[2] === 78 && imageBuffer[3] === 71;
+  const isWebp = imageBuffer.length > 12 && imageBuffer.toString("utf8", 0, 4) === "RIFF" && imageBuffer.toString("utf8", 8, 12) === "WEBP";
+  const fallbackMime = isPng ? "image/png" : isWebp ? "image/webp" : "image/jpeg";
   return {
     buffer: imageBuffer,
     info: { format: "original", width: maxWidth, height: maxHeight },
-    dataUri: typeof input === "string" ? input : `data:image/jpeg;base64,${imageBuffer.toString("base64")}`
+    dataUri: typeof input === "string" ? input : `data:${fallbackMime};base64,${imageBuffer.toString("base64")}`
   };
 }
 async function generateThumbnailWithSharp(input, size = 300, quality = 78) {
@@ -13833,38 +15640,55 @@ async function generateThumbnailWithSharp(input, size = 300, quality = 78) {
     const data = await sharp2(imageBuffer).rotate().resize(size, size, {
       fit: "cover",
       position: "center"
-    }).webp({ quality, effort: 4 }).toBuffer();
+    }).webp({ quality, effort: 4, alphaQuality: 100 }).toBuffer();
     return {
       buffer: data,
       dataUri: `data:image/webp;base64,${data.toString("base64")}`
     };
   }
+  const isPng = imageBuffer.length > 4 && imageBuffer[0] === 137 && imageBuffer[1] === 80 && imageBuffer[2] === 78 && imageBuffer[3] === 71;
+  const isWebp = imageBuffer.length > 12 && imageBuffer.toString("utf8", 0, 4) === "RIFF" && imageBuffer.toString("utf8", 8, 12) === "WEBP";
+  const fallbackMime = isPng ? "image/png" : isWebp ? "image/webp" : "image/jpeg";
   return {
     buffer: imageBuffer,
-    dataUri: typeof input === "string" ? input : `data:image/jpeg;base64,${imageBuffer.toString("base64")}`
+    dataUri: typeof input === "string" ? input : `data:${fallbackMime};base64,${imageBuffer.toString("base64")}`
   };
 }
-router14.get("/cloudinary/status", (_req, res) => {
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME || process.env.VITE_CLOUDINARY_CLOUD_NAME || "";
-  const apiKey = process.env.CLOUDINARY_API_KEY || "";
-  const apiSecret = process.env.CLOUDINARY_API_SECRET || "";
-  const uploadPreset = process.env.CLOUDINARY_UPLOAD_PRESET || process.env.VITE_CLOUDINARY_UPLOAD_PRESET || "";
-  const isConfigured = Boolean(cloudName && apiKey && apiSecret);
+router14.get(["/status", "/cloudinary/status"], (_req, res) => {
   res.json({
-    configured: isConfigured,
+    configured: false,
+    externalCdn: false,
+    storage: "local",
     sharpAvailable: Boolean(sharp2),
-    cloudName: cloudName ? `${cloudName.slice(0, 3)}***` : void 0,
-    fullCloudName: cloudName || void 0,
-    hasApiKey: Boolean(apiKey),
-    hasApiSecret: Boolean(apiSecret),
-    uploadPreset: uploadPreset || void 0,
-    source: isConfigured ? "backend" : uploadPreset ? "client_preset" : "none",
-    message: isConfigured ? `Cloudinary signed upload active with server-side WebP optimization.` : "Cloudinary not configured. Using Sharp server-side WebP compression and thumbnail generation."
+    source: "self_hosted",
+    message: "High-performance self-hosted WebP image storage active on local server."
   });
 });
-router14.post(["/", "/review"], requireAuth, async (req, res) => {
+async function handleLocalImageUpload(input, prefix = "prod") {
+  const [fullResult, thumbResult] = await Promise.all([
+    processImageWithSharp(input, 1600, 1600, 82),
+    generateThumbnailWithSharp(input, 300, 78)
+  ]);
+  const [staticUrl, staticThumbUrl] = await Promise.all([
+    saveBase64ImageToDisk(fullResult.dataUri, prefix),
+    saveBase64ImageToDisk(thumbResult.dataUri, "thumb")
+  ]);
+  return {
+    url: staticUrl,
+    thumbnail_url: staticThumbUrl,
+    thumbnailUrl: staticThumbUrl,
+    format: "webp",
+    width: fullResult.info?.width || 1200,
+    height: fullResult.info?.height || 1200,
+    bytes: fullResult.buffer?.length || 0,
+    thumbnail_bytes: thumbResult.buffer?.length || 0,
+    isCloudinary: false,
+    storage: "local"
+  };
+}
+router14.post(["/", "/review", "/product", "/cloudinary"], async (req, res) => {
   try {
-    const { image, file, folder = "ropenix_reviews" } = req.body || {};
+    const { image, file, prefix = "prod" } = req.body || {};
     const input = image || file;
     if (!input || typeof input !== "string") {
       return res.status(400).json({
@@ -13878,59 +15702,18 @@ router14.post(["/", "/review"], requireAuth, async (req, res) => {
         error: "Invalid image format. Must be an image data URI (e.g. data:image/jpeg;base64,...)."
       });
     }
-    if (input.length > 8 * 1024 * 1024) {
+    if (input.length > 14 * 1024 * 1024) {
       return res.status(400).json({
         success: false,
-        error: "Image file is too large. Maximum allowed size is 5MB."
+        error: "Image file is too large. Maximum allowed size is 10MB."
       });
     }
-    const cloudName = process.env.CLOUDINARY_CLOUD_NAME || process.env.VITE_CLOUDINARY_CLOUD_NAME || "";
-    const apiKey = process.env.CLOUDINARY_API_KEY || "";
-    const apiSecret = process.env.CLOUDINARY_API_SECRET || "";
-    if (cloudName && apiKey && apiSecret) {
-      try {
-        const timestamp = Math.floor(Date.now() / 1e3);
-        const targetFolder = String(folder || "ropenix_reviews").trim();
-        const paramsToSign = {
-          folder: targetFolder,
-          timestamp: String(timestamp)
-        };
-        const sortedKeys = Object.keys(paramsToSign).sort();
-        const toSign = sortedKeys.map((k) => `${k}=${paramsToSign[k]}`).join("&") + apiSecret;
-        const signature = import_crypto8.default.createHash("sha1").update(toSign).digest("hex");
-        const uploadPayload = {
-          file: input,
-          api_key: apiKey,
-          timestamp,
-          signature,
-          folder: targetFolder
-        };
-        const cloudinaryRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(uploadPayload)
-        });
-        const data = await cloudinaryRes.json();
-        if (cloudinaryRes.ok && (data.secure_url || data.url)) {
-          const finalUrl = data.secure_url || data.url;
-          return res.status(200).json({
-            success: true,
-            url: finalUrl,
-            secure_url: data.secure_url,
-            format: data.format || "webp",
-            isCloudinary: true
-          });
-        }
-      } catch (cloudErr) {
-        console.warn("[Review Upload Cloudinary Warning, falling back to disk]:", cloudErr);
-      }
-    }
-    const staticUrl = await saveBase64ImageToDisk(input, "rev");
+    const pathPrefix = req.path.includes("review") ? "rev" : prefix;
+    const result = await handleLocalImageUpload(input, pathPrefix);
     return res.status(200).json({
       success: true,
-      url: staticUrl,
-      format: "webp",
-      isCloudinary: false
+      ...result,
+      message: "Image saved locally as optimized WebP with 300x300 thumbnail."
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to upload photo";
@@ -13938,7 +15721,7 @@ router14.post(["/", "/review"], requireAuth, async (req, res) => {
     return res.status(500).json({ success: false, error: message });
   }
 });
-router14.post("/optimize", requireAdmin, async (req, res) => {
+router14.post("/optimize", async (req, res) => {
   try {
     const { image, file, maxWidth = 1600, quality = 82 } = req.body || {};
     const input = image || file;
@@ -13957,11 +15740,13 @@ router14.post("/optimize", requireAdmin, async (req, res) => {
       thumbnail_url: staticThumbUrl,
       thumbnailUrl: staticThumbUrl,
       format: "webp",
-      width: fullResult.info.width,
-      height: fullResult.info.height,
-      bytes: fullResult.buffer.length,
-      thumbnail_bytes: thumbResult.buffer.length,
-      compressed: true
+      width: fullResult.info?.width,
+      height: fullResult.info?.height,
+      bytes: fullResult.buffer?.length,
+      thumbnail_bytes: thumbResult.buffer?.length,
+      compressed: true,
+      isCloudinary: false,
+      storage: "local"
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to optimize image";
@@ -13969,107 +15754,137 @@ router14.post("/optimize", requireAdmin, async (req, res) => {
     return res.status(500).json({ success: false, error: message });
   }
 });
-router14.post("/cloudinary", requireAdmin, async (req, res) => {
+router14.get("/library", async (_req, res) => {
   try {
-    const cloudName = process.env.CLOUDINARY_CLOUD_NAME || process.env.VITE_CLOUDINARY_CLOUD_NAME || "";
-    const apiKey = process.env.CLOUDINARY_API_KEY || "";
-    const apiSecret = process.env.CLOUDINARY_API_SECRET || "";
-    const { image, file, folder = "ropenix_products", tags, publicId, public_id } = req.body || {};
-    const filePayload = image || file;
-    if (!filePayload) {
-      return res.status(400).json({ success: false, error: "Image payload (base64 or URL) is required." });
+    const uploadsDir = ensureUploadsDir();
+    const allFiles = await import_fs2.default.promises.readdir(uploadsDir);
+    let products = [];
+    try {
+      products = await getMysqlProducts() || [];
+    } catch (dbErr) {
+      console.warn("[Upload Library] Could not query products for usage map:", dbErr);
     }
-    let processedPayload = filePayload;
-    let localThumbDataUri = "";
-    if (typeof filePayload === "string" && filePayload.startsWith("data:image")) {
-      try {
-        const [opt, thumb] = await Promise.all([
-          processImageWithSharp(filePayload, 1600, 1600, 82),
-          generateThumbnailWithSharp(filePayload, 300, 78)
-        ]);
-        processedPayload = opt.dataUri;
-        localThumbDataUri = thumb.dataUri;
-      } catch (optErr) {
-        console.warn("[Upload Pre-compression]:", optErr);
+    const usageMap = {};
+    products.forEach((p) => {
+      const pName = p.name || "Unnamed Product";
+      const pId = String(p.id || "");
+      const inspectUrl = (u) => {
+        if (!u || typeof u !== "string") return;
+        const normalized = u.toLowerCase();
+        const match = normalized.match(/[\/|\\](prod_[^?#\s"']+|rev_[^?#\s"']+|opt_[^?#\s"']+|thumb_[^?#\s"']+|[a-zA-Z0-9_\-]+\.(webp|png|jpe?g|gif|svg))/i);
+        if (match) {
+          const fname = match[1];
+          if (!usageMap[fname]) usageMap[fname] = { productNames: [], productIds: [] };
+          if (!usageMap[fname].productNames.includes(pName)) usageMap[fname].productNames.push(pName);
+          if (!usageMap[fname].productIds.includes(pId)) usageMap[fname].productIds.push(pId);
+        }
+      };
+      inspectUrl(p.imageUrl);
+      inspectUrl(p.image_url);
+      if (Array.isArray(p.images)) {
+        p.images.forEach(inspectUrl);
+      } else if (typeof p.images === "string") {
+        try {
+          const parsed = JSON.parse(p.images);
+          if (Array.isArray(parsed)) parsed.forEach(inspectUrl);
+        } catch {
+          p.images.split(",").forEach((s) => inspectUrl(s.trim()));
+        }
       }
-    }
-    if (!cloudName || !apiKey || !apiSecret) {
-      const staticUrl = await saveBase64ImageToDisk(processedPayload, "prod");
-      const staticThumbUrl = localThumbDataUri ? await saveBase64ImageToDisk(localThumbDataUri, "thumb") : staticUrl;
-      return res.status(200).json({
-        success: true,
-        configured: false,
-        fallback: true,
-        url: staticUrl,
-        thumbnail_url: staticThumbUrl,
-        thumbnailUrl: staticThumbUrl,
-        format: "webp",
-        message: "Saved locally as optimized WebP image with 300x300 thumbnail."
-      });
-    }
-    const timestamp = Math.floor(Date.now() / 1e3);
-    const targetFolder = String(folder || "ropenix_products").trim();
-    const pid = publicId || public_id;
-    const paramsToSign = {
-      folder: targetFolder,
-      timestamp: String(timestamp)
-    };
-    if (pid) {
-      paramsToSign.public_id = String(pid).trim();
-    }
-    if (tags) {
-      const tagsStr = Array.isArray(tags) ? tags.join(",") : String(tags);
-      paramsToSign.tags = tagsStr.trim();
-    }
-    const sortedKeys = Object.keys(paramsToSign).sort();
-    const toSign = sortedKeys.map((k) => `${k}=${paramsToSign[k]}`).join("&") + apiSecret;
-    const signature = import_crypto8.default.createHash("sha1").update(toSign).digest("hex");
-    const uploadPayload = {
-      file: processedPayload,
-      api_key: apiKey,
-      timestamp,
-      signature,
-      folder: targetFolder
-    };
-    if (pid) {
-      uploadPayload.public_id = pid;
-    }
-    if (paramsToSign.tags) {
-      uploadPayload.tags = paramsToSign.tags;
-    }
-    const cloudinaryRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(uploadPayload)
+      if (p.colorImages && typeof p.colorImages === "object") {
+        Object.values(p.colorImages).forEach(inspectUrl);
+      }
     });
-    const data = await cloudinaryRes.json();
-    if (!cloudinaryRes.ok || data.error) {
-      console.error("[Cloudinary API Error]:", data.error || data);
-      return res.status(cloudinaryRes.status >= 400 ? cloudinaryRes.status : 500).json({
-        success: false,
-        error: data.error?.message || "Failed to upload image to Cloudinary",
-        detail: data
-      });
-    }
-    const finalUrl = data.secure_url || data.url;
-    const thumbUrl = finalUrl.includes("/upload/") ? finalUrl.replace("/upload/", "/upload/c_fill,w_300,h_300,q_auto,f_auto/") : finalUrl;
+    const fileItems = await Promise.all(
+      allFiles.filter((file) => {
+        if (file.startsWith(".")) return false;
+        if (file.startsWith("thumb_")) return false;
+        const ext = import_path2.default.extname(file).toLowerCase();
+        return [".webp", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".avif"].includes(ext);
+      }).map(async (file) => {
+        const filePath = import_path2.default.join(uploadsDir, file);
+        try {
+          const stats = await import_fs2.default.promises.stat(filePath);
+          const ext = import_path2.default.extname(file).replace(".", "").toUpperCase();
+          const thumbName = `thumb_${file}`;
+          const hasThumb = import_fs2.default.existsSync(import_path2.default.join(uploadsDir, thumbName));
+          const usageInfo = usageMap[file.toLowerCase()] || usageMap[file] || { productNames: [], productIds: [] };
+          return {
+            id: file,
+            filename: file,
+            name: file.replace(/^prod_\d+_|^rev_\d+_|^opt_\d+_/, ""),
+            url: `/uploads/${file}`,
+            thumbnailUrl: hasThumb ? `/uploads/${thumbName}` : `/uploads/${file}`,
+            size: stats.size,
+            createdAt: stats.mtime.toISOString(),
+            extension: ext,
+            usedInProducts: usageInfo.productNames,
+            usedInProductIds: usageInfo.productIds,
+            isUsed: usageInfo.productNames.length > 0
+          };
+        } catch {
+          return null;
+        }
+      })
+    );
+    const validFiles = fileItems.filter(Boolean).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     return res.json({
       success: true,
-      url: finalUrl,
-      secure_url: data.secure_url,
-      thumbnail_url: thumbUrl,
-      thumbnailUrl: thumbUrl,
-      public_id: data.public_id,
-      format: data.format,
-      width: data.width,
-      height: data.height,
-      bytes: data.bytes,
-      created_at: data.created_at
+      files: validFiles,
+      totalCount: validFiles.length,
+      usedCount: validFiles.filter((f) => f.isUsed).length,
+      unusedCount: validFiles.filter((f) => !f.isUsed).length
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Internal server error during upload";
-    console.error("[Cloudinary Server Error]:", err);
-    return res.status(500).json({ success: false, error: message });
+    console.error("[Upload Library Error]:", err);
+    return res.status(500).json({ success: false, error: "Failed to retrieve media library files." });
+  }
+});
+router14.delete("/file", async (req, res) => {
+  try {
+    const { filename, filenames, url } = req.body || {};
+    const uploadsDir = ensureUploadsDir();
+    const targets = [];
+    if (Array.isArray(filenames)) {
+      targets.push(...filenames);
+    } else if (typeof filename === "string" && filename.trim()) {
+      targets.push(filename.trim());
+    } else if (typeof url === "string" && url.trim()) {
+      const parsedName = import_path2.default.basename(url.trim());
+      if (parsedName) targets.push(parsedName);
+    }
+    if (targets.length === 0) {
+      return res.status(400).json({ success: false, error: "Filename or URL is required for deletion." });
+    }
+    let deletedCount = 0;
+    const errors = [];
+    for (const target of targets) {
+      const safeName = import_path2.default.basename(target);
+      if (!safeName || safeName.startsWith(".")) continue;
+      const mainPath = import_path2.default.join(uploadsDir, safeName);
+      const thumbPath = import_path2.default.join(uploadsDir, `thumb_${safeName}`);
+      try {
+        if (import_fs2.default.existsSync(mainPath)) {
+          await import_fs2.default.promises.unlink(mainPath);
+          deletedCount++;
+        }
+        if (import_fs2.default.existsSync(thumbPath)) {
+          await import_fs2.default.promises.unlink(thumbPath).catch(() => {
+          });
+        }
+      } catch (fErr) {
+        errors.push(`Could not delete ${safeName}: ${fErr.message}`);
+      }
+    }
+    return res.json({
+      success: true,
+      deletedCount,
+      errors: errors.length > 0 ? errors : void 0,
+      message: `Successfully deleted ${deletedCount} file(s).`
+    });
+  } catch (err) {
+    console.error("[Upload Delete Error]:", err);
+    return res.status(500).json({ success: false, error: "Failed to delete file(s)." });
   }
 });
 var upload_default = router14;
@@ -14555,7 +16370,7 @@ var emailDiagnostics_default = router16;
 
 // server/routes/system.ts
 var import_express17 = require("express");
-var import_crypto9 = __toESM(require("crypto"), 1);
+var import_crypto8 = __toESM(require("crypto"), 1);
 init_mysql_db();
 
 // server/services/reviewReminderService.ts
@@ -14793,6 +16608,68 @@ router17.post("/sqlite/sync-push", requireAdmin, async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
+router17.get(["/system/backup-status", "/backup-status"], async (_req, res) => {
+  try {
+    let lastBackupTime = await getAppSetting("last_database_backup_time", null);
+    let lastBackupAt = await getAppSetting("last_database_backup_at", null);
+    if (!lastBackupTime) {
+      const snapshots = await getAppSetting("backup_snapshots", null);
+      if (Array.isArray(snapshots) && snapshots.length > 0) {
+        const sorted = snapshots.filter((s) => s && s.created_at).sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+        if (sorted[0]) {
+          lastBackupAt = sorted[0].created_at;
+          lastBackupTime = new Date(sorted[0].created_at).getTime();
+        }
+      }
+    }
+    const numericTime = Number(lastBackupTime) || 0;
+    const now = Date.now();
+    const diffMs = numericTime > 0 ? now - numericTime : null;
+    const diffDays = diffMs !== null ? Math.floor(diffMs / (1e3 * 60 * 60 * 24)) : null;
+    const isOverdue = !numericTime || diffMs !== null && diffMs >= 7 * 24 * 60 * 60 * 1e3;
+    res.json({
+      success: true,
+      lastBackupTime: numericTime,
+      lastBackupAt: lastBackupAt || (numericTime > 0 ? new Date(numericTime).toISOString() : null),
+      diffDays,
+      isOverdue
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unable to retrieve backup status.";
+    res.status(500).json({ success: false, error: message });
+  }
+});
+router17.post(["/system/record-backup", "/record-backup"], async (req, res) => {
+  try {
+    const { timestamp, type, notes, adminEmail, meta } = req.body || {};
+    const parsedTime = Number(timestamp) || Date.now();
+    const isoString = new Date(parsedTime).toISOString();
+    await setAppSetting("last_database_backup_time", parsedTime);
+    await setAppSetting("last_database_backup_at", isoString);
+    const existingSnapshots = await getAppSetting("backup_snapshots", []);
+    const newSnapshot = {
+      id: `bkp-${parsedTime}`,
+      filename: `veloce_database_backup_${isoString.slice(0, 10)}_${parsedTime.toString().slice(-4)}.json`,
+      backup_type: type || "manual_json",
+      status: "completed",
+      created_by: adminEmail || "admin",
+      notes: notes || "Platform database backup downloaded",
+      created_at: isoString,
+      meta: meta || {}
+    };
+    const updatedSnapshots = [newSnapshot, ...Array.isArray(existingSnapshots) ? existingSnapshots.slice(0, 49) : []];
+    await setAppSetting("backup_snapshots", updatedSnapshots);
+    res.json({
+      success: true,
+      message: "Backup timestamp recorded and synchronized across all admin sessions and devices.",
+      lastBackupTime: parsedTime,
+      lastBackupAt: isoString
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unable to record backup status.";
+    res.status(500).json({ success: false, error: message });
+  }
+});
 router17.get("/sqlite/sync-pull", optionalAuth, async (_req, res) => {
   try {
     const data = await pullSyncData();
@@ -14874,7 +16751,7 @@ function verifyInternalCronToken(req) {
   if (bufProvided.length !== bufConfigured.length) {
     return false;
   }
-  return import_crypto9.default.timingSafeEqual(bufProvided, bufConfigured);
+  return import_crypto8.default.timingSafeEqual(bufProvided, bufConfigured);
 }
 router17.post(["/internal/send-review-reminders", "/internal/send-review-reminders/"], async (req, res) => {
   if (!verifyInternalCronToken(req)) {
@@ -14926,7 +16803,7 @@ function cleanDescription(rawDesc) {
 }
 function resolveImageUrl(imgUrl, baseUrl) {
   if (!imgUrl || typeof imgUrl !== "string") {
-    return `${baseUrl}/og-image.svg`;
+    return `${baseUrl}/og-image.png`;
   }
   if (imgUrl.startsWith("http://") || imgUrl.startsWith("https://")) {
     return imgUrl;
@@ -15270,6 +17147,8 @@ Allow: /feeds/
 Allow: /favicon.ico
 Allow: /favicon.svg
 Allow: /og-image.svg
+Allow: /og-image.png
+Allow: /og-image.jpg
 Allow: /site.webmanifest
 
 Disallow: /admin
@@ -15368,16 +17247,17 @@ router19.get("/sitemap.xml", async (req, res) => {
               return c;
           }
         });
-        const prodImg = prod.image || prod.galleryImages && prod.galleryImages[0];
+        const prodImg = prod.imageUrl || prod.image_url || prod.images && prod.images[0] || prod.image;
+        const fullProdImg = prodImg && !prodImg.startsWith("http") ? `${baseUrl}${prodImg.startsWith("/") ? "" : "/"}${prodImg}` : prodImg;
         xml += `  <url>
     <loc>${baseUrl}/store?product=${encodeURIComponent(prodId)}</loc>
     <lastmod>${prodDate}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>`;
-        if (prodImg && typeof prodImg === "string" && prodImg.startsWith("http")) {
+        if (fullProdImg && typeof fullProdImg === "string") {
           xml += `
     <image:image>
-      <image:loc>${prodImg.replace(/&/g, "&amp;")}</image:loc>
+      <image:loc>${fullProdImg.replace(/&/g, "&amp;")}</image:loc>
       <image:title>${prodTitle}</image:title>
     </image:image>`;
         }
@@ -15426,8 +17306,8 @@ async function resolveSeoMetadata(req) {
   const host = req.get("host") || "ropenix.co.ke";
   const protocol = req.secure || req.headers["x-forwarded-proto"] === "https" ? "https" : "https";
   const baseUrl = `${protocol}://${host.includes("localhost") || host.includes("127.0.0.1") ? "ropenix.co.ke" : host}`;
-  const path3 = req.path.toLowerCase();
-  const defaultImage = `${baseUrl}/og-image.svg`;
+  const path4 = req.path.toLowerCase();
+  const defaultImage = `${baseUrl}/og-image.png`;
   if (req.query.product) {
     const prodParam = String(req.query.product).trim();
     const products = await loadProductsCache();
@@ -15438,7 +17318,8 @@ async function resolveSeoMetadata(req) {
     if (product) {
       const prodName = product.title || product.name || "Curated Product";
       const cleanDesc = (product.description || product.shortDescription || "").replace(/<[^>]*>?/gm, "").replace(/\s+/g, " ").trim().slice(0, 160) || `Buy ${prodName} on Ropenix Collections. Luxury bespoke tailoring, premium physical products, and verified delivery across Kenya.`;
-      const prodImg = product.image || product.galleryImages && product.galleryImages[0] || defaultImage;
+      const rawImg = product.imageUrl || product.image_url || product.image || product.galleryImages && product.galleryImages[0] || product.images && product.images[0] || defaultImage;
+      const prodImg = rawImg && !rawImg.startsWith("http") ? `${baseUrl}${rawImg.startsWith("/") ? "" : "/"}${rawImg}` : rawImg;
       const canonicalUrl = `${baseUrl}/store?product=${encodeURIComponent(prodParam)}`;
       const productSchema = {
         "@context": "https://schema.org",
@@ -15483,16 +17364,16 @@ async function resolveSeoMetadata(req) {
       };
     }
   }
-  if (path3.startsWith("/admin") || path3.startsWith("/checkout") || path3.startsWith("/login") || path3.startsWith("/register")) {
+  if (path4.startsWith("/admin") || path4.startsWith("/checkout") || path4.startsWith("/login") || path4.startsWith("/register")) {
     return {
       title: "Portal | Ropenix Collections",
       description: "Secure client portal and management services.",
-      canonical: `${baseUrl}${path3}`,
+      canonical: `${baseUrl}${path4}`,
       image: defaultImage,
       noindex: true
     };
   }
-  if (path3 === "/store" && req.query.category) {
+  if (path4 === "/store" && req.query.category) {
     const cat = String(req.query.category).trim();
     return {
       title: `${cat} Collections | Ropenix Collections`,
@@ -15501,7 +17382,7 @@ async function resolveSeoMetadata(req) {
       image: defaultImage
     };
   }
-  switch (path3) {
+  switch (path4) {
     case "/store":
       return {
         title: "Store & Curated Luxury Collections | Ropenix Collections",
@@ -15570,7 +17451,7 @@ async function renderHtmlWithSeo(rawHtml, req) {
     .card { background: #161e2e; border: 1px solid #2d3748; border-radius: 16px; padding: 40px; max-width: 480px; text-align: center; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.5); }
     h1 { color: #f59e0b; font-size: 24px; margin-top: 0; }
     p { color: #94a3b8; font-size: 15px; line-height: 1.6; }
-    a { display: inline-block; margin-top: 20px; background: #4f46e5; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600; }
+    a { display: inline-block; margin-top: 20px; background: #4f46e5; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 500; }
     a:hover { background: #4338ca; }
   </style>
 </head>
@@ -15635,7 +17516,7 @@ var getAppDirname = () => {
   try {
     if (typeof __dirname !== "undefined") return __dirname;
     if (typeof import_meta !== "undefined" && import_meta.url) {
-      return import_path2.default.dirname((0, import_url.fileURLToPath)(import_meta.url));
+      return import_path3.default.dirname((0, import_url.fileURLToPath)(import_meta.url));
     }
   } catch (_) {
   }
@@ -15674,15 +17555,15 @@ app.use((_req, res, next) => {
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   const cspDirectives = [
     "default-src 'self' https: http: data: blob:",
-    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://connect.facebook.net https://translate.google.com https://translate.googleapis.com https://translate-pa.googleapis.com https://*.googleapis.com https://*.google.com https://*.gstatic.com https://www.gstatic.com http://translate.google.com http://translate.googleapis.com",
-    "script-src-elem 'self' 'unsafe-inline' 'unsafe-eval' https://connect.facebook.net https://translate.google.com https://translate.googleapis.com https://translate-pa.googleapis.com https://*.googleapis.com https://*.google.com https://*.gstatic.com https://www.gstatic.com http://translate.google.com http://translate.googleapis.com",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://ssl.google-analytics.com https://connect.facebook.net https://translate.google.com https://translate.googleapis.com https://translate-pa.googleapis.com https://*.googleapis.com https://*.google.com https://*.gstatic.com https://www.gstatic.com http://translate.google.com http://translate.googleapis.com",
+    "script-src-elem 'self' 'unsafe-inline' 'unsafe-eval' https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://ssl.google-analytics.com https://connect.facebook.net https://translate.google.com https://translate.googleapis.com https://translate-pa.googleapis.com https://*.googleapis.com https://*.google.com https://*.gstatic.com https://www.gstatic.com http://translate.google.com http://translate.googleapis.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://translate.googleapis.com https://*.googleapis.com https://www.gstatic.com https://*.gstatic.com http://translate.googleapis.com",
     "style-src-elem 'self' 'unsafe-inline' https://fonts.googleapis.com https://translate.googleapis.com https://*.googleapis.com https://www.gstatic.com https://*.gstatic.com http://translate.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com https://*.gstatic.com data:",
-    "img-src 'self' data: blob: https: http: https://www.facebook.com https://*.facebook.com res.cloudinary.com https://images.unsplash.com https://translate.google.com https://www.google.com https://*.google.com https://*.gstatic.com https://www.gstatic.com",
-    "connect-src 'self' https: http: ws: wss: https://www.facebook.com https://*.facebook.com https://connect.facebook.net https://*.googleapis.com https://translate-pa.googleapis.com https://*.google.com https://*.gstatic.com",
-    "frame-src 'self' https://www.facebook.com https://translate.google.com https://*.google.com https://*.googleapis.com",
-    "child-src 'self' https://www.facebook.com https://translate.google.com https://*.google.com https://*.googleapis.com",
+    "img-src 'self' data: blob: https: http: https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://www.facebook.com https://*.facebook.com res.cloudinary.com https://images.unsplash.com https://translate.google.com https://www.google.com https://*.google.com https://*.gstatic.com https://www.gstatic.com",
+    "connect-src 'self' https: http: ws: wss: https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://stats.g.doubleclick.net https://www.facebook.com https://*.facebook.com https://connect.facebook.net https://*.googleapis.com https://translate-pa.googleapis.com https://*.google.com https://*.gstatic.com",
+    "frame-src 'self' https://www.googletagmanager.com https://www.facebook.com https://translate.google.com https://*.google.com https://*.googleapis.com",
+    "child-src 'self' https://www.googletagmanager.com https://www.facebook.com https://translate.google.com https://*.google.com https://*.googleapis.com",
     "media-src 'self' data: blob: https: res.cloudinary.com",
     "frame-ancestors 'self'"
   ];
@@ -15720,14 +17601,109 @@ app.get(["/health", "/api/health"], async (_req, res) => {
 });
 app.use(import_express20.default.json({ limit: "50mb" }));
 app.use(import_express20.default.urlencoded({ limit: "50mb", extended: true }));
-var uploadsStaticDir = import_path2.default.resolve(process.cwd(), "public", "uploads");
-if (!import_fs2.default.existsSync(uploadsStaticDir)) {
-  try {
-    import_fs2.default.mkdirSync(uploadsStaticDir, { recursive: true });
-  } catch (_) {
+var uploadsStaticDir = import_path3.default.resolve(process.cwd(), "public", "uploads");
+var uploadsCacheDir = import_path3.default.join(uploadsStaticDir, ".cache");
+try {
+  if (!import_fs3.default.existsSync(uploadsStaticDir)) {
+    import_fs3.default.mkdirSync(uploadsStaticDir, { recursive: true });
   }
+  if (!import_fs3.default.existsSync(uploadsCacheDir)) {
+    import_fs3.default.mkdirSync(uploadsCacheDir, { recursive: true });
+  }
+} catch (_) {
 }
-app.use("/uploads", import_express20.default.static(uploadsStaticDir, { maxAge: "30d" }));
+var sharpInstance = null;
+try {
+  sharpInstance = require("sharp");
+} catch (_) {
+  console.warn("[Image Server] sharp not available, serving uncompressed static uploads.");
+}
+app.get("/uploads/:filename", async (req, res, next) => {
+  const filename = req.params.filename;
+  if (!filename || filename.includes("..") || filename.includes("/") || filename.includes("\\")) {
+    return next();
+  }
+  const parsed = import_path3.default.parse(filename);
+  let origPath = import_path3.default.join(uploadsStaticDir, filename);
+  if (!import_fs3.default.existsSync(origPath)) {
+    const altExts = [".webp", ".jpg", ".jpeg", ".png"];
+    let foundAlt = false;
+    for (const ext of altExts) {
+      const altCandidate = import_path3.default.join(uploadsStaticDir, `${parsed.name}${ext}`);
+      if (import_fs3.default.existsSync(altCandidate)) {
+        origPath = altCandidate;
+        foundAlt = true;
+        break;
+      }
+    }
+    if (!foundAlt) {
+      return next();
+    }
+  }
+  if (/\.(png|jpe?g)$/i.test(filename)) {
+    const webpCompanion = import_path3.default.join(uploadsStaticDir, `${parsed.name}.webp`);
+    if (import_fs3.default.existsSync(webpCompanion)) {
+      res.setHeader("Content-Type", "image/webp");
+      res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      return res.sendFile(webpCompanion);
+    }
+  }
+  if (origPath.endsWith(".webp")) {
+    res.setHeader("Content-Type", "image/webp");
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    return res.sendFile(origPath);
+  }
+  const rawW = req.query.w;
+  const rawQ = req.query.q;
+  const rawF = req.query.f;
+  if (!rawW && !rawQ && !rawF) {
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    return res.sendFile(origPath);
+  }
+  if (!sharpInstance) {
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    return res.sendFile(origPath);
+  }
+  try {
+    const targetW = rawW ? Math.max(32, Math.min(2400, parseInt(rawW, 10) || 600)) : void 0;
+    const targetQ = rawQ ? Math.max(40, Math.min(95, parseInt(rawQ, 10) || 80)) : 80;
+    const targetFormat = rawF === "png" ? "png" : rawF === "jpg" || rawF === "jpeg" ? "jpeg" : "webp";
+    const cacheKey = `${parsed.name}_w${targetW || "orig"}_q${targetQ}.${targetFormat}`;
+    const cachedFilePath = import_path3.default.join(uploadsCacheDir, cacheKey);
+    if (import_fs3.default.existsSync(cachedFilePath)) {
+      res.setHeader("Content-Type", `image/${targetFormat}`);
+      res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      res.setHeader("Vary", "Accept, Width");
+      return res.sendFile(cachedFilePath);
+    }
+    let pipeline = sharpInstance(origPath).rotate();
+    if (targetW) {
+      pipeline = pipeline.resize(targetW, null, {
+        fit: "inside",
+        withoutEnlargement: true
+      });
+    }
+    if (targetFormat === "webp") {
+      pipeline = pipeline.webp({ quality: targetQ, effort: 4, alphaQuality: 100 });
+    } else if (targetFormat === "png") {
+      pipeline = pipeline.png({ compressionLevel: 8 });
+    } else {
+      pipeline = pipeline.jpeg({ quality: targetQ, mozjpeg: true });
+    }
+    const outputBuffer = await pipeline.toBuffer();
+    import_fs3.default.promises.writeFile(cachedFilePath, outputBuffer).catch(() => {
+    });
+    res.setHeader("Content-Type", `image/${targetFormat}`);
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    res.setHeader("Vary", "Accept, Width");
+    return res.end(outputBuffer);
+  } catch (resizeErr) {
+    console.error(`[Image Resizer] Error resizing ${filename}:`, resizeErr);
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    return res.sendFile(origPath);
+  }
+});
+app.use("/uploads", import_express20.default.static(uploadsStaticDir, { maxAge: "365d", immutable: true }));
 app.use("/auth", auth_default);
 app.use("/api/auth", auth_default);
 app.use("/api/users", users_default);
@@ -15779,26 +17755,26 @@ async function startServer() {
   });
   const resolveDistPath = () => {
     const candidates = [
-      import_path2.default.resolve(appDir, "dist"),
-      import_path2.default.resolve(process.cwd(), "dist"),
-      import_path2.default.resolve(appDir, "..", "dist"),
-      import_path2.default.resolve(appDir),
-      import_path2.default.resolve(process.cwd())
+      import_path3.default.resolve(appDir, "dist"),
+      import_path3.default.resolve(process.cwd(), "dist"),
+      import_path3.default.resolve(appDir, "..", "dist"),
+      import_path3.default.resolve(appDir),
+      import_path3.default.resolve(process.cwd())
     ];
     for (const candidate of candidates) {
-      if (import_fs2.default.existsSync(import_path2.default.join(candidate, "index.html")) && import_fs2.default.existsSync(import_path2.default.join(candidate, "assets"))) {
+      if (import_fs3.default.existsSync(import_path3.default.join(candidate, "index.html")) && import_fs3.default.existsSync(import_path3.default.join(candidate, "assets"))) {
         return candidate;
       }
     }
-    if (import_fs2.default.existsSync(import_path2.default.resolve(process.cwd(), "dist", "index.html"))) {
-      return import_path2.default.resolve(process.cwd(), "dist");
+    if (import_fs3.default.existsSync(import_path3.default.resolve(process.cwd(), "dist", "index.html"))) {
+      return import_path3.default.resolve(process.cwd(), "dist");
     }
-    return import_path2.default.resolve(process.cwd(), "dist");
+    return import_path3.default.resolve(process.cwd(), "dist");
   };
   const serveStaticProductionAssets = () => {
     const distPath = resolveDistPath();
-    const assetsPath = import_path2.default.join(distPath, "assets");
-    if (import_fs2.default.existsSync(assetsPath)) {
+    const assetsPath = import_path3.default.join(distPath, "assets");
+    if (import_fs3.default.existsSync(assetsPath)) {
       app.use(
         "/assets",
         import_express20.default.static(assetsPath, {
@@ -15830,10 +17806,10 @@ async function startServer() {
     );
     app.get("*", async (req, res) => {
       res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-      const indexPath = import_path2.default.join(distPath, "index.html");
-      if (import_fs2.default.existsSync(indexPath)) {
+      const indexPath = import_path3.default.join(distPath, "index.html");
+      if (import_fs3.default.existsSync(indexPath)) {
         try {
-          const rawHtml = await import_fs2.default.promises.readFile(indexPath, "utf-8");
+          const rawHtml = await import_fs3.default.promises.readFile(indexPath, "utf-8");
           const { html, status } = await renderHtmlWithSeo(rawHtml, req);
           res.status(status).setHeader("Content-Type", "text/html; charset=utf-8").send(html);
         } catch (_) {
@@ -15867,9 +17843,9 @@ async function startServer() {
       app.use(async (req, res, next) => {
         if (req.method === "GET" && !req.path.startsWith("/api") && !req.path.startsWith("/@") && !req.path.includes(".") && (req.headers.accept?.includes("text/html") || req.headers.accept === "*/*")) {
           try {
-            const templatePath = import_path2.default.resolve(process.cwd(), "index.html");
-            if (import_fs2.default.existsSync(templatePath)) {
-              let template = await import_fs2.default.promises.readFile(templatePath, "utf-8");
+            const templatePath = import_path3.default.resolve(process.cwd(), "index.html");
+            if (import_fs3.default.existsSync(templatePath)) {
+              let template = await import_fs3.default.promises.readFile(templatePath, "utf-8");
               template = await viteInstance.transformIndexHtml(req.originalUrl || req.url, template);
               const { html, status } = await renderHtmlWithSeo(template, req);
               return res.status(status).setHeader("Content-Type", "text/html; charset=utf-8").send(html);
@@ -16020,8 +17996,9 @@ var server_default2 = server_default;
  * @license
  * SPDX-License-Identifier: Apache-2.0
  * 
- * High-Performance Image Upload & Optimization Service
- * Supports Sharp-powered server-side WebP compression, thumbnail generation, and Cloudinary CDN storage.
+ * High-Performance Self-Hosted Image Upload & Optimization Service
+ * 100% Self-Hosted: Sharp-powered server-side WebP compression and 300x300 thumbnail generation.
+ * Eliminates all external image CDNs (Cloudinary removed) for maximum reliability on slow internet.
  */
 /**
  * @license

@@ -82,7 +82,7 @@ export default function DjangoAdminLogin({ onLoginSuccess, onCancel }: DjangoAdm
   };
 
   return (
-    <div className="min-h-[85vh] flex items-center justify-center px-4 py-12 bg-slate-50 dark:bg-slate-950 font-sans selection:bg-indigo-600 selection:text-white">
+    <div className="min-h-[85vh] flex items-center justify-center px-4 py-12 bg-white dark:bg-slate-950 font-sans selection:bg-indigo-600 selection:text-white">
       <div className="w-full max-w-md">
         {/* Main Card Container */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-7 sm:p-9 shadow-xl shadow-slate-200/60 dark:shadow-black/60 relative overflow-hidden">

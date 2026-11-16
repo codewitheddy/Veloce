@@ -1150,11 +1150,11 @@ export const ProductVariantManager: React.FC<ProductVariantManagerProps> = ({
                                 : 'border-slate-200 hover:border-slate-300'
                             }`}
                           >
-                            <div className="relative aspect-square w-full rounded-lg bg-slate-100 overflow-hidden mb-2">
+                            <div className="relative aspect-square w-full rounded-lg bg-[repeating-conic-gradient(#f8fafc_0%_25%,#ffffff_0%_50%)] bg-[length:12px_12px] overflow-hidden mb-2 flex items-center justify-center p-1">
                               <img
                                 src={img.url}
                                 alt={img.alt || `${productName} - ${activeColorTab}`}
-                                className="h-full w-full object-cover"
+                                className="h-full w-full object-contain"
                               />
 
                               {/* Primary Badge */}

@@ -172,6 +172,11 @@ export interface Product {
 
   // Category-Specific Fields: Clothes & Wearables
   sizeGuide?: string;
+  size_guide?: string;
+  hasSizeGuide?: boolean;
+  has_size_guide?: boolean;
+  sizeGuideType?: string;
+  size_guide_type?: string;
   availableSizes?: string[];
   material?: string;
   colorOptions?: string[];
@@ -286,6 +291,9 @@ export interface Order {
     imageUrl?: string;
   }[];
   unreviewedCount?: number;
+  hasReviewed?: boolean;
+  allReviewed?: boolean;
+  reviewedCount?: number;
   total: number;
   subtotal?: number;
   taxTotal?: number;
@@ -598,6 +606,8 @@ export interface HeroBanner {
   background_color?: string;
   backgroundColor?: string;
   bgColor?: string;
+  background_gradient?: string;
+  backgroundGradient?: string;
   background_image?: string | null;
   background_image_url?: string;
   background_image_full_url?: string;
@@ -638,6 +648,18 @@ export interface HeroBanner {
   discountBadge?: string;
   buttonBgColor?: string;
   buttonTextColor?: string;
+  primary_button_style?: 'fill' | 'outline';
+  primaryButtonStyle?: 'fill' | 'outline';
+  primary_button_color?: string;
+  primaryButtonColor?: string;
+  primary_button_text_color?: string;
+  primaryButtonTextColor?: string;
+  secondary_button_style?: 'fill' | 'outline';
+  secondaryButtonStyle?: 'fill' | 'outline';
+  secondary_button_color?: string;
+  secondaryButtonColor?: string;
+  secondary_button_text_color?: string;
+  secondaryButtonTextColor?: string;
   columnLayout?: 'left-content' | 'right-content';
   priceTag?: string;
   priceTagLabel?: string;

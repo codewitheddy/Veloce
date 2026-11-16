@@ -26,6 +26,7 @@ import {
 } from './lib/emailNotifier';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SEOHead } from './components/SEOHead';
+import MetaPixelTracker from './components/MetaPixelTracker';
 import MaintenanceModeView from './components/MaintenanceModeView';
 import { useSiteSettings } from './context/SiteSettingsContext';
 import { useAuth } from './context/AuthContext';
@@ -45,7 +46,9 @@ const OrderTrackingPage = lazyWithRetry(() => import('./components/OrderTracking
 const ResetPasswordView = lazyWithRetry(() => import('./components/ResetPasswordView'), 'ResetPasswordView');
 const ReviewFormView = lazyWithRetry(() => import('./components/ReviewFormView'), 'ReviewFormView');
 import AdminPreloader from './components/AdminPreloader';
+import BrandPreloader from './components/BrandPreloader';
 import AdminOrderNotificationBanner from './components/AdminOrderNotificationBanner';
+import { StyleguidePage } from './components/StyleguidePage';
 
 import {
   Product,
@@ -72,14 +75,16 @@ import { siteSettingsApi } from './services/siteSettingsApi';
 import { hasValidAdminSession } from './utils/authTokens';
 import { useCartSync } from './hooks/useCartSync';
 import { usePageTracking } from './hooks/usePageTracking';
-import { trackAddToCart, trackRemoveFromCart } from './lib/analytics';
+import { trackAddToCart, trackRemoveFromCart, trackViewItem } from './lib/analytics';
 
 export default function App() {
   const { settings } = useSiteSettings();
   const { user, isAuthenticated } = useAuth();
   const isMaintenanceActive = Boolean(settings?.general?.maintenance_mode);
 
-  const darkMode = false;
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    return typeof window !== 'undefined' && localStorage.getItem('theme') === 'dark';
+  });
 
   const [fontSize, setFontSize] = useState<string>(() => {
     return localStorage.getItem('app-font-size') || 'normal';
@@ -92,8 +97,20 @@ export default function App() {
     siteSettingsApi.getSettings().catch((err) => console.warn('Site settings init note:', err));
   }, []);
 
-  // Enforce pristine light mode and remove any stale dark class
   useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', darkMode);
+      if (document.body) {
+        document.body.classList.toggle('dark', darkMode);
+      }
+      localStorage.setItem('theme', darkMode ? 'dark' : 'light');
+    }
+  }, [darkMode]);
+
+  useEffect(() => {
+    }, [darkMode]);
+  useEffect(() => {
+    if (darkMode) return;
     localStorage.setItem('theme', 'light');
     if (typeof document !== 'undefined') {
       document.documentElement.classList.remove('dark');
@@ -150,6 +167,11 @@ export default function App() {
 
     // Direct path and query parameter matches
     if (path.startsWith('/admin') || queryTab === 'admin') return 'admin';
+    if (path === '/styleguide' || queryTab === 'styleguide') {
+      // Design System is restricted exclusively to the admin dashboard
+      if (hasValidAdminSession()) return 'admin';
+      return 'home';
+    }
     if (path === '/unsubscribe' || params.get('unsubscribe') || params.get('email')) return 'unsubscribe';
     if (path.startsWith('/reset-password') || params.get('token')) return 'reset-password';
     if (path.match(/^\/orders?\/([^/]+)\/review\/([^/]+)/i) || queryTab === 'review') return 'review';
@@ -224,6 +246,7 @@ export default function App() {
       return savedSubtab ? `/admin?subtab=${encodeURIComponent(savedSubtab)}` : '/admin';
     }
     if (tab === 'store') base = '/store';
+    else if (tab === 'styleguide') return '/admin?subtab=design-system';
     else if (tab === 'services') base = '/services';
     else if (tab === 'blog') base = '/blog';
     else if (tab === 'contact') base = '/contact';
@@ -256,6 +279,18 @@ export default function App() {
     if (typeof window !== 'undefined') {
       sessionStorage.removeItem('veloce_selected_product_id');
       localStorage.removeItem('veloce_selected_product_id');
+    }
+    // Design System is restricted exclusively to the Admin Dashboard
+    if (tab === 'styleguide') {
+      if (userRole === 'admin' || hasValidAdminSession()) {
+        tab = 'admin';
+        if (typeof window !== 'undefined') {
+          sessionStorage.setItem('veloce_admin_subtab', 'design-system');
+          localStorage.setItem('veloce_admin_subtab', 'design-system');
+        }
+      } else {
+        tab = 'home';
+      }
     }
     if (tab === 'store') {
       if (currentTab !== 'store') {
@@ -295,6 +330,11 @@ export default function App() {
   const handleOpenProductDetail = (product: Product) => {
     setSelectedProduct(product);
     setCurrentTab('store');
+    try {
+      trackViewItem(product);
+    } catch (err) {
+      console.warn('[Analytics] ViewItem dispatch notice:', err);
+    }
     if (typeof window !== 'undefined') {
       sessionStorage.setItem('veloce_active_tab', 'store');
       localStorage.setItem('veloce_active_tab', 'store');
@@ -521,9 +561,48 @@ export default function App() {
     });
   };
 
-  const [products, setProducts] = useState<Product[]>([]);
+  // Instant Stale-While-Revalidate: Hydrate products immediately from local cache on frame 0
+  const [products, setProducts] = useState<Product[]>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const cached = localStorage.getItem('ropenix_products_cache');
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return parsed;
+          }
+        }
+      } catch {}
+    }
+    return [];
+  });
 
-  // Purge any legacy cached products from localStorage and IndexedDB on startup
+  // Track initial catalog loading state (if products were already cached, instant 0s load!)
+  const [isCatalogLoading, setIsCatalogLoading] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const cached = localStorage.getItem('ropenix_products_cache');
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return false;
+          }
+        }
+      } catch {}
+    }
+    return true;
+  });
+
+  // Synchronize live products into local cache for instant zero-lag reloads
+  useEffect(() => {
+    if (products.length > 0) {
+      try {
+        localStorage.setItem('ropenix_products_cache', JSON.stringify(products));
+      } catch {}
+    }
+  }, [products]);
+
+  // Purge any legacy cached keys from old storage on startup
   useEffect(() => {
     try {
       localStorage.removeItem('veloce_products');
@@ -535,8 +614,9 @@ export default function App() {
   useEffect(() => {
     const handleOnline = () => {
       fetchProducts().then((fetchedProducts) => {
-        if (Array.isArray(fetchedProducts)) {
-          setProducts(sortProductsLatestFirst(fetchedProducts));
+        if (Array.isArray(fetchedProducts) && fetchedProducts.length > 0) {
+          const sorted = sortProductsLatestFirst(fetchedProducts);
+          setProducts(sorted);
         }
       }).catch(() => { });
     };
@@ -688,19 +768,32 @@ export default function App() {
     };
   }, []);
 
-  // Fetch products, orders & inventory state directly from Django backend API as primary source of truth
+  // Fetch products, orders & inventory state directly from backend API as primary source of truth
   useEffect(() => {
     let isMounted = true;
+
+    // Hard ceiling guarantee: preloader dismisses in max 1600ms even on slow connections
+    const maxLoadingTimer = setTimeout(() => {
+      if (isMounted) {
+        setIsCatalogLoading(false);
+      }
+    }, 1600);
+
     const loadBackendData = async () => {
-      // 1. Authoritative Products from Backend API (strictly live, no local cache)
+      // 1. Authoritative Products from Backend API
       try {
         const fetchedProducts = await fetchProducts();
-        if (isMounted && Array.isArray(fetchedProducts)) {
+        if (isMounted && Array.isArray(fetchedProducts) && fetchedProducts.length > 0) {
           const sorted = sortProductsLatestFirst(fetchedProducts);
           setProducts(sorted);
         }
       } catch (err) {
         console.warn('[App] Could not fetch products from backend API:', err);
+      } finally {
+        if (isMounted) {
+          clearTimeout(maxLoadingTimer);
+          setIsCatalogLoading(false);
+        }
       }
 
       // 2. Authoritative Orders from Backend
@@ -722,17 +815,18 @@ export default function App() {
               const bOrder = backendMap.get(localOrd.id.toLowerCase());
               if (!bOrder) return localOrd;
 
-              const isPaid = bOrder.paymentStatus === 'paid' || localOrd.paymentStatus === 'paid';
+              const isPaid = bOrder.paymentStatus === 'paid' || (bOrder.paymentStatus !== 'unpaid' && localOrd.paymentStatus === 'paid');
               const rawStatus = String(bOrder.status || localOrd.status || 'pending').trim().toLowerCase();
               const cleanStatus = (rawStatus === 'awaiting_delivery_quote' || rawStatus === 'delivery_quoted' || rawStatus === 'order_received') ? 'pending' : rawStatus;
               return {
                 ...localOrd,
                 ...bOrder,
                 status: cleanStatus as any,
-                paymentStatus: isPaid ? ('paid' as const) : (bOrder.paymentStatus || localOrd.paymentStatus || 'unpaid'),
+                paymentStatus: bOrder.paymentStatus || (isPaid ? ('paid' as const) : 'unpaid'),
                 paidAt: bOrder.paidAt || localOrd.paidAt,
                 paymentReference: bOrder.paymentReference || localOrd.paymentReference,
                 trackingNumber: bOrder.trackingNumber || localOrd.trackingNumber,
+                refundClaim: bOrder.refundClaim || localOrd.refundClaim || null,
               };
             });
 
@@ -748,6 +842,23 @@ export default function App() {
         }
       } catch (err) {
         console.warn('[App] Could not fetch orders from backend API:', err);
+      }
+
+      // 3. Centralized Database Backup Status from Backend API (device-agnostic)
+      try {
+        const backupRes = await fetch('/api/system/backup-status');
+        if (backupRes.ok) {
+          const backupData = await backupRes.json();
+          if (backupData.lastBackupTime && typeof backupData.lastBackupTime === 'number' && backupData.lastBackupTime > 0) {
+            setLastBackupTime((prev) => {
+              const latest = Math.max(prev || 0, backupData.lastBackupTime);
+              safeLocalStorageSetItem('veloce_last_backup_time', latest.toString());
+              return latest;
+            });
+          }
+        }
+      } catch (backupErr) {
+        console.warn('[App] Could not fetch backup status from backend API:', backupErr);
       }
     };
 
@@ -931,7 +1042,8 @@ export default function App() {
       .then((data) => {
         if (!isCurrent) return;
         if (data && data.id) {
-          setSelectedProduct(data);
+          const mapped = mapBackendProductToFrontend(data);
+          setSelectedProduct(mapped);
           setPendingProductRestore(null);
         }
       })
@@ -1812,6 +1924,20 @@ export default function App() {
       const snoozeUntil = now + 7 * 24 * 60 * 60 * 1000;
       localStorage.setItem('veloce_backup_snoozed_until', snoozeUntil.toString());
       sessionStorage.setItem('veloce_backup_snoozed', 'true');
+
+      // Record backup timestamp to backend MySQL so all other browsers/devices stay in sync
+      fetch('/api/system/record-backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          timestamp: now,
+          type: 'manual_json',
+          meta: {
+            productsCount: products.length,
+            ordersCount: orders.length,
+          }
+        })
+      }).catch((recordErr) => console.warn('[App] Could not record backup on server:', recordErr));
     } catch (err) {
       console.error('Error generating DB backup:', err);
       alert('An error occurred while compiling your database backup JSON.');
@@ -2063,10 +2189,17 @@ export default function App() {
       }
       return prev;
     });
-    // Persist directly to backend SQLite database
-    productService.updateProduct(id, normalizedFields).catch((err) => {
-      console.warn('[App] Failed to update product details on backend:', err);
-    });
+    // Persist directly to backend database
+    productService.updateProduct(id, normalizedFields)
+      .then((res) => {
+        if (res && res.product) {
+          const updatedFromBackend = mapBackendProductToFrontend(res.product);
+          setProducts((prev) => prev.map((p) => p.id === id ? { ...p, ...updatedFromBackend } : p));
+        }
+      })
+      .catch((err) => {
+        console.warn('[App] Failed to update product details on backend:', err);
+      });
   };
 
   const handleAddCoupon = (code: string, percent: number, expiryDate?: string, desc?: string, active: boolean = true) => {
@@ -2198,6 +2331,7 @@ export default function App() {
     // Persist status change directly to Django/Express backend
     api.put(`/orders/${orderId}/`, {
       status,
+      cancellationReason: status === 'cancelled' ? 'Cancelled by administrator' : undefined,
       isDeliveryConfirmed: status === 'completed' || status === 'delivered',
       deliveryConfirmed: status === 'completed' || status === 'delivered',
       trackingNumber: trackingNumber || targetOrder.trackingNumber,
@@ -2566,6 +2700,7 @@ export default function App() {
         return (
           <LandingHome
             featuredProducts={products}
+            isLoading={isCatalogLoading}
             orders={orders}
             setCurrentTab={handleTabChange}
             onProductClick={handleOpenProductDetail}
@@ -2584,6 +2719,7 @@ export default function App() {
         return (
           <ProductStore
             products={products}
+            isLoading={isCatalogLoading}
             cart={cart}
             onAddToCart={handleAddToCart}
             onUpdateCartQty={handleUpdateCartQty}
@@ -2676,8 +2812,7 @@ export default function App() {
             products={products}
             onAddToCart={handleAddToCart}
             onSelectProduct={(product) => {
-              setSelectedProduct(product);
-              handleTabChange('store');
+              if (product) handleOpenProductDetail(product);
             }}
             onUpdateCartQty={handleUpdateCartQty}
             onRemoveFromCart={handleRemoveFromCart}
@@ -2702,8 +2837,7 @@ export default function App() {
             onBackToAccount={() => handleTabChange('user')}
             onBackToStore={() => handleTabChange('store')}
             onSelectProduct={(product) => {
-              setSelectedProduct(product);
-              handleTabChange('store');
+              if (product) handleOpenProductDetail(product);
             }}
             onWriteReview={(orderId, orderItemId) => {
               setActiveReviewParams({ orderId, orderItemId });
@@ -2768,6 +2902,35 @@ export default function App() {
         );
       case 'privacy':
         return <PrivacyPolicy setCurrentTab={handleTabChange} />;
+      case 'styleguide':
+        // Design System is restricted exclusively to the admin dashboard
+        if (userRole !== 'admin' && !hasValidAdminSession()) {
+          return (
+            <LandingHome
+              featuredProducts={products}
+              orders={orders}
+              setCurrentTab={handleTabChange}
+              onProductClick={handleOpenProductDetail}
+              onSelectCategory={handleSelectCategory}
+              onSelectSale={handleSelectSale}
+              onTriggerEmailToast={addEmailToast}
+              onTriggerCustomEmail={triggerCustomEmail}
+              onAddToCart={handleAddToCart}
+              cart={cart}
+              wishlist={wishlist}
+              onToggleWishlist={handleToggleWishlist}
+              darkMode={darkMode}
+              currency={currency}
+            />
+          );
+        }
+        return (
+          <StyleguidePage
+            darkMode={darkMode}
+            onToggleDarkMode={() => setDarkMode((prev) => !prev)}
+            onBackToStore={() => handleTabChange('admin')}
+          />
+        );
       case 'unsubscribe':
         return <UnsubscribeView onBackToStore={() => handleTabChange('store')} />;
       case 'reset-password':
@@ -2837,7 +3000,7 @@ export default function App() {
               onUpdateOrderPaymentStatus={handleUpdateOrderPaymentStatus}
               onUpdateReturnRequestStatus={handleUpdateReturnRequestStatus}
               initialEditingProduct={adminEditingProduct}
-              initialAdminSubTab={typeof window !== 'undefined' ? (new URLSearchParams(window.location.search).get('subtab') || new URLSearchParams(window.location.search).get('tab') || new URLSearchParams(window.location.search).get('section') || localStorage.getItem('veloce_admin_subtab') || undefined) : undefined}
+              initialAdminSubTab={typeof window !== 'undefined' ? (new URLSearchParams(window.location.search).get('subtab') || new URLSearchParams(window.location.search).get('tab') || new URLSearchParams(window.location.search).get('section') || (window.location.pathname.startsWith('/styleguide') ? 'design-system' : undefined) || localStorage.getItem('veloce_admin_subtab') || undefined) : undefined}
             />
           </Suspense>
         </ErrorBoundary>
@@ -2912,6 +3075,7 @@ export default function App() {
   // Public Storefront layout
   return (
     <>
+      <MetaPixelTracker currentTab={currentTab} />
       <SEOHead
         currentTab={currentTab}
         selectedProduct={selectedProduct}
@@ -2946,8 +3110,7 @@ export default function App() {
         products={products}
         orders={orders}
         onSelectProduct={(p) => {
-          setSelectedProduct(p);
-          handleTabChange('store');
+          if (p) handleOpenProductDetail(p);
         }}
         fontSize={fontSize}
         onChangeFontSize={setFontSize}

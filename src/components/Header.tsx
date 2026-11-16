@@ -24,6 +24,9 @@ import {
   Truck,
   RotateCcw,
   ChevronDown,
+  ChevronRight,
+  Home,
+  Phone,
   Type,
   Tag,
   Check,
@@ -115,11 +118,36 @@ export default function Header({
   const [isMobileSearchSelected, setIsMobileSearchSelected] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isCategoryDrawerOpen, setIsCategoryDrawerOpen] = useState(false);
+  const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({});
   const [isCurrencyConverterOpen, setIsCurrencyConverterOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [isLocationMenuOpen, setIsLocationMenuOpen] = useState(false);
   const [selectedLocation, setSelectedLocation] = useState(DELIVERY_LOCATIONS[0]);
   const [storedCategories, setStoredCategories] = useState<Category[]>(() => loadCategoriesFromStorage());
+
+  const toggleCategoryExpanded = (catId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setExpandedCategories((prev) => ({
+      ...prev,
+      [catId]: !prev[catId],
+    }));
+  };
+
+  // Lock background scroll when any mobile side drawer is active
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      if (isMobileMenuOpen || isCategoryDrawerOpen) {
+        document.body.style.overflow = 'hidden';
+      } else {
+        document.body.style.overflow = '';
+      }
+    }
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.body.style.overflow = '';
+      }
+    };
+  }, [isMobileMenuOpen, isCategoryDrawerOpen]);
 
   useEffect(() => {
     fetchCategoriesFromBackend().then((cats) => {
@@ -390,8 +418,8 @@ export default function Header({
       </div>
 
       {/* 2. MAIN NAVBAR (Crisp Surface Background with Indigo Brand Elements) */}
-      <div className="w-full bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white px-4 sm:px-6 lg:px-8 py-2.5 sm:py-3 transition-colors">
-        <div className="w-full max-w-[1440px] mx-auto flex items-center justify-between gap-2 sm:gap-4 md:gap-8">
+      <div className="w-full bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white px-4 sm:px-6 lg:px-8 py-2 sm:py-2.5 xl:py-3 transition-colors">
+        <div className="w-full max-w-[1440px] mx-auto flex items-center justify-between gap-2 sm:gap-4 lg:gap-5 xl:gap-8">
           {/* Brand Logo: VELOCE / ROPENIX */}
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -404,9 +432,9 @@ export default function Header({
           </div>
 
           {/* Center Search Bar with Integrated Primary CTA Button */}
-          <div className="flex-1 max-w-2xl relative hidden md:block" ref={searchContainerRef}>
+          <div className="flex-1 max-w-xl xl:max-w-2xl relative hidden md:block min-w-0" ref={searchContainerRef}>
             <form onSubmit={handleSearchSubmit} className="flex items-stretch w-full">
-              <div className="relative flex-1">
+              <div className="relative flex-1 min-w-0">
                 <input
                   type="text"
                   value={searchQuery}
@@ -416,7 +444,7 @@ export default function Header({
                   }}
                   onFocus={() => setIsSearchOpen(true)}
                   placeholder={t('searchPlaceholder')}
-                  className="w-full h-11 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder-slate-400 text-sm px-4 rounded-l-md focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors"
+                  className="w-full h-10 xl:h-11 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder-slate-400 text-xs lg:text-sm px-3.5 xl:px-4 rounded-l-md focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors"
                 />
                 {searchQuery && (
                   <button
@@ -431,9 +459,9 @@ export default function Header({
               <button
                 type="submit"
                 aria-label={t('searchAction')}
-                className="h-11 px-5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold rounded-r-md flex items-center justify-center cursor-pointer transition-colors shadow-xs border-y border-r border-indigo-600 hover:border-indigo-700"
+                className="h-10 xl:h-11 px-4 xl:px-5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold rounded-r-md flex items-center justify-center cursor-pointer transition-colors shadow-xs border-y border-r border-indigo-600 hover:border-indigo-700 shrink-0"
               >
-                <Search className="w-5 h-5 text-white stroke-[2.5]" />
+                <Search className="w-4 h-4 xl:w-5 xl:h-5 text-white stroke-[2.5]" />
               </button>
             </form>
 
@@ -454,25 +482,30 @@ export default function Header({
                     {filteredProducts.map((product) => (
                       <button
                         key={product.id}
-                        onClick={() => {
-                          onSelectProduct(product);
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          if (onSelectProduct) {
+                            onSelectProduct(product);
+                          }
                           setIsSearchOpen(false);
                           setSearchQuery('');
                         }}
-                        className="w-full p-2.5 flex items-center gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                        className="w-full p-2.5 flex items-center gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
                       >
                         <img
-                          src={product.images?.[0] || (product as any).image || '/placeholder-product.png'}
+                          src={product.imageUrl || product.images?.[0] || (product as any).image || '/placeholder-product.png'}
                           alt={product.name}
                           width={40}
                           height={40}
-                          loading="lazy"
+                          loading="eager"
                           decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-10 h-10 object-contain rounded bg-slate-50 dark:bg-slate-800 p-0.5 shrink-0 border border-slate-200 dark:border-slate-700"
                         />
                         <div className="flex-1 min-w-0">
-                          <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">{product.name}</p>
+                          <p className="text-xs font-medium text-slate-900 dark:text-white truncate">{product.name}</p>
                           <span className="text-[10px] text-indigo-600 dark:text-indigo-400 uppercase font-mono">{product.category}</span>
                         </div>
                         <div className="text-right shrink-0 flex flex-col items-end">
@@ -504,7 +537,7 @@ export default function Header({
           </div>
 
           {/* Right Action Icons: User Account, Wishlist, Your Cart */}
-          <div className="flex items-center gap-1 sm:gap-4 lg:gap-6 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-3 lg:gap-4 xl:gap-6 shrink-0">
             {/* Mobile Search Toggle Button */}
             <button
               onClick={() => setIsMobileSearchSelected(true)}
@@ -522,15 +555,15 @@ export default function Header({
                 className="flex items-center gap-1 sm:gap-2 text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer focus:outline-none select-none py-1 transition-colors"
                 aria-label="User account menu"
               >
-                <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200">
+                <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0">
                   <User className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </div>
-                <div className="hidden lg:flex flex-col items-start leading-tight">
-                  <span className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">
+                <div className="hidden lg:flex flex-col items-start leading-tight max-w-[125px] xl:max-w-[170px]">
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 font-medium truncate w-full">
                     {isAuthenticated && user?.name ? t('welcome') : t('account')}
                   </span>
-                  <span className="text-xs font-bold tracking-wider uppercase text-slate-900 dark:text-white flex items-center gap-1">
-                    {isAuthenticated && user?.name ? `${t('welcome').toUpperCase()} ${user.name.split(' ')[0].toUpperCase()}` : t('myAccount')} <ChevronDown className="w-3 h-3 text-slate-400" />
+                  <span className="text-[11px] xl:text-xs font-bold tracking-wider uppercase text-slate-900 dark:text-white flex items-center gap-1 max-w-full">
+                    <span className="truncate">{isAuthenticated && user?.name ? `${user.name.split(' ')[0].toUpperCase()}` : t('myAccount')}</span> <ChevronDown className="w-3 h-3 text-slate-400 shrink-0" />
                   </span>
                 </div>
               </button>
@@ -771,7 +804,10 @@ export default function Header({
 
             {/* Mobile Hamburger Toggle */}
             <button
-              onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+              onClick={() => {
+                setIsCategoryDrawerOpen(false);
+                setIsMobileMenuOpen(!isMobileMenuOpen);
+              }}
               className="flex lg:hidden p-1.5 sm:p-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors shrink-0"
               aria-label="Toggle navigation menu"
             >
@@ -783,60 +819,69 @@ export default function Header({
 
       {/* 3. CATEGORY & SPECIALS SUB-NAVBAR */}
       <div className="w-full max-w-full bg-slate-50/90 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 px-2.5 sm:px-6 lg:px-8 py-1.5 select-none shadow-2xs overflow-hidden">
-        <div className="w-full max-w-[1440px] mx-auto flex items-center justify-between gap-1.5 sm:gap-4 overflow-x-auto scrollbar-none py-0.5">
+        <div className="w-full max-w-[1440px] mx-auto flex items-center justify-between gap-1.5 sm:gap-3 lg:gap-4 py-0.5">
           {/* Left Category Button & Navigation Links */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1">
             {/* ALL CATEGORIES Button */}
             <button
               ref={categoryButtonRef}
-              onClick={() => setIsCategoryDrawerOpen(!isCategoryDrawerOpen)}
-              className="flex items-center gap-1.5 sm:gap-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs sm:text-sm px-2.5 sm:px-4 py-1.5 rounded-md cursor-pointer transition-all shrink-0 shadow-xs border border-indigo-700"
+              onClick={() => {
+                setIsMobileMenuOpen(false);
+                setIsCategoryDrawerOpen(!isCategoryDrawerOpen);
+              }}
+              className="flex items-center gap-1.5 sm:gap-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs sm:text-sm px-2.5 sm:px-3.5 xl:px-4 py-1.5 rounded-md cursor-pointer transition-all shrink-0 shadow-xs border border-indigo-700"
             >
               <Menu className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-indigo-100 shrink-0" />
               <span className="uppercase tracking-wider whitespace-nowrap text-[10px] sm:text-xs">{t('allCategories')}</span>
             </button>
 
-            {/* Category Links (hidden on mobile, visible on tablet/desktop) */}
-            <div className="hidden md:flex items-center gap-1 xl:gap-2 overflow-x-auto scrollbar-none">
-              {rootCategories.length > 0 ? (
-                rootCategories.map((cat) => {
-                  const isCatActive = currentTab === 'store' && activeType !== 'sale' && activeCategory === cat.name;
-                  return (
-                    <button
-                      key={cat.id}
-                      onClick={() => handleCategoryClick(cat.name)}
-                      className={`px-2.5 lg:px-3 py-1 text-[11px] lg:text-xs xl:text-[13px] font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
-                        isCatActive
-                          ? 'bg-indigo-600 text-white font-bold shadow-xs'
-                          : 'text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50/60 dark:hover:bg-indigo-950/40'
-                      }`}
-                    >
-                      <span>{cat.name}</span>
-                    </button>
-                  );
-                })
-              ) : (
-                <button
-                  onClick={() => handleCategoryClick()}
-                  className="px-2.5 lg:px-3 py-1 text-[11px] lg:text-xs xl:text-[13px] font-semibold text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50/60 dark:hover:bg-indigo-950/40 rounded transition-colors whitespace-nowrap shrink-0"
-                >
-                  {t('catalogStore')}
-                </button>
-              )}
+            {/* Navigation Links: Shop Link and a maximum of 3 categories */}
+            <div className="flex items-center gap-1 xl:gap-1.5 overflow-x-auto no-scrollbar scrollbar-none min-w-0 flex-1">
+              {/* Shop Link */}
+              <button
+                type="button"
+                onClick={() => handleCategoryClick('All')}
+                className={`px-2 lg:px-2.5 xl:px-3 py-1 text-[11px] lg:text-xs xl:text-[13px] font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                  currentTab === 'store' && activeType !== 'sale' && (!activeCategory || activeCategory === 'All')
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50/60 dark:hover:bg-indigo-950/40'
+                }`}
+              >
+                <span>{language === 'en' ? 'Shop' : t('store')}</span>
+              </button>
+
+              {/* Maximum of 3 Categories */}
+              {rootCategories.slice(0, 3).map((cat) => {
+                const isCatActive = currentTab === 'store' && activeType !== 'sale' && activeCategory === cat.name;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => handleCategoryClick(cat.name)}
+                    className={`px-2 lg:px-2.5 xl:px-3 py-1 text-[11px] lg:text-xs xl:text-[13px] font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                      isCatActive
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50/60 dark:hover:bg-indigo-950/40'
+                    }`}
+                  >
+                    <span>{cat.name}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           {/* Right Highlights: NEW RELEASES (Tablet/Desktop only) & CLEARANCE SALE Tabs */}
-          <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <button
               onClick={() => handleCategoryClick('All')}
-              className="hidden sm:inline-flex bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 font-bold text-xs px-3.5 py-1.5 rounded uppercase tracking-wider cursor-pointer shadow-3xs transition-colors whitespace-nowrap shrink-0"
+              className="hidden sm:inline-flex bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 font-medium text-[11px] xl:text-xs px-2.5 xl:px-3.5 py-1.5 rounded uppercase tracking-wider cursor-pointer shadow-3xs transition-colors whitespace-nowrap shrink-0"
             >
               {t('newReleases')}
             </button>
             <button
               onClick={handleSaleClick}
-              className={`font-bold text-[10px] sm:text-xs px-2.5 sm:px-3.5 py-1.5 rounded uppercase tracking-wider cursor-pointer shadow-xs transition-colors whitespace-nowrap shrink-0 ${
+              className={`font-medium text-[10px] sm:text-[11px] xl:text-xs px-2.5 xl:px-3.5 py-1.5 rounded uppercase tracking-wider cursor-pointer shadow-xs transition-colors whitespace-nowrap shrink-0 ${
                 currentTab === 'store' && activeType === 'sale'
                   ? 'bg-amber-600 text-white ring-2 ring-amber-400'
                   : 'bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white'
@@ -848,37 +893,37 @@ export default function Header({
         </div>
       </div>
 
-      {/* ALL CATEGORIES DROPDOWN DRAWER */}
+      {/* ALL CATEGORIES DESKTOP MEGA MENU DROPDOWN */}
       {isCategoryDrawerOpen && (
-        <>
+        <div className="hidden lg:block">
           <div
-            className="fixed inset-0 z-40 bg-black/50 backdrop-blur-xs transition-opacity animate-in fade-in"
+            className="fixed inset-0 z-40 bg-black/40 backdrop-blur-xs transition-opacity animate-in fade-in"
             onClick={() => setIsCategoryDrawerOpen(false)}
             aria-hidden="true"
           />
           <div
             ref={categoryDrawerRef}
-            className="relative z-50 w-full bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 p-4 sm:p-6 shadow-2xl animate-in slide-in-from-top-2 duration-200 max-h-[80vh] overflow-y-auto"
+            className="relative z-50 w-full bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 p-6 shadow-2xl animate-in slide-in-from-top-2 duration-200 max-h-[calc(100vh-140px)] overflow-y-auto"
           >
             <div className="w-full max-w-[1440px] mx-auto">
               {rootCategories.length > 0 ? (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5 sm:gap-6">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-6">
                   {rootCategories.map((rootCat) => {
                     const childSubs = storedCategories.filter(
                       (c) => c.parentId === rootCat.id && c.status === 'Active'
                     );
                     return (
                       <div key={rootCat.id} className="space-y-2">
-                        <h4 className="font-extrabold text-sm text-indigo-600 dark:text-indigo-400 uppercase mb-2 flex items-center gap-2">
+                        <h4 className="text-xs uppercase tracking-wider text-indigo-600 dark:text-indigo-400 mb-2 font-medium flex items-center gap-2">
                           <button
                             onClick={() => handleCategoryClick(rootCat.name)}
-                            className="hover:text-indigo-800 dark:hover:text-indigo-300 text-left font-bold transition-colors flex items-center gap-1.5 group cursor-pointer"
+                            className="hover:text-indigo-800 dark:hover:text-indigo-300 text-left font-medium transition-colors flex items-center gap-1.5 group cursor-pointer"
                           >
                             <span className="group-hover:underline">{rootCat.name}</span>
                           </button>
                         </h4>
                         {childSubs.length > 0 ? (
-                          <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400">
+                          <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400 font-normal">
                             {childSubs.map((sub) => (
                               <li key={sub.id}>
                                 <button
@@ -891,23 +936,21 @@ export default function Header({
                             ))}
                           </ul>
                         ) : (
-                          <p className="text-xs text-slate-400 italic">Catalog collection</p>
+                          <p className="text-xs text-slate-400 italic font-light">Catalog collection</p>
                         )}
                       </div>
                     );
                   })}
 
                   <div className="space-y-2">
-                    <h4 className="font-extrabold text-sm text-indigo-600 dark:text-indigo-400 uppercase mb-2 flex items-center gap-2">
+                    <h4 className="text-xs uppercase tracking-wider text-indigo-600 dark:text-indigo-400 mb-2 font-medium flex items-center gap-2">
                       {t('quickPortals')}
                     </h4>
-                    <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400">
+                    <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400 font-normal">
                       <li>
                         <button
-                          onClick={() => {
-                            handleCategoryClick();
-                          }}
-                          className="text-indigo-600 dark:text-indigo-400 font-bold hover:underline cursor-pointer"
+                          onClick={() => handleCategoryClick()}
+                          className="text-indigo-600 dark:text-indigo-400 font-medium hover:underline cursor-pointer"
                         >
                           {t('allProductsCatalog')}
                         </button>
@@ -918,7 +961,7 @@ export default function Header({
                             setCurrentTab('services');
                             setIsCategoryDrawerOpen(false);
                           }}
-                          className="hover:text-indigo-600 dark:hover:text-indigo-300 font-semibold cursor-pointer"
+                          className="hover:text-indigo-600 dark:hover:text-indigo-300 font-normal cursor-pointer"
                         >
                           {t('storeServices')}
                         </button>
@@ -929,7 +972,7 @@ export default function Header({
                             setCurrentTab('user');
                             setIsCategoryDrawerOpen(false);
                           }}
-                          className="hover:text-indigo-600 dark:hover:text-indigo-300 font-semibold cursor-pointer"
+                          className="hover:text-indigo-600 dark:hover:text-indigo-300 font-normal cursor-pointer"
                         >
                           {t('orderTracking')}
                         </button>
@@ -940,7 +983,7 @@ export default function Header({
                             setCurrentTab('support');
                             setIsCategoryDrawerOpen(false);
                           }}
-                          className="hover:text-indigo-600 dark:hover:text-indigo-300 font-semibold cursor-pointer"
+                          className="hover:text-indigo-600 dark:hover:text-indigo-300 font-normal cursor-pointer"
                         >
                           {t('supportFaq')}
                         </button>
@@ -951,7 +994,7 @@ export default function Header({
                             setCurrentTab('blog');
                             setIsCategoryDrawerOpen(false);
                           }}
-                          className="hover:text-indigo-600 dark:hover:text-indigo-300 cursor-pointer"
+                          className="hover:text-indigo-600 dark:hover:text-indigo-300 font-normal cursor-pointer"
                         >
                           {t('insights')}
                         </button>
@@ -962,7 +1005,7 @@ export default function Header({
                             setCurrentTab('contact');
                             setIsCategoryDrawerOpen(false);
                           }}
-                          className="hover:text-indigo-600 dark:hover:text-indigo-300 cursor-pointer"
+                          className="hover:text-indigo-600 dark:hover:text-indigo-300 font-normal cursor-pointer"
                         >
                           {t('contactUs')}
                         </button>
@@ -972,10 +1015,10 @@ export default function Header({
                 </div>
               ) : (
                 <div className="py-6 text-center flex flex-col items-center justify-center gap-2">
-                  <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                  <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
                     No custom categories created yet.
                   </p>
-                  <p className="text-xs text-slate-500 max-w-md">
+                  <p className="text-xs text-slate-500 max-w-md font-light">
                     Categories created in the Admin Dashboard will automatically appear here.
                   </p>
                   <button
@@ -983,7 +1026,7 @@ export default function Header({
                       setCurrentTab('store');
                       setIsCategoryDrawerOpen(false);
                     }}
-                    className="mt-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer shadow-xs"
+                    className="mt-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium rounded-lg transition-colors cursor-pointer shadow-xs"
                   >
                     {t('backToStore')}
                   </button>
@@ -991,105 +1034,388 @@ export default function Header({
               )}
             </div>
           </div>
-        </>
+        </div>
       )}
 
-      {/* MOBILE FULL DRAWER */}
-      {isMobileMenuOpen && (
-        <div className="lg:hidden bg-slate-900 border-t border-slate-800 text-white p-4 space-y-4 animate-in slide-in-from-top-2">
-          {/* Navigation Links */}
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              onClick={() => { setCurrentTab('home'); setIsMobileMenuOpen(false); }}
-              className="p-3 bg-slate-800 rounded-lg text-left font-bold text-xs hover:bg-slate-750 text-slate-100 hover:text-white"
-            >
-              {t('overview')}
-            </button>
-            <button
-              onClick={() => { setCurrentTab('store'); setIsMobileMenuOpen(false); }}
-              className="p-3 bg-slate-800 rounded-lg text-left font-bold text-xs hover:bg-slate-750 text-slate-100 hover:text-white"
-            >
-              {t('store')}
-            </button>
-            <button
-              onClick={() => { setCurrentTab('services'); setIsMobileMenuOpen(false); }}
-              className="p-3 bg-slate-800 rounded-lg text-left font-bold text-xs hover:bg-slate-750 text-slate-100 hover:text-white"
-            >
-              {t('services')}
-            </button>
-            <button
-              onClick={() => { setCurrentTab('blog'); setIsMobileMenuOpen(false); }}
-              className="p-3 bg-slate-800 rounded-lg text-left font-bold text-xs hover:bg-slate-750 text-slate-100 hover:text-white"
-            >
-              {t('insights')}
-            </button>
-          </div>
+      {/* ALL CATEGORIES MOBILE SIDE DRAWER (Left Drawer with White Background) */}
+      {isCategoryDrawerOpen && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[9999] lg:hidden animate-in fade-in duration-200">
+          {/* Fullscreen Backdrop */}
+          <div
+            className="fixed inset-0 bg-black/40 backdrop-blur-xs transition-opacity"
+            onClick={() => setIsCategoryDrawerOpen(false)}
+            aria-hidden="true"
+          />
 
-          {/* Admin Categories Section in Mobile Menu */}
-          {rootCategories.length > 0 && (
-            <div className="pt-2 border-t border-slate-800">
-              <p className="text-[10px] uppercase font-bold text-slate-400 tracking-wider mb-2">
-                Browse Categories
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {rootCategories.map((cat) => (
+          {/* Left Side Drawer Panel */}
+          <div
+            className="fixed inset-y-0 left-0 z-50 w-[85vw] max-w-sm bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-2xl flex flex-col h-full overflow-hidden animate-in slide-in-from-left duration-300 border-r border-slate-200 dark:border-slate-800"
+          >
+            {/* Header */}
+            <div className="p-4 border-b border-slate-150 dark:border-slate-800 flex items-center justify-between bg-white dark:bg-slate-900 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400">
+                  <Layers className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-xs font-medium uppercase tracking-wider text-slate-900 dark:text-white leading-tight font-mono">
+                    {t('allCategories')}
+                  </h3>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 font-light">
+                    Browse departments &amp; collections
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCategoryDrawerOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                aria-label="Close categories drawer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Scrollable Categories List */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-white dark:bg-slate-900">
+              {/* Quick Actions (Borderless, Outline-Free Pills) */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleCategoryClick()}
+                  className="p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-xs font-medium flex items-center gap-2 hover:bg-indigo-100/70 active:scale-[0.99] transition-all cursor-pointer text-left outline-none focus:outline-none"
+                >
+                  <ShoppingBag className="w-3.5 h-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                  <span className="truncate">{t('allProductsCatalog')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaleClick}
+                  className="p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 text-xs font-medium flex items-center gap-2 hover:bg-amber-100/70 active:scale-[0.99] transition-all cursor-pointer text-left outline-none focus:outline-none"
+                >
+                  <Flame className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+                  <span className="truncate">{t('clearanceSale')}</span>
+                </button>
+              </div>
+
+              {/* Departments List with Seamless, Borderless Rows */}
+              <div className="space-y-1">
+                <p className="text-[10px] uppercase font-mono tracking-wider text-slate-400 dark:text-slate-500 px-2 mb-1.5">
+                  Departments ({rootCategories.length})
+                </p>
+                {rootCategories.length > 0 ? (
+                  rootCategories.map((rootCat) => {
+                    const childSubs = storedCategories.filter(
+                      (c) => c.parentId === rootCat.id && c.status === 'Active'
+                    );
+                    const isExpanded = !!expandedCategories[rootCat.id];
+                    return (
+                      <div
+                        key={rootCat.id}
+                        className="rounded-xl overflow-hidden transition-colors"
+                      >
+                        <div className="flex items-center justify-between py-2 px-3 rounded-xl hover:bg-slate-100/70 dark:hover:bg-slate-800/60 active:bg-slate-100 dark:active:bg-slate-800 transition-colors">
+                          <button
+                            type="button"
+                            onClick={() => handleCategoryClick(rootCat.name)}
+                            className="flex-1 text-left text-xs font-medium text-slate-800 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer truncate outline-none focus:outline-none"
+                          >
+                            {rootCat.name}
+                          </button>
+                          {childSubs.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={(e) => toggleCategoryExpanded(rootCat.id, e)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/50 dark:hover:text-slate-200 dark:hover:bg-slate-700/50 transition-colors cursor-pointer ml-1.5 shrink-0 outline-none focus:outline-none"
+                              aria-label={`Toggle ${rootCat.name} subcategories`}
+                            >
+                              {isExpanded ? (
+                                <ChevronDown className="w-4 h-4 text-indigo-600 dark:text-indigo-400 stroke-[1.5]" />
+                              ) : (
+                                <ChevronRight className="w-4 h-4 stroke-[1.5]" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                        {childSubs.length > 0 && isExpanded && (
+                          <div className="bg-slate-50/70 dark:bg-slate-850/60 rounded-xl my-1 py-1.5 px-2 space-y-0.5 animate-in slide-in-from-top-1 duration-150">
+                            {childSubs.map((sub) => (
+                              <button
+                                key={sub.id}
+                                type="button"
+                                onClick={() => handleCategoryClick(rootCat.name, sub.name)}
+                                className="w-full text-left py-2 px-2.5 rounded-lg text-xs font-normal text-slate-600 dark:text-slate-400 hover:text-indigo-600 hover:bg-white dark:hover:bg-slate-800 transition-colors flex items-center justify-between cursor-pointer outline-none focus:outline-none"
+                              >
+                                <span className="truncate">{sub.name}</span>
+                                <ChevronRight className="w-3 h-3 text-slate-300 dark:text-slate-600 shrink-0 ml-1" />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div className="py-6 text-center text-xs text-slate-400 font-light italic">
+                    No categories configured yet.
+                  </div>
+                )}
+              </div>
+
+              {/* Quick Portals Links (Clean, Borderless, Outline-Free) */}
+              <div className="pt-3 border-t border-slate-150 dark:border-slate-800 space-y-1">
+                <p className="text-[10px] uppercase font-mono tracking-wider text-slate-400 dark:text-slate-500 px-2 mb-1.5">
+                  Quick Portals
+                </p>
+                <div className="grid grid-cols-2 gap-1.5 text-xs font-normal">
                   <button
-                    key={cat.id}
-                    onClick={() => handleCategoryClick(cat.name)}
-                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                    type="button"
+                    onClick={() => { setCurrentTab('services'); setIsCategoryDrawerOpen(false); }}
+                    className="p-2 rounded-lg text-left text-slate-600 dark:text-slate-400 hover:text-indigo-600 hover:bg-indigo-50/50 dark:hover:bg-slate-800 transition-colors cursor-pointer truncate outline-none focus:outline-none"
                   >
-                    <span>{cat.name}</span>
+                    {t('storeServices')}
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => { setCurrentTab('user'); setIsCategoryDrawerOpen(false); }}
+                    className="p-2 rounded-lg text-left text-slate-600 dark:text-slate-400 hover:text-indigo-600 hover:bg-indigo-50/50 dark:hover:bg-slate-800 transition-colors cursor-pointer truncate outline-none focus:outline-none"
+                  >
+                    {t('orderTracking')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setCurrentTab('support'); setIsCategoryDrawerOpen(false); }}
+                    className="p-2 rounded-lg text-left text-slate-600 dark:text-slate-400 hover:text-indigo-600 hover:bg-indigo-50/50 dark:hover:bg-slate-800 transition-colors cursor-pointer truncate outline-none focus:outline-none"
+                  >
+                    {t('supportFaq')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setCurrentTab('blog'); setIsCategoryDrawerOpen(false); }}
+                    className="p-2 rounded-lg text-left text-slate-600 dark:text-slate-400 hover:text-indigo-600 hover:bg-indigo-50/50 dark:hover:bg-slate-800 transition-colors cursor-pointer truncate outline-none focus:outline-none"
+                  >
+                    {t('insights')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setCurrentTab('contact'); setIsCategoryDrawerOpen(false); }}
+                    className="p-2 rounded-lg text-left text-slate-600 dark:text-slate-400 hover:text-indigo-600 hover:bg-indigo-50/50 dark:hover:bg-slate-800 transition-colors cursor-pointer truncate outline-none focus:outline-none"
+                  >
+                    {t('contactUs')}
+                  </button>
+                </div>
               </div>
             </div>
-          )}
+          </div>
+        </div>,
+        document.body
+      )}
 
-          {/* Quick Settings: Language & Currency in Mobile Drawer */}
-          <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-3 text-xs notranslate" translate="no">
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] text-slate-400 font-semibold">{t('language') || 'Language'}:</span>
-              <select
-                value={language}
-                onChange={(e) => setLanguage(e.target.value as any)}
-                aria-label="Mobile Select Language"
-                className="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs font-bold text-white cursor-pointer focus:outline-none notranslate"
-                translate="no"
+      {/* MOBILE NAVIGATION SIDE DRAWER (Right Drawer with Pure White Background) */}
+      {isMobileMenuOpen && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[9999] lg:hidden animate-in fade-in duration-200">
+          {/* Fullscreen Backdrop */}
+          <div
+            className="fixed inset-0 bg-black/40 backdrop-blur-xs transition-opacity"
+            onClick={() => setIsMobileMenuOpen(false)}
+            aria-hidden="true"
+          />
+
+          {/* Right Side Drawer Panel */}
+          <div
+            className="fixed inset-y-0 right-0 z-50 w-[85vw] max-w-sm bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-2xl flex flex-col h-full overflow-hidden animate-in slide-in-from-right duration-300 border-l border-slate-200 dark:border-slate-800"
+          >
+            {/* Drawer Header */}
+            <div className="p-4 border-b border-slate-150 dark:border-slate-800 flex items-center justify-between bg-white dark:bg-slate-900 shrink-0">
+              <div className="flex items-center gap-2">
+                <VeloceLogo size="sm" light={darkMode} />
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsMobileMenuOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                aria-label="Close navigation menu"
               >
-                {supportedLanguages.map((lang) => (
-                  <option key={lang.code} value={lang.code} className="bg-slate-900 text-white">
-                    {lang.flag} {lang.name}
-                  </option>
-                ))}
-              </select>
+                <X className="w-5 h-5" />
+              </button>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] text-slate-400 font-semibold">{t('currency') || 'Currency'}:</span>
-              <select
-                value={currency}
-                onChange={(e) => onChangeCurrency(e.target.value as CurrencyType)}
-                aria-label="Mobile Select Currency"
-                className="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs font-bold text-white cursor-pointer focus:outline-none notranslate"
-                translate="no"
-              >
-                <option value="KSh" className="bg-slate-900 text-white">KES</option>
-                <option value="USD" className="bg-slate-900 text-white">USD</option>
-                <option value="EUR" className="bg-slate-900 text-white">EUR</option>
-                <option value="GBP" className="bg-slate-900 text-white">GBP</option>
-                <option value="AED" className="bg-slate-900 text-white">AED</option>
-                <option value="CAD" className="bg-slate-900 text-white">CAD</option>
-                <option value="AUD" className="bg-slate-900 text-white">AUD</option>
-                <option value="CNY" className="bg-slate-900 text-white">CNY</option>
-                <option value="JPY" className="bg-slate-900 text-white">JPY</option>
-                <option value="KRW" className="bg-slate-900 text-white">KRW</option>
-                <option value="INR" className="bg-slate-900 text-white">INR</option>
-                <option value="ZAR" className="bg-slate-900 text-white">ZAR</option>
-                <option value="UGX" className="bg-slate-900 text-white">UGX</option>
-                <option value="TZS" className="bg-slate-900 text-white">TZS</option>
-              </select>
+
+            {/* Drawer Scrollable Body */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-white dark:bg-slate-900">
+              {/* Navigation Cards Grid */}
+              <div>
+                <p className="text-[10px] uppercase font-mono tracking-wider text-slate-400 dark:text-slate-500 px-1 mb-2">
+                  Navigation
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => { setCurrentTab('home'); setIsMobileMenuOpen(false); }}
+                    className={`p-3 rounded-xl border text-left text-xs font-medium transition-all cursor-pointer flex flex-col gap-1.5 shadow-3xs ${
+                      currentTab === 'home'
+                        ? 'border-indigo-600 bg-indigo-50/60 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
+                        : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <Home className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <span>{t('overview')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setCurrentTab('store'); setIsMobileMenuOpen(false); }}
+                    className={`p-3 rounded-xl border text-left text-xs font-medium transition-all cursor-pointer flex flex-col gap-1.5 shadow-3xs ${
+                      currentTab === 'store'
+                        ? 'border-indigo-600 bg-indigo-50/60 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
+                        : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <ShoppingBag className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <span>{t('store')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setCurrentTab('services'); setIsMobileMenuOpen(false); }}
+                    className={`p-3 rounded-xl border text-left text-xs font-medium transition-all cursor-pointer flex flex-col gap-1.5 shadow-3xs ${
+                      currentTab === 'services'
+                        ? 'border-indigo-600 bg-indigo-50/60 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
+                        : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <Layers className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <span>{t('services')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setCurrentTab('blog'); setIsMobileMenuOpen(false); }}
+                    className={`p-3 rounded-xl border text-left text-xs font-medium transition-all cursor-pointer flex flex-col gap-1.5 shadow-3xs ${
+                      currentTab === 'blog'
+                        ? 'border-indigo-600 bg-indigo-50/60 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
+                        : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <BookOpen className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <span>{t('insights')}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Direct Categories Trigger from Menu */}
+              {rootCategories.length > 0 && (
+                <div className="pt-3 border-t border-slate-150 dark:border-slate-800">
+                  <div className="flex items-center justify-between mb-2">
+                    <p className="text-[10px] uppercase font-mono tracking-wider text-slate-400 dark:text-slate-500">
+                      Browse Categories
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMobileMenuOpen(false);
+                        setIsCategoryDrawerOpen(true);
+                      }}
+                      className="text-xs text-indigo-600 dark:text-indigo-400 font-medium hover:underline cursor-pointer flex items-center gap-0.5"
+                    >
+                      <span>All categories</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {rootCategories.slice(0, 8).map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => handleCategoryClick(cat.name)}
+                        className="px-2.5 py-1.5 bg-slate-100/80 hover:bg-indigo-50 dark:bg-slate-800 dark:hover:bg-slate-750 text-slate-700 hover:text-indigo-600 dark:text-slate-200 dark:hover:text-white rounded-lg text-xs font-normal transition-colors cursor-pointer outline-none focus:outline-none"
+                      >
+                        {cat.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Quick Settings: Language & Currency in White Inputs */}
+              <div className="pt-3 border-t border-slate-150 dark:border-slate-800 space-y-3 notranslate" translate="no">
+                <p className="text-[10px] uppercase font-mono tracking-wider text-slate-400 dark:text-slate-500">
+                  Preferences
+                </p>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-slate-500 dark:text-slate-400 font-normal">
+                      {t('currency') || 'Currency'}
+                    </label>
+                    <select
+                      value={currency}
+                      onChange={(e) => onChangeCurrency(e.target.value as CurrencyType)}
+                      aria-label="Mobile Select Currency"
+                      className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2 text-xs font-normal text-slate-900 dark:text-white cursor-pointer focus:outline-none focus:ring-1 focus:ring-indigo-500 notranslate"
+                      translate="no"
+                    >
+                      <option value="KSh">KES (KSh)</option>
+                      <option value="USD">USD ($)</option>
+                      <option value="EUR">EUR (€)</option>
+                      <option value="GBP">GBP (£)</option>
+                      <option value="AED">AED</option>
+                      <option value="CAD">CAD</option>
+                      <option value="AUD">AUD</option>
+                      <option value="CNY">CNY</option>
+                      <option value="JPY">JPY</option>
+                      <option value="KRW">KRW</option>
+                      <option value="INR">INR</option>
+                      <option value="ZAR">ZAR</option>
+                      <option value="UGX">UGX</option>
+                      <option value="TZS">TZS</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-slate-500 dark:text-slate-400 font-normal">
+                      {t('language') || 'Language'}
+                    </label>
+                    <select
+                      value={language}
+                      onChange={(e) => setLanguage(e.target.value as any)}
+                      aria-label="Mobile Select Language"
+                      className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2 text-xs font-normal text-slate-900 dark:text-white cursor-pointer focus:outline-none focus:ring-1 focus:ring-indigo-500 notranslate"
+                      translate="no"
+                    >
+                      {supportedLanguages.map((lang) => (
+                        <option key={lang.code} value={lang.code}>
+                          {lang.flag} {lang.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Track Orders & Support Shortcuts */}
+              <div className="pt-3 border-t border-slate-150 dark:border-slate-800 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => { setCurrentTab('user'); setIsMobileMenuOpen(false); }}
+                  className="w-full p-2.5 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-medium flex items-center justify-between transition-colors shadow-3xs cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Truck className="w-4 h-4 text-emerald-600" />
+                    <span>Track Orders &amp; Delivery</span>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setCurrentTab('contact'); setIsMobileMenuOpen(false); }}
+                  className="w-full p-2.5 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-medium flex items-center justify-between transition-colors shadow-3xs cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Phone className="w-4 h-4 text-indigo-600" />
+                    <span>Client Concierge &amp; FAQ</span>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                </button>
+              </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Mobile Search Overlay Modal */}
@@ -1123,25 +1449,30 @@ export default function Header({
             {filteredProducts.map((p) => (
               <button
                 key={p.id}
-                onClick={() => {
-                  onSelectProduct(p);
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (onSelectProduct) {
+                    onSelectProduct(p);
+                  }
                   setIsMobileSearchSelected(false);
                   setSearchQuery('');
                 }}
-                className="w-full p-3 bg-slate-900 border border-slate-800 rounded-lg flex items-center gap-3 text-left hover:bg-slate-850"
+                className="w-full p-3 bg-slate-900 border border-slate-800 rounded-lg flex items-center gap-3 text-left hover:bg-slate-850 cursor-pointer"
               >
                 <img
-                  src={p.images?.[0] || (p as any).image || '/placeholder-product.png'}
+                  src={p.imageUrl || p.images?.[0] || (p as any).image || '/placeholder-product.png'}
                   alt={p.name}
                   width={48}
                   height={48}
-                  loading="lazy"
+                  loading="eager"
                   decoding="async"
                   referrerPolicy="no-referrer"
                   className="w-12 h-12 object-contain bg-white rounded p-1 shrink-0"
                 />
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-bold text-white truncate">{p.name}</p>
+                  <p className="text-sm font-medium text-white truncate">{p.name}</p>
                   <p className="text-xs text-indigo-400 font-mono">{p.category}</p>
                 </div>
                 <div className="text-right shrink-0 flex flex-col items-end">

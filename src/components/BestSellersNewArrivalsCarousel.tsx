@@ -1,30 +1,11 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
+'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { 
-  Flame, 
-  Sparkles, 
-  ChevronLeft, 
-  ChevronRight, 
-  Star, 
-  ShoppingBag, 
-  Heart, 
-  TrendingUp, 
-  Clock, 
-  ArrowRight,
-  Tag,
-  Check,
-  Zap
-} from 'lucide-react';
-import { Product, CartItem } from '../types';
-import LazyImage from './LazyImage';
-import ProductCard from './ProductCard';
-import { getProductDiscountInfo } from '../utils/productUtils';
-import { CurrencyType, formatPrice } from '../lib/currency';
+import React, { useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import type { CartItem, Product } from '../types';
+import type { CurrencyType } from '../lib/currency';
+import { cn } from '../lib/cn';
+import { Badge, Button, Heading, Icon, ProductCard, Text } from './ui';
 
 interface BestSellersNewArrivalsCarouselProps {
   products: Product[];
@@ -48,278 +29,175 @@ export default function BestSellersNewArrivalsCarousel({
   wishlist = [],
   onToggleWishlist = () => {},
   className = '',
-  darkMode = false,
   currency = 'KSh',
 }: BestSellersNewArrivalsCarouselProps) {
   const [activeTab, setActiveTab] = useState<'bestsellers' | 'newarrivals' | 'all'>('bestsellers');
-  const [addedToastId, setAddedToastId] = useState<string | null>(null);
-  const [addedProductIds, setAddedProductIds] = useState<Set<string>>(new Set());
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(true);
 
-  // Compute Best Sellers (Top rated & most reviewed)
   const bestSellers = React.useMemo(() => {
     return [...products]
-      .filter(p => p.status !== 'Draft' && p.status !== 'Archived')
+      .filter((p) => p.status !== 'Draft' && p.status !== 'Archived')
       .sort((a, b) => {
         const scoreA = (a.rating || 0) * 20 + (a.reviewsCount || 0) * 3;
         const scoreB = (b.rating || 0) * 20 + (b.reviewsCount || 0) * 3;
         return scoreB - scoreA;
       })
-      .slice(0, 8);
+      .slice(0, 12);
   }, [products]);
 
-  // Compute New Arrivals (Latest items / digital assets / recently updated)
   const newArrivals = React.useMemo(() => {
     return [...products]
-      .filter(p => p.status !== 'Draft' && p.status !== 'Archived')
-      .reverse()
-      .slice(0, 8);
+      .filter((p) => p.status !== 'Draft' && p.status !== 'Archived')
+      .sort((a, b) => {
+        const dateA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const dateB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        if (dateB !== dateA) return dateB - dateA;
+        return String(b.id).localeCompare(String(a.id));
+      })
+      .slice(0, 12);
   }, [products]);
 
-  // Select active list according to tab
-  const displayedProducts = React.useMemo(() => {
-    if (activeTab === 'bestsellers') return bestSellers;
-    if (activeTab === 'newarrivals') return newArrivals;
-    // 'all' combines both unique products
-    const combined = [...bestSellers, ...newArrivals];
-    const uniqueMap = new Map<string, Product>();
-    combined.forEach(p => uniqueMap.set(p.id, p));
-    return Array.from(uniqueMap.values()).slice(0, 10);
-  }, [activeTab, bestSellers, newArrivals]);
+  const allFeatured = React.useMemo(() => {
+    return [...products]
+      .filter((p) => p.status !== 'Draft' && p.status !== 'Archived')
+      .slice(0, 14);
+  }, [products]);
 
-  // Scroll handler verification
-  const checkScrollState = () => {
-    if (scrollContainerRef.current) {
-      const { scrollLeft, scrollWidth, clientWidth } = scrollContainerRef.current;
-      setCanScrollLeft(scrollLeft > 10);
-      setCanScrollRight(scrollLeft < scrollWidth - clientWidth - 10);
-    }
+  const displayedProducts =
+    activeTab === 'bestsellers'
+      ? bestSellers
+      : activeTab === 'newarrivals'
+      ? newArrivals
+      : allFeatured;
+
+  const updateScrollButtons = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 8);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 8);
   };
 
   useEffect(() => {
-    checkScrollState();
     const el = scrollContainerRef.current;
-    if (el) {
-      el.addEventListener('scroll', checkScrollState);
-      return () => el.removeEventListener('scroll', checkScrollState);
-    }
-  }, [displayedProducts, activeTab]);
+    if (!el) return;
+    el.scrollTo({ left: 0, behavior: 'smooth' });
+    const timer = window.setTimeout(updateScrollButtons, 150);
+    return () => window.clearTimeout(timer);
+  }, [activeTab, displayedProducts.length]);
+
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    updateScrollButtons();
+    el.addEventListener('scroll', updateScrollButtons, { passive: true });
+    window.addEventListener('resize', updateScrollButtons);
+    return () => {
+      el.removeEventListener('scroll', updateScrollButtons);
+      window.removeEventListener('resize', updateScrollButtons);
+    };
+  }, [displayedProducts]);
 
   const handleScroll = (direction: 'left' | 'right') => {
-    if (scrollContainerRef.current) {
-      const scrollAmount = direction === 'left' ? -340 : 340;
-      scrollContainerRef.current.scrollBy({
-        left: scrollAmount,
-        behavior: 'smooth',
-      });
-    }
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const scrollAmount = Math.max(el.clientWidth * 0.75, 280);
+    el.scrollBy({
+      left: direction === 'left' ? -scrollAmount : scrollAmount,
+      behavior: 'smooth',
+    });
   };
 
-  const isItemInCart = (prodId: string) => {
-    return Boolean(
-      cart &&
-      cart.some(
-        (item) => item.product?.id === prodId || (item as any).productId === prodId
-      )
-    );
-  };
-
-  const handleActionClick = (e: React.MouseEvent, product: Product) => {
-    e.stopPropagation();
-    if (
-      product.type === 'physical' &&
-      product.stock !== null &&
-      product.stock !== undefined &&
-      product.stock <= 0
-    ) {
-      return;
-    }
-
-    const isInCart = isItemInCart(product.id);
-
-    // If already in cart and not in brief 'Added!' success flash, navigate directly to cart
-    if (isInCart && addedToastId !== product.id) {
-      if (onViewCart) {
-        onViewCart();
-      } else {
-        onSelectProduct(product);
-      }
-      return;
-    }
-
-    if (onAddToCart) {
-      const defaultVars: Record<string, string> = {};
-      if (product.variations) {
-        product.variations.forEach((v) => {
-          if (v.options && v.options.length > 0) {
-            defaultVars[v.name] = v.options[0];
-          }
-        });
-      }
-      onAddToCart(product, 1, defaultVars);
-      setAddedToastId(product.id);
-      setAddedProductIds((prev) => {
-        const next = new Set(prev);
-        next.add(product.id);
-        return next;
-      });
-      setTimeout(() => setAddedToastId(null), 1500);
-    } else {
-      onSelectProduct(product);
-    }
-  };
-
-  if (displayedProducts.length === 0) {
-    return null;
-  }
+  if (displayedProducts.length === 0) return null;
 
   return (
-    <section 
-      className={`rounded-2xl border border-indigo-100/70 dark:border-gray-800 bg-linear-to-b from-indigo-50/30 via-white to-white dark:from-gray-950 dark:via-gray-900 dark:to-gray-900 p-4 sm:p-7 shadow-[0_4px_24px_rgba(37,44,139,0.03)] dark:shadow-none font-sans w-full max-w-full overflow-hidden ${className}`}
-      id="best-sellers-new-arrivals-carousel"
+    <section
+      className={cn('w-full', className)}
+      aria-label="Best Sellers and New Arrivals"
     >
-      {/* Top Header & Navigation Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-indigo-50 dark:border-gray-800 mb-6">
-        
-        {/* Title & Tagline */}
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs dark:bg-indigo-500">
-            {activeTab === 'bestsellers' ? (
-              <Flame className="h-5 w-5 animate-bounce" />
-            ) : activeTab === 'newarrivals' ? (
-              <Sparkles className="h-5 w-5 text-amber-300 animate-spin" style={{ animationDuration: '4s' }} />
-            ) : (
-              <Zap className="h-5 w-5 text-amber-300" />
-            )}
-          </div>
-
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="font-mono text-[10px] font-extrabold uppercase tracking-widest text-indigo-600 dark:text-indigo-400">
-                CURATED SHOWCASE
-              </span>
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            </div>
-            <h2 className="font-display text-lg sm:text-xl font-bold text-gray-900 dark:text-white tracking-tight">
-              {activeTab === 'bestsellers' 
-                ? 'Best Selling Products' 
-                : activeTab === 'newarrivals' 
-                  ? 'New Arrivals & Fresh Releases' 
-                  : 'Trending Catalog Spotlight'}
-            </h2>
-          </div>
+      {/* Editorial Header + Minimalist Underline Tabs */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-8 sm:mb-10 pb-4 border-b border-border">
+        <div>
+          <Text variant="overline" tone="muted">
+            Weekly Curation
+          </Text>
+          <Heading level="h2" className="mt-2">
+            Trending &amp; New In
+          </Heading>
         </div>
 
-        {/* Tab Controls & Slide Chevron Nav */}
-        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 sm:gap-3 w-full sm:w-auto">
-          
-          {/* Tabs Selector */}
-          <div className="flex items-center gap-1 bg-gray-100/80 dark:bg-gray-800/90 p-1 rounded-xl text-xs border border-gray-200/60 dark:border-gray-700 overflow-x-auto scrollbar-none max-w-full shrink">
-            <button
-              type="button"
-              onClick={() => setActiveTab('bestsellers')}
-              className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg font-semibold transition-all cursor-pointer whitespace-nowrap text-[11px] sm:text-xs ${
-                activeTab === 'bestsellers'
-                  ? 'bg-white dark:bg-indigo-600 text-indigo-700 dark:text-white shadow-xs'
-                  : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
-              }`}
-              id="btn-tab-best-sellers"
-            >
-              <Flame className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-              <span>Best Sellers</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('newarrivals')}
-              className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg font-semibold transition-all cursor-pointer whitespace-nowrap text-[11px] sm:text-xs ${
-                activeTab === 'newarrivals'
-                  ? 'bg-white dark:bg-indigo-600 text-indigo-700 dark:text-white shadow-xs'
-                  : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
-              }`}
-              id="btn-tab-new-arrivals"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-300 shrink-0" />
-              <span>New Arrivals</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('all')}
-              className={`hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                activeTab === 'all'
-                  ? 'bg-white dark:bg-indigo-600 text-indigo-700 dark:text-white shadow-xs'
-                  : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
-              }`}
-              id="btn-tab-all-featured"
-            >
-              <TrendingUp className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
-              <span>All Featured</span>
-            </button>
-          </div>
-
-          {/* Left / Right Chevron Controls */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => handleScroll('left')}
-              disabled={!canScrollLeft}
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 shadow-3xs transition-all hover:bg-gray-50 dark:hover:bg-gray-800 hover:border-indigo-300 dark:hover:border-indigo-600 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-              title="Scroll left"
-              id="btn-carousel-prev"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleScroll('right')}
-              disabled={!canScrollRight}
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 shadow-3xs transition-all hover:bg-gray-50 dark:hover:bg-gray-800 hover:border-indigo-300 dark:hover:border-indigo-600 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-              title="Scroll right"
-              id="btn-carousel-next"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          </div>
+        {/* Underline Tab Switcher */}
+        <div
+          role="tablist"
+          aria-label="Product showcase tabs"
+          className="flex items-center gap-6 sm:gap-8 overflow-x-auto scrollbar-none"
+        >
+          {[
+            { id: 'bestsellers', label: 'Best Sellers', count: bestSellers.length },
+            { id: 'newarrivals', label: 'New Arrivals', count: newArrivals.length },
+            { id: 'all', label: 'Editorial Picks', count: allFeatured.length },
+          ].map((tab) => {
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                role="tab"
+                type="button"
+                aria-selected={isActive}
+                onClick={() => setActiveTab(tab.id as typeof activeTab)}
+                className={cn(
+                  'relative pb-3 text-xs uppercase tracking-widest transition-colors cursor-pointer whitespace-nowrap',
+                  isActive
+                    ? 'text-foreground font-medium'
+                    : 'text-muted hover:text-foreground font-normal'
+                )}
+              >
+                <span>{tab.label}</span>
+                <sup className="ml-1 text-2xs text-muted">{tab.count}</sup>
+                {isActive && (
+                  <span className="absolute inset-x-0 -bottom-px h-0.5 bg-primary" />
+                )}
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* Track Carousel Slider */}
-      <div className="relative">
+      {/* Carousel Wrapper with Side Navigation */}
+      <div className="relative group/carousel">
+        <div className="hidden sm:block absolute left-2 top-1/3 z-20">
+          <Button
+            variant="icon"
+            size="md"
+            onClick={() => handleScroll('left')}
+            disabled={!canScrollLeft}
+            aria-label="Scroll left"
+            className="disabled:opacity-0"
+          >
+            <Icon icon={ChevronLeft} size="sm" />
+          </Button>
+        </div>
+
         <div
           ref={scrollContainerRef}
-          className="flex gap-5 overflow-x-auto pb-4 pt-1 snap-x snap-mandatory scrollbar-thin scrollbar-thumb-indigo-200 dark:scrollbar-thumb-gray-800 scroll-smooth"
+          className="flex items-stretch gap-4 sm:gap-6 overflow-x-auto scrollbar-none pb-2 scroll-smooth snap-x snap-mandatory"
         >
-          {displayedProducts.map((p, index) => {
-            const isSaved = wishlist.includes(p.id);
-            const isBestSeller = bestSellers.some(bs => bs.id === p.id);
-            const isNewArrival = newArrivals.some(na => na.id === p.id);
-            const isOutOfStock = p.type === 'physical' && p.stock !== null && p.stock !== undefined && p.stock <= 0;
-            const isJustAdded = addedToastId === p.id;
-            const isInCart = isItemInCart(p.id);
-            const showViewCart = isInCart && !isJustAdded;
-            const { hasDiscount, originalPrice: originalPriceVal, discountPercent } = getProductDiscountInfo(p);
-
-            const extraBadge = (activeTab === 'bestsellers' || (activeTab === 'all' && isBestSeller)) ? (
-              <span className="inline-flex items-center gap-1 rounded-md bg-amber-500 text-white px-2 py-0.5 font-mono text-[9px] font-extrabold uppercase tracking-wider shadow-xs">
-                <Flame className="h-3 w-3 fill-current" />
-                #{index + 1} Best Seller
-              </span>
-            ) : null;
+          {displayedProducts.map((product, index) => {
+            const extraBadge =
+              activeTab === 'newarrivals' ? (
+                <Badge variant="neutral">New</Badge>
+              ) : index < 3 ? (
+                <Badge variant="accent">Trending</Badge>
+              ) : undefined;
 
             return (
-              <motion.div
-                key={`${activeTab}-${p.id}`}
-                initial={{ opacity: 0, y: 15 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.35, delay: Math.min(index * 0.04, 0.25) }}
-                className="snap-start shrink-0 w-[260px] sm:w-[280px]"
+              <div
+                key={product.id}
+                className="w-56 sm:w-64 lg:w-72 shrink-0 snap-start"
               >
                 <ProductCard
-                  product={p}
+                  product={product}
                   onSelectProduct={onSelectProduct}
                   onAddToCart={onAddToCart}
                   cart={cart}
@@ -330,9 +208,22 @@ export default function BestSellersNewArrivalsCarousel({
                   extraBadge={extraBadge}
                   className="h-full"
                 />
-              </motion.div>
+              </div>
             );
           })}
+        </div>
+
+        <div className="hidden sm:block absolute right-2 top-1/3 z-20">
+          <Button
+            variant="icon"
+            size="md"
+            onClick={() => handleScroll('right')}
+            disabled={!canScrollRight}
+            aria-label="Scroll right"
+            className="disabled:opacity-0"
+          >
+            <Icon icon={ChevronRight} size="sm" />
+          </Button>
         </div>
       </div>
     </section>

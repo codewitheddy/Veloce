@@ -1,191 +1,251 @@
 import React from 'react';
+import { cva, cn, type VariantProps } from '../../lib/cn';
 
-/**
- * Shared Typographic Components for Ropenix Collections
- * Ensures 100% typographic consistency across every view, heading, body copy, and metadata tag.
- */
+/* ==========================================================================
+   CONTAINER PRIMITIVE
+   ========================================================================== */
+export const containerVariants = cva('mx-auto w-full px-4 sm:px-6 lg:px-8', {
+  variants: {
+    size: {
+      sm: 'max-w-3xl',
+      md: 'max-w-5xl',
+      lg: 'max-w-7xl',
+      xl: 'max-w-screen-2xl',
+      full: 'max-w-full',
+    },
+  },
+  defaultVariants: {
+    size: 'xl',
+  },
+});
 
-export interface TypographyProps extends React.HTMLAttributes<HTMLElement> {
-  children: React.ReactNode;
-  className?: string;
+export interface ContainerProps
+  extends React.HTMLAttributes<HTMLDivElement>,
+    VariantProps<typeof containerVariants> {
+  as?: React.ElementType;
 }
 
-// 1. Headings (Space Grotesk, tightened leading and tracking)
-export const H1 = React.forwardRef<HTMLHeadingElement, TypographyProps>(({ children, className = '', ...props }, ref) => (
-  <h1
-    ref={ref}
-    className={`font-display font-bold text-2xl sm:text-3xl md:text-4xl text-slate-900 dark:text-white tracking-tight leading-tight ${className}`}
-    {...props}
-  >
-    {children}
-  </h1>
-));
-H1.displayName = 'H1';
-
-export const H2 = React.forwardRef<HTMLHeadingElement, TypographyProps>(({ children, className = '', ...props }, ref) => (
-  <h2
-    ref={ref}
-    className={`font-display font-bold text-xl sm:text-2xl text-slate-900 dark:text-white tracking-tight leading-snug ${className}`}
-    {...props}
-  >
-    {children}
-  </h2>
-));
-H2.displayName = 'H2';
-
-export const H3 = React.forwardRef<HTMLHeadingElement, TypographyProps>(({ children, className = '', ...props }, ref) => (
-  <h3
-    ref={ref}
-    className={`font-display font-semibold text-lg sm:text-xl text-slate-900 dark:text-white tracking-tight leading-snug ${className}`}
-    {...props}
-  >
-    {children}
-  </h3>
-));
-H3.displayName = 'H3';
-
-export const H4 = React.forwardRef<HTMLHeadingElement, TypographyProps>(({ children, className = '', ...props }, ref) => (
-  <h4
-    ref={ref}
-    className={`font-display font-semibold text-base sm:text-lg text-slate-900 dark:text-white tracking-tight leading-snug ${className}`}
-    {...props}
-  >
-    {children}
-  </h4>
-));
-H4.displayName = 'H4';
-
-export const H5 = React.forwardRef<HTMLHeadingElement, TypographyProps>(({ children, className = '', ...props }, ref) => (
-  <h5
-    ref={ref}
-    className={`font-display font-semibold text-sm sm:text-base text-slate-900 dark:text-white tracking-tight leading-normal ${className}`}
-    {...props}
-  >
-    {children}
-  </h5>
-));
-H5.displayName = 'H5';
-
-export const H6 = React.forwardRef<HTMLHeadingElement, TypographyProps>(({ children, className = '', ...props }, ref) => (
-  <h6
-    ref={ref}
-    className={`font-display font-semibold text-xs sm:text-sm text-slate-900 dark:text-white tracking-normal leading-normal ${className}`}
-    {...props}
-  >
-    {children}
-  </h6>
-));
-H6.displayName = 'H6';
-
-// 2. Body Text & Paragraphs (Inter font)
-export interface ParagraphProps extends TypographyProps {
-  size?: 'sm' | 'base' | 'lg';
-  muted?: boolean;
-}
-
-export const Paragraph = React.forwardRef<HTMLParagraphElement, ParagraphProps>(
-  ({ children, size = 'base', muted = false, className = '', ...props }, ref) => {
-    const sizeClasses = {
-      sm: 'text-xs leading-relaxed',
-      base: 'text-sm leading-relaxed',
-      lg: 'text-base leading-relaxed',
-    };
-
-    const colorClass = muted
-      ? 'text-slate-500 dark:text-slate-400'
-      : 'text-slate-700 dark:text-slate-200';
-
-    return (
-      <p
-        ref={ref}
-        className={`font-sans font-normal max-w-prose ${sizeClasses[size]} ${colorClass} ${className}`}
-        {...props}
-      >
-        {children}
-      </p>
-    );
-  }
-);
-Paragraph.displayName = 'Paragraph';
-
-// 3. Section Kicker / Eyebrow Tagline (JetBrains Mono uppercase tracking)
-export const SectionEyebrow = React.forwardRef<HTMLSpanElement, TypographyProps>(
-  ({ children, className = '', ...props }, ref) => (
-    <span
-      ref={ref}
-      className={`font-mono text-[10px] font-extrabold uppercase tracking-widest text-indigo-600 dark:text-indigo-400 select-none block mb-1.5 ${className}`}
-      {...props}
-    >
-      {children}
-    </span>
-  )
-);
-SectionEyebrow.displayName = 'SectionEyebrow';
-
-// 4. Form Labels & Input Subtitles
-export interface LabelProps extends React.LabelHTMLAttributes<HTMLLabelElement> {
-  required?: boolean;
-}
-
-export const FormLabel = React.forwardRef<HTMLLabelElement, LabelProps>(
-  ({ children, required = false, className = '', ...props }, ref) => (
-    <label
-      ref={ref}
-      className={`block font-sans text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5 select-none ${className}`}
-      {...props}
-    >
-      {children}
-      {required && <span className="text-rose-500 ml-1 font-bold">*</span>}
-    </label>
-  )
-);
-FormLabel.displayName = 'FormLabel';
-
-// 5. Monospace Meta / Caption / SKU Code
-export const MonoCaption = React.forwardRef<HTMLSpanElement, TypographyProps>(
-  ({ children, className = '', ...props }, ref) => (
-    <span
-      ref={ref}
-      className={`font-mono text-[10px] text-slate-500 dark:text-slate-400 uppercase tracking-wider ${className}`}
-      {...props}
-    >
-      {children}
-    </span>
-  )
-);
-MonoCaption.displayName = 'MonoCaption';
-
-// 6. Formatted Price Display
-export interface PriceDisplayProps extends React.HTMLAttributes<HTMLSpanElement> {
-  priceFormatted: string;
-  originalPriceFormatted?: string;
-  isOnSale?: boolean;
-  size?: 'sm' | 'md' | 'lg';
-}
-
-export const PriceDisplay: React.FC<PriceDisplayProps> = ({
-  priceFormatted,
-  originalPriceFormatted,
-  isOnSale = false,
-  size = 'md',
-  className = '',
+export const Container: React.FC<ContainerProps> = ({
+  as: Component = 'div',
+  size,
+  className,
+  children,
+  ...props
 }) => {
-  const sizeClasses = {
-    sm: 'text-xs',
-    md: 'text-sm font-bold',
-    lg: 'text-lg font-bold sm:text-xl',
-  };
+  return (
+    <Component className={cn(containerVariants({ size }), className)} {...props}>
+      {children}
+    </Component>
+  );
+};
+
+/* ==========================================================================
+   SECTION PRIMITIVE
+   Supports optional `category` prop to set `data-category` for category theming
+   ========================================================================== */
+export const sectionVariants = cva('w-full transition-colors duration-normal ease-standard', {
+  variants: {
+    spacing: {
+      none: 'py-0',
+      sm: 'py-8 md:py-10',
+      md: 'py-12 md:py-16',
+      lg: 'py-16 md:py-24',
+    },
+    tone: {
+      default: 'bg-background text-foreground',
+      surface: 'bg-surface text-foreground',
+      subtle: 'bg-surface-subtle text-foreground',
+      muted: 'bg-surface-muted text-foreground',
+      primary: 'bg-primary text-primary-foreground',
+    },
+    bordered: {
+      none: '',
+      top: 'border-t border-border',
+      bottom: 'border-b border-border',
+      both: 'border-y border-border',
+    },
+  },
+  defaultVariants: {
+    spacing: 'md',
+    tone: 'default',
+    bordered: 'none',
+  },
+});
+
+export interface SectionProps
+  extends React.HTMLAttributes<HTMLElement>,
+    VariantProps<typeof sectionVariants> {
+  as?: React.ElementType;
+  category?: 'fashion' | 'electronics' | 'beauty' | 'home' | string;
+}
+
+export const Section: React.FC<SectionProps> = ({
+  as: Component = 'section',
+  spacing,
+  tone,
+  bordered,
+  category,
+  className,
+  children,
+  ...props
+}) => {
+  return (
+    <Component
+      data-category={category}
+      className={cn(sectionVariants({ spacing, tone, bordered }), className)}
+      {...props}
+    >
+      {children}
+    </Component>
+  );
+};
+
+/* ==========================================================================
+   HEADING PRIMITIVE
+   Headings use clean modern sans-serif (Plus Jakarta Sans / Inter, 300/400/500).
+   Zero serif fonts. Weights strictly limited to 300, 400, 500.
+   ========================================================================== */
+export const headingVariants = cva('text-foreground transition-colors duration-fast', {
+  variants: {
+    level: {
+      display: 'font-display text-4xl sm:text-5xl lg:text-6xl font-light leading-[1.15] tracking-tight',
+      h1: 'font-display text-3xl sm:text-4xl lg:text-5xl font-light leading-tight tracking-tight',
+      h2: 'font-display text-2xl sm:text-3xl lg:text-4xl font-light leading-tight tracking-tight',
+      h3: 'font-display text-xl sm:text-2xl font-normal leading-snug tracking-tight',
+      h4: 'font-sans text-lg sm:text-xl font-normal leading-snug tracking-normal',
+      h5: 'font-sans text-md font-medium leading-snug tracking-normal',
+      h6: 'font-sans text-xs uppercase font-medium leading-normal tracking-widest',
+    },
+    weight: {
+      light: 'font-light',
+      normal: 'font-normal',
+      medium: 'font-medium',
+    },
+    tone: {
+      default: 'text-foreground',
+      muted: 'text-muted',
+      accent: 'text-accent',
+      inverse: 'text-primary-foreground',
+    },
+    align: {
+      left: 'text-left',
+      center: 'text-center',
+      right: 'text-right',
+    },
+  },
+  defaultVariants: {
+    level: 'h2',
+    tone: 'default',
+    align: 'left',
+  },
+});
+
+export interface HeadingProps
+  extends React.HTMLAttributes<HTMLHeadingElement>,
+    VariantProps<typeof headingVariants> {
+  as?: 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6';
+}
+
+export const Heading: React.FC<HeadingProps> = ({
+  as,
+  level = 'h2',
+  weight,
+  tone,
+  align,
+  className,
+  children,
+  ...props
+}) => {
+  const defaultTag =
+    level === 'display' || level === 'h1'
+      ? 'h1'
+      : level === 'h2'
+      ? 'h2'
+      : level === 'h3'
+      ? 'h3'
+      : level === 'h4'
+      ? 'h4'
+      : level === 'h5'
+      ? 'h5'
+      : 'h6';
+
+  const Component = as || defaultTag;
 
   return (
-    <div className={`inline-flex items-baseline gap-2 font-sans tracking-tight ${className}`}>
-      {isOnSale && originalPriceFormatted && (
-        <span className="text-xs text-slate-400 line-through font-normal">
-          {originalPriceFormatted}
-        </span>
-      )}
-      <span className={`text-slate-950 dark:text-white font-bold ${sizeClasses[size]}`}>
-        {priceFormatted}
-      </span>
-    </div>
+    <Component
+      className={cn(headingVariants({ level, weight, tone, align }), className)}
+      {...props}
+    >
+      {children}
+    </Component>
+  );
+};
+
+/* ==========================================================================
+   TEXT PRIMITIVE
+   Small uppercase labels use wide letter-spacing in sans font.
+   Weights strictly limited to 300, 400, 500.
+   ========================================================================== */
+export const textVariants = cva('font-sans transition-colors duration-fast', {
+  variants: {
+    variant: {
+      lead: 'text-md sm:text-lg font-light leading-relaxed',
+      body: 'text-base font-normal leading-normal',
+      small: 'text-sm font-normal leading-normal',
+      caption: 'text-xs font-normal leading-normal',
+      micro: 'text-2xs font-normal leading-normal',
+      overline: 'text-2xs uppercase font-medium tracking-editorial leading-none',
+      label: 'text-xs uppercase font-medium tracking-widest leading-none',
+    },
+    tone: {
+      default: 'text-foreground',
+      muted: 'text-muted',
+      accent: 'text-accent',
+      danger: 'text-danger',
+      success: 'text-success',
+      warning: 'text-warning',
+      info: 'text-info',
+      inverse: 'text-primary-foreground',
+    },
+    weight: {
+      light: 'font-light',
+      normal: 'font-normal',
+      medium: 'font-medium',
+    },
+    align: {
+      left: 'text-left',
+      center: 'text-center',
+      right: 'text-right',
+    },
+  },
+  defaultVariants: {
+    variant: 'body',
+    tone: 'default',
+  },
+});
+
+export interface TextProps
+  extends React.HTMLAttributes<HTMLElement>,
+    VariantProps<typeof textVariants> {
+  as?: 'p' | 'span' | 'div' | 'label';
+}
+
+export const Text: React.FC<TextProps> = ({
+  as: Component = 'p',
+  variant,
+  tone,
+  weight,
+  align,
+  className,
+  children,
+  ...props
+}) => {
+  return (
+    <Component
+      className={cn(textVariants({ variant, tone, weight, align }), className)}
+      {...props}
+    >
+      {children}
+    </Component>
   );
 };

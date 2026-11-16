@@ -5,7 +5,7 @@
 
 import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import DOMPurify from 'dompurify';
-import { LineChart, TrendingUp, TrendingDown, DollarSign, MousePointer, Activity, Settings, UserCheck, Inbox, Plus, Check, Trash2, X, AlertCircle, Tag, Percent, Sparkles, AlertTriangle, Edit2, Search, QrCode, Printer, Download, ArrowLeft, PackagePlus, Image as ImageIcon, Layers, Mail, Calendar, Shield, Database, Upload, Lock, Unlock, RotateCcw, FileJson, HardDrive, RefreshCw, CheckCircle2, Eye, EyeOff, ShieldCheck, ShieldAlert, AlertOctagon, Truck, MapPin, History, User, Copy, ExternalLink, FileText, CheckCircle, ShoppingBag, Navigation, ChevronDown, ChevronLeft, ChevronRight, ArrowUpDown, ArrowUp, ArrowDown, Package, Loader2, Archive, BarChart3, FolderTree, CreditCard, Users, Zap, Scissors, Menu, SlidersHorizontal, Type, Edit3, LogOut, Send, Clock, Calculator, Phone } from 'lucide-react';
+import { LineChart, TrendingUp, TrendingDown, DollarSign, MousePointer, Activity, Settings, UserCheck, Inbox, Plus, Check, Trash2, X, AlertCircle, Tag, Percent, Sparkles, AlertTriangle, Edit2, Search, QrCode, Printer, Download, ArrowLeft, PackagePlus, Image as ImageIcon, Layers, Mail, Calendar, Shield, Database, Upload, Lock, Unlock, RotateCcw, FileJson, HardDrive, RefreshCw, CheckCircle2, Eye, EyeOff, ShieldCheck, ShieldAlert, AlertOctagon, Truck, MapPin, History, User, Copy, ExternalLink, FileText, CheckCircle, ShoppingBag, Navigation, ChevronDown, ChevronLeft, ChevronRight, ArrowUpDown, ArrowUp, ArrowDown, Package, Loader2, Archive, BarChart3, FolderTree, CreditCard, Users, Zap, Scissors, Menu, SlidersHorizontal, Type, Edit3, LogOut, Send, Clock, Calculator, Phone, Palette, Ruler } from 'lucide-react';
 import {
   ResponsiveContainer as RechartsResponsiveContainer,
   AreaChart as RechartsAreaChart,
@@ -21,28 +21,30 @@ import {
   Legend as RechartsLegend
 } from 'recharts';
 import QRCode from 'qrcode';
-import { Product, Order, InventoryAuditLog, ReturnRequest, CouponItem } from '../types';
+import { Product, Order, InventoryAuditLog, ReturnRequest, CouponItem, RefundClaim } from '../types';
 import { CurrencyType, formatPrice, convertPrice } from '../lib/currency';
 import { isCouponExpired, getCouponPercent, getCouponExpiry, formatCouponExpiry } from '../data';
 import ProductImageUpload from './ProductImageUpload';
 import { ProductFormEditor, generateSlug } from './ProductFormEditor';
-import { getSubcategoriesForCategory } from '../utils/productUtils';
+import { getSubcategoriesForCategory, dedupeUrls, normalizeImageUrl } from '../utils/productUtils';
 import { ShippingSettingsPanel } from './ShippingSettingsPanel';
 import SimplifiedAnalytics from './SimplifiedAnalytics';
 import { SiteSettingsPanel } from './SiteSettingsPanel';
 import AdminHeroSliderManager from './AdminHeroSliderManager';
+import AdminSizeGuideEditor from './AdminSizeGuideEditor';
 import { CategoryManagementPanel } from './CategoryManagementPanel';
 import { DEFAULT_TAX_CLASSES, getTaxClassConfig, getProductTaxInfo } from '../utils/taxUtils';
 import CustomClothingAdminView from './CustomClothingAdminView';
 import PromotionsManager from './PromotionsManager';
 import { clearVeloceLocalStorageItems, safeLocalStorageSetItem } from '../lib/storage';
-import { fetchCategoriesFromBackend } from '../utils/categoryUtils';
+import { fetchCategoriesFromBackend, loadCategoriesFromStorage } from '../utils/categoryUtils';
 import { sqliteService, fetchProducts } from '../services/api';
 import InventoryProductsTable from './InventoryProductsTable';
 import ProductEditHub from './ProductEditHub';
 import { CustomerList } from './CustomerList';
 import { getAuthHeaders } from '../utils/authTokens';
 import { ordersApi } from '../api/orders';
+import { StyleguidePage } from './StyleguidePage';
 
 import { lazyWithRetry } from '../lib/lazyWithRetry';
 
@@ -94,8 +96,10 @@ export type AdminSubTabId =
   | 'shipping'
   | 'hero-slider'
   | 'edit-product'
+  | 'size-guide'
   | 'site-settings'
-  | 'suppliers';
+  | 'suppliers'
+  | 'design-system';
 
 export const VALID_ADMIN_SUB_TABS: AdminSubTabId[] = [
   'analytics',
@@ -115,8 +119,10 @@ export const VALID_ADMIN_SUB_TABS: AdminSubTabId[] = [
   'shipping',
   'hero-slider',
   'edit-product',
+  'size-guide',
   'site-settings',
   'suppliers',
+  'design-system',
 ];
 
 interface DashboardAnalyticsProps {
@@ -200,16 +206,45 @@ export default function DashboardAnalytics({
   initialEditingProduct,
   initialAdminSubTab,
 }: DashboardAnalyticsProps) {
+  const [effectiveBackupTime, setEffectiveBackupTime] = useState<number>(() => {
+    const saved = typeof window !== 'undefined' ? localStorage.getItem('veloce_last_backup_time') : null;
+    return saved ? Math.max(parseInt(saved, 10) || 0, lastBackupTime || 0) : (lastBackupTime || 0);
+  });
+
+  useEffect(() => {
+    if (lastBackupTime && lastBackupTime > effectiveBackupTime) {
+      setEffectiveBackupTime(lastBackupTime);
+    }
+  }, [lastBackupTime]);
+
+  // Query server backup status on dashboard mount to ensure multi-device sync
+  useEffect(() => {
+    fetch('/api/system/backup-status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && typeof data.lastBackupTime === 'number' && data.lastBackupTime > 0) {
+          setEffectiveBackupTime((prev) => Math.max(prev, data.lastBackupTime));
+          localStorage.setItem('veloce_last_backup_time', data.lastBackupTime.toString());
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const [isBackupBannerDismissed, setIsBackupBannerDismissed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return sessionStorage.getItem('veloce_backup_banner_dismissed') === 'true';
+  });
+
   const getDaysSinceLastBackup = () => {
-    if (!lastBackupTime) return 'never';
-    const diffMs = Date.now() - lastBackupTime;
+    if (!effectiveBackupTime) return 'never';
+    const diffMs = Date.now() - effectiveBackupTime;
     const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
     if (diffDays === 0) return 'today';
     if (diffDays === 1) return 'yesterday';
     return `${diffDays} days ago`;
   };
 
-  const isBackupOverdue = !lastBackupTime || (Date.now() - lastBackupTime) >= 7 * 24 * 60 * 60 * 1000;
+  const isBackupOverdue = !effectiveBackupTime || (Date.now() - effectiveBackupTime) >= 7 * 24 * 60 * 60 * 1000;
 
   // Tabs within Admin Panel with persistence
   const [adminSubTab, setAdminSubTab] = useState<AdminSubTabId>(() => {
@@ -278,6 +313,7 @@ export default function DashboardAnalytics({
     { id: 'products' as const, label: 'Product Inventory & Stock Grid', category: 'Catalog', icon: Package, keywords: 'items catalog inventory stock sku price' },
     { id: 'edit-product' as const, label: 'Product Edit Hub & Duplicator', category: 'Catalog', icon: Edit3, keywords: 'create new product duplicate clone slug edit' },
     { id: 'categories' as const, label: 'Category & Subcategory Hierarchy', category: 'Catalog', icon: FolderTree, keywords: 'taxonomy subcategories departments groups' },
+    { id: 'size-guide' as const, label: 'Dynamic Size Guide & Fit Charts', category: 'Catalog', icon: Ruler, keywords: 'size guide measurements fashion fit ruler bust waist hips inseam clothing apparel tailoring' },
     { id: 'bulk-price' as const, label: 'Bulk Pricing & Margin Multipliers', category: 'Pricing', icon: Tag, keywords: 'discount bulk pricing percentage increase margin' },
     { id: 'orders' as const, label: 'Orders Pipeline & Fulfillment', category: 'Sales', icon: ShoppingBag, keywords: 'orders status fulfillment tracking receipts invoice' },
     { id: 'order-lookup' as const, label: 'Order Deep Lookup & Audit', category: 'Sales', icon: Search, keywords: 'find search trace order barcode tracking customer' },
@@ -292,6 +328,7 @@ export default function DashboardAnalytics({
     { id: 'inventory-logs' as const, label: 'Inventory Audit Trail Logs', category: 'Inventory', icon: History, keywords: 'audit changes adjustments ledger stock logs' },
     { id: 'backup' as const, label: 'Database Backup & Restore', category: 'System', icon: Database, keywords: 'snapshots download database recovery export json backup' },
     { id: 'site-settings' as const, label: 'Site Settings & KRA eTIMS Platform Config', category: 'System', icon: Settings, keywords: 'etims tax vat pin appearance branding theme backup smtp general font scale' },
+    { id: 'design-system' as const, label: 'Design System & Component Styleguide', category: 'System', icon: Palette, keywords: 'design system styleguide components typography colors theme tokens' },
   ], []);
 
   const adminSearchResults = React.useMemo(() => {
@@ -629,6 +666,10 @@ export default function DashboardAnalytics({
   }, [rawOrdersList]);
   const effectiveProducts = liveDbProducts !== null ? liveDbProducts : products;
 
+  const pendingOrdersBadgeCount = React.useMemo(() => {
+    return effectiveOrders.filter((o) => o.status === 'pending' || o.status === 'order_received').length;
+  }, [effectiveOrders]);
+
   // Custom Date Range filter states for Performance Analytics
   const [analyticsDateRange, setAnalyticsDateRange] = useState<{ start: string; end: string } | null>(null);
   const [startDateInput, setStartDateInput] = useState('');
@@ -667,9 +708,33 @@ export default function DashboardAnalytics({
     }
   };
 
+  const isValidPaymentRef = (ref?: string | null) => {
+    if (!ref) return false;
+    const s = String(ref).trim().toUpperCase();
+    return (
+      s !== '' &&
+      s !== '—' &&
+      s !== '-' &&
+      s !== 'NONE' &&
+      s !== '— NONE —' &&
+      s !== 'NULL' &&
+      s !== 'UNDEFINED' &&
+      s !== 'N/A' &&
+      !s.includes('PENDING') &&
+      !s.includes('UNPAID') &&
+      !s.includes('NONE') &&
+      s.length >= 4
+    );
+  };
+
   const isOrderPaid = (ord: Order) => {
-    const rawRef = String(ord.paymentReference || '').trim();
-    const hasValidRef = rawRef !== '' && !rawRef.toUpperCase().includes('PENDING') && !rawRef.toUpperCase().includes('UNPAID');
+    if (ord.paymentStatus === 'refunded' || ord.refundClaim?.status === 'refund_paid') return false;
+    if (ord.paymentStatus === 'unpaid') return false;
+    const hasValidRef = isValidPaymentRef(ord.paymentReference || ord.mpesaReceiptNumber);
+    const isMpesa = (ord.paymentMethod || '').toLowerCase().includes('mpesa') || (ord.paymentMethod || '').toLowerCase() === 'web';
+    if (isMpesa && !hasValidRef && ord.paymentStatus !== 'paid') {
+      return false;
+    }
     return Boolean(ord.isPaid || ord.paymentStatus === 'paid' || hasValidRef);
   };
 
@@ -751,6 +816,22 @@ export default function DashboardAnalytics({
       ordersApi.getOrderRefundClaim(order.id).then((claim) => {
         if (claim) {
           setWorkflowDialog(prev => prev.order ? ({ ...prev, order: { ...prev.order, refundClaim: claim } }) : prev);
+        } else {
+          // If no claim exists in DB yet, synthesize one with order details so admin can review and process refund immediately
+          const syntheticClaim: RefundClaim = {
+            id: `ref-claim-${order.id}`,
+            order_id: order.id,
+            amount: Number(order.total || 0),
+            reason: order.cancellationReason || 'Order cancelled after payment',
+            payment_reference: order.paymentReference || 'M-PESA',
+            status: 'refund_requested',
+            customer_name: order.customerName,
+            customer_email: order.customerEmail,
+            customer_phone: order.phone || (order as any).customerPhone || '',
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          };
+          setWorkflowDialog(prev => prev.order ? ({ ...prev, order: { ...prev.order, refundClaim: syntheticClaim } }) : prev);
         }
       }).catch(() => {});
     }
@@ -837,7 +918,7 @@ export default function DashboardAnalytics({
         claimUpdated = await ordersApi.processRefundClaim(ord.refundClaim.id, 'pay', {
           refundPaymentReference: workflowDialog.refundMpesaRef.trim().toUpperCase(),
         });
-        updated = { ...ord, refundClaim: claimUpdated };
+        updated = { ...ord, refundClaim: claimUpdated, paymentStatus: 'refunded' };
       } else if (action === 'refund-reject' && ord.refundClaim) {
         if (!workflowDialog.refundRejectReason.trim()) {
           setWorkflowDialog(prev => ({ ...prev, isLoading: false, error: 'Rejection reason is required.' }));
@@ -2118,6 +2199,11 @@ admin@ropenix.co.ke`;
       return;
     }
 
+    if (newProdPrice < Number(newProdCostPrice)) {
+      alert(`Base Selling Price (KES ${newProdPrice.toLocaleString()}) cannot be lower than Cost Price (KES ${Number(newProdCostPrice).toLocaleString()})!`);
+      return;
+    }
+
     let normalizedSku = newProdSku.trim().toUpperCase();
     if (!normalizedSku) {
       normalizedSku = generateAutoSku(newProdName, newProdCategory);
@@ -2174,7 +2260,7 @@ admin@ropenix.co.ke`;
       tags: ['AdminAdded', newProdCategory],
       type: newProdType,
       imageUrl: newProdImg,
-      images: [newProdImg, ...newProdGallery],
+      images: dedupeUrls([newProdImg, ...newProdGallery]),
       stock: newProdType === 'physical' ? Number(newProdStock) : null,
       lowStockThreshold: newProdType === 'physical' ? Number(newProdLowStockThreshold) : undefined,
       variations: createdVariations.length > 0 ? createdVariations : undefined,
@@ -2250,9 +2336,11 @@ admin@ropenix.co.ke`;
     setEditProdType((product.type as 'physical' | 'digital') || 'physical');
     setEditProdImg(product.imageUrl || '');
     
-    // Initial gallery - filter out main image to prevent duplications
-    const initialGallery = product.images ? product.images.filter(img => img !== product.imageUrl) : [];
-    setEditProdGallery(initialGallery);
+    // Initial gallery - filter out main image using normalized matching to prevent duplications
+    const mainImgKey = normalizeImageUrl(product.imageUrl);
+    const initialGallery = (product.images || [])
+      .filter((img) => Boolean(img) && normalizeImageUrl(img) !== mainImgKey);
+    setEditProdGallery(dedupeUrls(initialGallery));
     
     setEditProdStock(product.stock || 0);
     setEditProdLowStockThreshold(product.lowStockThreshold || 5);
@@ -2271,6 +2359,11 @@ admin@ropenix.co.ke`;
 
     if (editProdCostPrice === undefined || editProdCostPrice === null || Number(editProdCostPrice) <= 0) {
       alert('Cost Price is a required field! Please enter a valid cost price (> 0) to calculate profit, markup, and margin after taxation.');
+      return;
+    }
+
+    if (editProdPrice < Number(editProdCostPrice)) {
+      alert(`Base Selling Price (KES ${editProdPrice.toLocaleString()}) cannot be lower than Cost Price (KES ${Number(editProdCostPrice).toLocaleString()})!`);
       return;
     }
 
@@ -2331,7 +2424,7 @@ admin@ropenix.co.ke`;
       category: editProdCategory,
       type: editProdType,
       imageUrl: editProdImg,
-      images: [editProdImg, ...editProdGallery],
+      images: dedupeUrls([editProdImg, ...editProdGallery]),
       stock: editProdType === 'physical' ? Number(editProdStock) : null,
       lowStockThreshold: editProdType === 'physical' ? Number(editProdLowStockThreshold) : undefined,
       paymentRestriction: editProdPaymentRestriction,
@@ -2972,6 +3065,15 @@ admin@ropenix.co.ke`;
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
 
+      const now = Date.now();
+      setEffectiveBackupTime(now);
+      localStorage.setItem('veloce_last_backup_time', now.toString());
+      fetch('/api/system/record-backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ timestamp: now, type: 'direct_json' }),
+      }).catch(() => {});
+
       setCsvSuccessMsg('Database JSON Backup downloaded successfully!');
       setTimeout(() => setCsvSuccessMsg(''), 4500);
     } catch (err) {
@@ -2990,6 +3092,11 @@ admin@ropenix.co.ke`;
         allProducts={products}
         categories={customCategories.map((c, i) => ({ id: String(i + 1), name: c }))}
         currentUserRole="super_admin"
+        onAddCategory={(catName) => {
+          if (!customCategories.includes(catName)) {
+            saveCategories([...customCategories, catName]);
+          }
+        }}
         onSaveProduct={(savedProduct) => {
           if (editingProduct) {
             if (onUpdateProductDetails) {
@@ -3019,6 +3126,7 @@ admin@ropenix.co.ke`;
             setLiveDbProducts((prev) => (prev ? prev.map((p) => (p.id === editingProduct.id ? { ...p, ...savedProduct } : p)) : null));
             setAdminSubTab('products');
             try {
+              localStorage.removeItem(`veloce_edit_product_draft_${editingProduct.id}`);
               localStorage.removeItem('veloce_admin_editing_product_id');
               localStorage.setItem('veloce_admin_subtab', 'products');
             } catch {}
@@ -3045,15 +3153,18 @@ admin@ropenix.co.ke`;
           }
         }}
         onCancel={() => {
-          setEditingProduct(null);
-          setShowAddProdPage(false);
-          setAdminSubTab('products');
           try {
+            if (editingProduct) {
+              localStorage.removeItem(`veloce_edit_product_draft_${editingProduct.id}`);
+            }
             localStorage.removeItem('veloce_admin_show_add_prod');
             localStorage.removeItem('veloce_admin_editing_product_id');
             localStorage.removeItem('veloce_new_product_draft');
             localStorage.setItem('veloce_admin_subtab', 'products');
           } catch {}
+          setEditingProduct(null);
+          setShowAddProdPage(false);
+          setAdminSubTab('products');
           window.dispatchEvent(new CustomEvent('veloce_clear_admin_editing_product'));
           if (typeof window !== 'undefined' && window.history && window.history.pushState) {
             const url = new URL(window.location.href);
@@ -4098,7 +4209,7 @@ admin@ropenix.co.ke`;
                   value=""
                   onChange={(uploadedVal) => {
                     if (uploadedVal) {
-                      setEditProdGallery(prev => [...prev, uploadedVal]);
+                      setEditProdGallery(prev => dedupeUrls([...prev, uploadedVal]));
                     }
                   }}
                   label="Click or drag additional photo"
@@ -5208,7 +5319,7 @@ admin@ropenix.co.ke`;
                   value=""
                   onChange={(uploadedVal) => {
                     if (uploadedVal) {
-                      setNewProdGallery(prev => [...prev, uploadedVal]);
+                      setNewProdGallery(prev => dedupeUrls([...prev, uploadedVal]));
                     }
                   }}
                   label="Click or drag additional photo"
@@ -5420,27 +5531,66 @@ admin@ropenix.co.ke`;
   return (
     <div className="w-full h-full flex flex-col overflow-hidden bg-slate-50/70 dark:bg-slate-950 text-left">
       {/* Top Welcome Title & Executive Action Bar (Fixed Sub-Header) */}
-      <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200/90 dark:border-slate-800 px-4 sm:px-6 lg:px-8 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-3xs z-30">
-        <div className="flex items-center gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-white leading-tight">
-                Ropenix Collection Admin
-              </h1>
-              <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-[10px] font-mono font-bold uppercase tracking-wider hidden sm:inline-block">
-                {adminSubTab.replace('-', ' ')}
-              </span>
+      <header className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200/90 dark:border-slate-800 px-3 sm:px-5 lg:px-6 xl:px-8 py-2 sm:py-2.5 xl:py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3 shadow-3xs z-30">
+        <div className="flex items-center justify-between sm:justify-start gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            {/* Mobile Hamburger Drawer Trigger */}
+            <button
+              type="button"
+              onClick={() => setIsMobileAdminNavOpen(true)}
+              className="lg:hidden p-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer shrink-0"
+              aria-label="Open Admin Menu"
+              id="btn-admin-mobile-menu-toggle"
+            >
+              <Menu className="h-4.5 w-4.5" />
+            </button>
+
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <h1 className="font-display text-base sm:text-xl lg:text-2xl font-medium text-slate-900 dark:text-white leading-tight truncate">
+                  Ropenix Admin
+                </h1>
+                <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-[10px] font-mono font-medium uppercase tracking-wider capitalize truncate max-w-[130px] sm:max-w-none">
+                  {adminSubTab.replace('-', ' ')}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-normal mt-0.5 hidden md:block">
+                Live operational metrics, inventory management, orders pipeline &amp; administrative controls.
+              </p>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 font-normal mt-0.5">
-              Live operational metrics, inventory management, orders pipeline & administrative controls.
-            </p>
+          </div>
+
+          {/* Quick Header Actions for Mobile */}
+          <div className="flex items-center gap-1.5 sm:hidden shrink-0">
+            {onNavigateToSite && (
+              <button
+                type="button"
+                onClick={() => onNavigateToSite('home')}
+                className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 text-2xs font-mono font-medium flex items-center gap-1 transition-colors cursor-pointer"
+                title="View Live Storefront"
+              >
+                <span>Store</span>
+                <ExternalLink className="h-2.5 w-2.5" />
+              </button>
+            )}
+            {onLogout && (
+              <button
+                type="button"
+                onClick={onLogout}
+                className="p-1.5 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                title="Logout Superuser"
+                aria-label="Logout"
+              >
+                <LogOut className="h-4 w-4" />
+              </button>
+            )}
           </div>
         </div>
 
         {/* Admin Global Search Input with Command Palette */}
         <div ref={adminSearchContainerRef} className="relative flex-1 max-w-md w-full">
           <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 dark:text-slate-500 pointer-events-none" />
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 sm:h-4 sm:w-4 text-slate-400 dark:text-slate-500 pointer-events-none" />
             <input
               ref={adminSearchInputRef}
               type="text"
@@ -5451,7 +5601,7 @@ admin@ropenix.co.ke`;
                 setIsAdminSearchOpen(true);
               }}
               placeholder="Search products, orders, customers, or features..."
-              className="w-full h-9.5 pl-9.5 pr-14 rounded-xl border border-slate-250 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/80 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 dark:focus:border-indigo-400 focus:bg-white dark:focus:bg-slate-800 transition-all font-sans shadow-2xs"
+              className="w-full h-8.5 sm:h-9.5 pl-8.5 sm:pl-9.5 pr-10 sm:pr-14 rounded-xl border border-slate-250 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/80 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 dark:focus:border-indigo-400 focus:bg-white dark:focus:bg-slate-800 transition-all font-sans shadow-2xs"
               id="input-admin-global-search"
             />
             <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
@@ -5468,7 +5618,7 @@ admin@ropenix.co.ke`;
                   <X className="h-3.5 w-3.5" />
                 </button>
               ) : (
-                <kbd className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-slate-400 dark:text-slate-500 bg-slate-200/60 dark:bg-slate-700/60 border border-slate-300/60 dark:border-slate-600/60 rounded">
+                <kbd className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-mono font-medium text-slate-400 dark:text-slate-500 bg-slate-200/60 dark:bg-slate-700/60 border border-slate-300/60 dark:border-slate-600/60 rounded">
                   /
                 </kbd>
               )}
@@ -5599,32 +5749,48 @@ admin@ropenix.co.ke`;
             </div>
           )}
         </div>
-      </div>
+      </header>
 
       {/* Main Admin Flex Layout: Persistent Side Menu + Scrollable Content Area */}
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-        {/* Left Persistent Side Navigation */}
-        <aside className="w-full lg:w-68 xl:w-72 shrink-0 bg-white dark:bg-slate-900 border-b lg:border-b-0 lg:border-r border-slate-200/90 dark:border-slate-800 flex flex-col h-auto lg:h-full overflow-hidden p-3.5 shadow-3xs text-left z-20" id="admin-sidebar-menu">
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden relative">
+        {/* Mobile Backdrop Overlay */}
+        {isMobileAdminNavOpen && (
+          <div
+            className="lg:hidden fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-xs transition-opacity animate-in fade-in duration-200"
+            onClick={() => setIsMobileAdminNavOpen(false)}
+            aria-hidden="true"
+          />
+        )}
+
+        {/* Sidebar: Persistent on Desktop (lg:), Off-canvas Slide-over Drawer on Mobile */}
+        <aside
+          className={`
+            fixed inset-y-0 left-0 z-50 w-72 sm:w-80 max-w-[85vw] bg-white dark:bg-slate-900 shadow-2xl flex flex-col p-3 xl:p-3.5 transition-transform duration-200 ease-in-out text-left
+            lg:static lg:z-20 lg:w-60 xl:w-68 2xl:w-72 lg:max-w-none lg:shadow-3xs lg:border-r lg:border-slate-200/90 lg:dark:border-slate-800 lg:translate-x-0
+            ${isMobileAdminNavOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}
+          `}
+          id="admin-sidebar-menu"
+        >
           {/* Header Bar */}
-          <div className="flex items-center justify-between pb-3 border-b border-slate-150 dark:border-slate-800/80">
+          <div className="flex items-center justify-between pb-2.5 xl:pb-3 border-b border-slate-150 dark:border-slate-800/80">
             <div className="flex items-center gap-2.5">
-              <div className="h-8 w-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold shadow-4xs">
+              <div className="h-8 w-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-medium shadow-4xs">
                 <SlidersHorizontal className="h-4 w-4" />
               </div>
               <div>
-                <h3 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider font-sans leading-none">Admin Menu</h3>
+                <h3 className="text-xs font-medium text-slate-900 dark:text-white uppercase tracking-wider font-sans leading-none">Admin Menu</h3>
                 <p className="text-[10px] text-slate-400 font-mono mt-0.5">19 Studio Features</p>
               </div>
             </div>
 
-            {/* Mobile Expand / Collapse Button */}
+            {/* Close Button on Mobile Drawer */}
             <button
               type="button"
-              onClick={() => setIsMobileAdminNavOpen(!isMobileAdminNavOpen)}
-              className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+              onClick={() => setIsMobileAdminNavOpen(false)}
+              className="lg:hidden p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+              aria-label="Close Admin Menu"
             >
-              <Menu className="h-3.5 w-3.5" />
-              <span>{isMobileAdminNavOpen ? 'Hide' : 'Menu'}</span>
+              <X className="h-4 w-4" />
             </button>
           </div>
 
@@ -5633,34 +5799,27 @@ admin@ropenix.co.ke`;
             <div className="mt-2.5">
               <button
                 type="button"
-                onClick={() => onNavigateToSite('home')}
-                className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-slate-100/90 hover:bg-indigo-50 dark:bg-slate-800/80 dark:hover:bg-indigo-950/50 border border-slate-200/80 dark:border-slate-700/70 hover:border-indigo-300 dark:hover:border-indigo-600 text-slate-750 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-300 text-xs font-bold transition-all shadow-4xs group cursor-pointer"
+                onClick={() => {
+                  setIsMobileAdminNavOpen(false);
+                  onNavigateToSite('home');
+                }}
+                className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-slate-100/90 hover:bg-indigo-50 dark:bg-slate-800/80 dark:hover:bg-indigo-950/50 border border-slate-200/80 dark:border-slate-700/70 hover:border-indigo-300 dark:hover:border-indigo-600 text-slate-750 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-300 text-xs font-medium transition-all shadow-4xs group cursor-pointer"
                 id="btn-admin-sidebar-back-to-site"
                 title="Return to the public storefront website"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <ArrowLeft className="h-3.5 w-3.5 shrink-0 text-slate-500 group-hover:text-indigo-600 dark:text-slate-400 dark:group-hover:text-indigo-400 group-hover:-translate-x-0.5 transition-all" />
-                  <span className="truncate font-sans font-semibold">Back to Store</span>
+                  <span className="truncate font-sans font-medium">Back to Store</span>
                 </div>
-                <span className="text-[10px] font-mono font-medium text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700">
+                <span className="text-[10px] font-mono font-normal text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700">
                   Site ↗
                 </span>
               </button>
             </div>
           )}
 
-          {/* Active Tool Badge for Mobile */}
-          <div className="lg:hidden mt-2.5 pt-1">
-            <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40 text-xs">
-              <span className="text-[10px] font-semibold text-slate-400 uppercase font-mono">Current:</span>
-              <span className="font-bold text-indigo-900 dark:text-indigo-300 flex items-center gap-1.5 capitalize">
-                {adminSubTab.replace('-', ' ')}
-              </span>
-            </div>
-          </div>
-
           {/* Quick Search Filter */}
-          <div className={`mt-3 ${isMobileAdminNavOpen ? 'block' : 'hidden lg:block'}`}>
+          <div className="mt-2.5 xl:mt-3">
             <div className="relative">
               <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
               <input
@@ -5683,7 +5842,7 @@ admin@ropenix.co.ke`;
           </div>
 
           {/* Feature List (Independently scrollable inside persistent sidebar) */}
-          <div className={`mt-3 space-y-1 flex-1 min-h-0 overflow-y-auto custom-tab-scroll pr-0.5 max-h-[50vh] lg:max-h-none ${isMobileAdminNavOpen ? 'block' : 'hidden lg:block'}`}>
+          <div className="mt-2 xl:mt-3 space-y-0.5 xl:space-y-1 flex-1 min-h-0 overflow-y-auto custom-tab-scroll pr-0.5">
             {[
               {
                 id: 'analytics' as const,
@@ -5729,6 +5888,15 @@ admin@ropenix.co.ke`;
                 icon: FolderTree,
                 badge: `${customCategories.length}`,
                 badgeType: 'count',
+                iconColor: 'text-indigo-500',
+              },
+              {
+                id: 'size-guide' as const,
+                buttonId: 'btn-tab-size-guide',
+                label: 'Size Guide & Fit',
+                icon: Ruler,
+                badge: 'FASHION',
+                badgeType: 'tag-indigo',
                 iconColor: 'text-indigo-500',
               },
               {
@@ -5860,6 +6028,15 @@ admin@ropenix.co.ke`;
                 badgeType: 'tag-indigo',
                 iconColor: 'text-indigo-500',
               },
+              {
+                id: 'design-system' as const,
+                buttonId: 'btn-tab-design-system',
+                label: 'Design System',
+                icon: Palette,
+                badge: 'SYSTEM',
+                badgeType: 'tag-indigo',
+                iconColor: 'text-indigo-500',
+              },
             ]
               .filter((item) => {
                 if (!adminMenuFilter.trim()) return true;
@@ -5879,7 +6056,7 @@ admin@ropenix.co.ke`;
                     }}
                     className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer text-left ${
                       isActive
-                        ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-900 dark:text-indigo-200 font-bold border-l-3 border-indigo-600 shadow-4xs'
+                        ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-900 dark:text-indigo-200 font-medium shadow-4xs'
                         : 'text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/70'
                     }`}
                   >
@@ -5936,7 +6113,7 @@ admin@ropenix.co.ke`;
               'analytics', 'products', 'categories', 'bulk-price', 'orders', 
               'custom-clothing', 'email', 'campaigns', 'promotions', 'payouts', 
               'affiliates', 'inventory-logs', 'inventory-alerts', 
-              'backup', 'order-lookup', 'returns', 'shipping', 'hero-slider', 'site-settings'
+              'backup', 'order-lookup', 'returns', 'shipping', 'hero-slider', 'site-settings', 'size-guide'
             ].every((id) => !id.includes(adminMenuFilter.toLowerCase())) && (
               <div className="py-6 text-center text-xs text-slate-400">
                 No matching admin features.
@@ -5945,7 +6122,7 @@ admin@ropenix.co.ke`;
           </div>
 
           {/* Admin User Profile & Logout Action */}
-          <div className="mt-3 pt-3 border-t border-slate-200/90 dark:border-slate-800/80 space-y-2">
+          <div className="mt-2 xl:mt-3 pt-2 xl:pt-3 border-t border-slate-200/90 dark:border-slate-800/80 space-y-1.5 xl:space-y-2">
             <div className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-slate-100/80 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 shadow-5xs">
               <div className="flex items-center gap-2 min-w-0">
                 <div className="h-7 w-7 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-mono font-extrabold text-xs shrink-0">
@@ -5964,15 +6141,18 @@ admin@ropenix.co.ke`;
               <button
                 type="button"
                 id="btn-admin-sidebar-logout"
-                onClick={onLogout}
-                className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-950/60 border border-rose-200/90 dark:border-rose-900/40 text-rose-700 dark:text-rose-300 text-xs font-bold transition-all shadow-4xs group cursor-pointer"
+                onClick={() => {
+                  setIsMobileAdminNavOpen(false);
+                  onLogout();
+                }}
+                className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-950/60 border border-rose-200/90 dark:border-rose-900/40 text-rose-700 dark:text-rose-300 text-xs font-medium transition-all shadow-4xs group cursor-pointer"
                 title="Log out of Superuser Admin Session"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <LogOut className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400 group-hover:scale-110 group-hover:-translate-x-0.5 transition-transform" />
-                  <span className="truncate font-sans font-bold">Logout Superuser</span>
+                  <span className="truncate font-sans font-medium">Logout Superuser</span>
                 </div>
-                <span className="text-[10px] font-mono font-bold text-rose-600 dark:text-rose-300 bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-rose-200 dark:border-rose-800 shadow-5xs">
+                <span className="text-[10px] font-mono font-medium text-rose-600 dark:text-rose-300 bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-rose-200 dark:border-rose-800 shadow-5xs">
                   Exit ↩
                 </span>
               </button>
@@ -5988,7 +6168,7 @@ admin@ropenix.co.ke`;
             {onNavigateToSite ? (
               <button
                 onClick={() => onNavigateToSite('home')}
-                className="text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer font-sans font-semibold flex items-center gap-0.5"
+                className="text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer font-sans font-medium flex items-center gap-0.5"
                 title="Navigate to store homepage"
               >
                 <span>Live Site</span>
@@ -5997,7 +6177,7 @@ admin@ropenix.co.ke`;
             ) : (
               <button
                 onClick={() => setAdminSubTab('backup')}
-                className="text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer font-sans font-semibold"
+                className="text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer font-sans font-medium"
               >
                 Sync Backup
               </button>
@@ -6006,29 +6186,42 @@ admin@ropenix.co.ke`;
         </aside>
 
         {/* Right Scrollable Content Area */}
-        <main className="flex-1 min-w-0 h-full overflow-y-auto px-4 py-6 sm:px-6 lg:px-8 xl:px-10 bg-[#F9FAFB] dark:bg-slate-950 custom-tab-scroll text-left" id="admin-main-viewport">
+        <main className="flex-1 min-w-0 h-full overflow-y-auto px-3 sm:px-5 lg:px-6 xl:px-8 py-3.5 sm:py-4 pb-20 lg:pb-6 bg-[#F9FAFB] dark:bg-slate-950 custom-tab-scroll text-left" id="admin-main-viewport">
           {/* 7-Day Backup Reminder Box (Inside Scrollable Content Area) */}
-          {isBackupOverdue && (
+          {isBackupOverdue && !isBackupBannerDismissed && (
             <div className="mb-6 p-4 rounded-lg bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-sm animate-in slide-in-from-top duration-300" id="db-backup-reminder-banner">
               <div className="flex items-start gap-3">
                 <div className="mt-0.5 rounded-full p-1.5 bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-400 shrink-0">
                   <AlertTriangle className="h-5 w-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-semibold text-amber-950 dark:text-amber-200 font-sans">
+                  <h3 className="text-sm font-medium text-amber-950 dark:text-amber-200 font-sans">
                     Database Backup Recommended — Last saved: {getDaysSinceLastBackup()}
                   </h3>
-                  <p className="text-xs text-amber-800 dark:text-amber-300 font-extralight mt-0.5 max-w-2xl leading-relaxed">
-                    Because all product, order, affiliate offer, campaign and audit log states are persisted solely in your browser's LocalStorage, clearing your cache can result in data loss. We recommend downloading a fresh JSON backup every 7 days.
+                  <p className="text-xs text-amber-800 dark:text-amber-300 font-normal mt-0.5 max-w-2xl leading-relaxed">
+                    Your platform catalog, customer orders, and operational ledgers are securely synchronized with the central database. We recommend saving an offline JSON backup archive every 7 days for disaster recovery.
                   </p>
                 </div>
               </div>
-              <button
-                onClick={handleDownloadRawBackup}
-                className="shrink-0 inline-flex items-center gap-1.5 rounded-md bg-amber-600 text-white px-4 py-2 text-xs font-semibold transition-colors hover:bg-amber-700 cursor-pointer shadow-sm"
-              >
-                <Database className="h-3.5 w-3.5" /> Backup Database Now
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsBackupBannerDismissed(true);
+                    sessionStorage.setItem('veloce_backup_banner_dismissed', 'true');
+                  }}
+                  className="px-3 py-1.5 rounded-md border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 hover:bg-amber-100/60 dark:hover:bg-amber-900/30 text-xs font-medium transition-colors cursor-pointer"
+                >
+                  Dismiss
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadRawBackup}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 text-white px-4 py-2 text-xs font-medium transition-colors hover:bg-amber-700 cursor-pointer shadow-sm"
+                >
+                  <Database className="h-3.5 w-3.5" /> Backup Database Now
+                </button>
+              </div>
             </div>
           )}
 
@@ -6061,16 +6254,18 @@ admin@ropenix.co.ke`;
                     </div>
                     <div className="flex items-center gap-2">
                       <button
-                        onClick={() => onUpdateOrderStatus(ord.id, 'cancelled')}
-                        className="inline-flex h-7 items-center gap-1 rounded bg-rose-600 hover:bg-rose-700 text-white px-3 text-[10.5px] font-bold cursor-pointer transition-all shadow-4xs hover:scale-102"
+                        type="button"
+                        onClick={() => openWorkflowDialog(ord, 'cancel')}
+                        className="inline-flex h-7 items-center gap-1 rounded bg-rose-600 hover:bg-rose-700 text-white px-3 text-[10.5px] font-medium cursor-pointer transition-all shadow-4xs hover:scale-102"
                       >
-                        <Check className="h-3 w-3" /> Approve Cancellation
+                        <Check className="h-3 w-3" /> Review &amp; Cancel
                       </button>
                       <button
+                        type="button"
                         onClick={() => onUpdateOrderStatus(ord.id, 'pending')}
-                        className="inline-flex h-7 items-center gap-1 rounded border border-gray-200 dark:border-gray-800 bg-white hover:bg-gray-55 dark:bg-gray-900 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-350 px-3 text-[10.5px] font-bold cursor-pointer transition-all shadow-4xs hover:scale-102"
+                        className="inline-flex h-7 items-center gap-1 rounded border border-gray-200 dark:border-gray-800 bg-white hover:bg-gray-55 dark:bg-gray-900 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-350 px-3 text-[10.5px] font-medium cursor-pointer transition-all shadow-4xs hover:scale-102"
                       >
-                        <X className="h-3 w-3" /> Decline & Restore
+                        <X className="h-3 w-3" /> Decline &amp; Restore
                       </button>
                     </div>
                   </div>
@@ -6912,12 +7107,69 @@ admin@ropenix.co.ke`;
                               </td>
                               <td className="py-3">
                                 {(() => {
-                                  const isPaid = ord.paymentStatus === 'paid';
+                                  const rawStatus = (ord.status || 'pending').trim().toLowerCase();
+                                  const isCancelled = rawStatus === 'cancelled';
+                                  const isRefunded = ord.paymentStatus === 'refunded' || ord.refundClaim?.status === 'refund_paid';
+                                  const hasValidCode = isValidPaymentRef(ord.paymentReference || ord.mpesaReceiptNumber);
+                                  const isMpesa = (ord.paymentMethod || '').toLowerCase().includes('mpesa') || (ord.paymentMethod || '').toLowerCase() === 'web';
+
+                                  // If order is cancelled
+                                  if (isCancelled) {
+                                    if (isRefunded) {
+                                      return (
+                                        <div className="inline-flex items-center gap-1.5">
+                                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-sky-50 dark:bg-sky-950/60 border border-sky-200/80 dark:border-sky-800 text-sky-800 dark:text-sky-300 text-[9.5px] font-medium font-mono shadow-3xs">
+                                            <RotateCcw className="h-3 w-3 text-sky-600 dark:text-sky-400 shrink-0" />
+                                            <span>REFUNDED</span>
+                                          </span>
+                                        </div>
+                                      );
+                                    }
+
+                                    // Check if this cancelled order was paid
+                                    const wasPaid = !((isMpesa && !hasValidCode && ord.paymentStatus !== 'paid') || ord.paymentStatus === 'unpaid') &&
+                                      Boolean(ord.paymentStatus === 'paid' || ord.isPaid || hasValidCode || (ord.refundClaim && ord.refundClaim.status !== 'refund_rejected'));
+
+                                    if (wasPaid) {
+                                      return (
+                                        <div className="inline-flex items-center gap-1.5">
+                                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-50 dark:bg-amber-950/60 border border-amber-300/80 dark:border-amber-700 text-amber-800 dark:text-amber-300 text-[9.5px] font-medium font-mono shadow-3xs" title="Customer paid before cancellation. Refund disbursement required.">
+                                            <AlertCircle className="h-3 w-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                                            <span>PAID (REFUND DUE)</span>
+                                          </span>
+                                        </div>
+                                      );
+                                    }
+
+                                    // Cancelled but unpaid (zero financial liability)
+                                    return (
+                                      <div className="inline-flex items-center gap-1.5">
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-800/60 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-[9.5px] font-medium font-mono shadow-3xs" title="Order was unpaid when cancelled. No refund required.">
+                                          <span className="h-1.5 w-1.5 rounded-full bg-slate-400 shrink-0" />
+                                          <span>UNPAID (VOID)</span>
+                                        </span>
+                                      </div>
+                                    );
+                                  }
+
+                                  // Active (non-cancelled) orders:
+                                  if (isRefunded) {
+                                    return (
+                                      <div className="inline-flex items-center gap-1.5">
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-sky-50 dark:bg-sky-950/60 border border-sky-200/80 dark:border-sky-800 text-sky-800 dark:text-sky-300 text-[9.5px] font-medium font-mono shadow-3xs">
+                                          <RotateCcw className="h-3 w-3 text-sky-600 dark:text-sky-400 shrink-0" />
+                                          <span>REFUNDED</span>
+                                        </span>
+                                      </div>
+                                    );
+                                  }
+
+                                  const isPaid = ord.paymentStatus === 'paid' || (Boolean(ord.isPaid) && ord.paymentStatus !== 'unpaid');
 
                                   if (isPaid) {
                                     return (
                                       <div className="inline-flex items-center gap-1.5">
-                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-[9.5px] font-black font-mono shadow-3xs">
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-[9.5px] font-medium font-mono shadow-3xs">
                                           <CheckCircle2 className="h-3 w-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
                                           <span>PAID ✓</span>
                                         </span>
@@ -6925,7 +7177,7 @@ admin@ropenix.co.ke`;
                                           <button
                                             type="button"
                                             onClick={() => onUpdateOrderPaymentStatus(ord.id, 'unpaid', 'Payment status reverted to unpaid by admin')}
-                                            className="text-[9px] text-gray-400 hover:text-amber-700 dark:hover:text-amber-400 underline font-mono cursor-pointer transition-colors"
+                                            className="text-[9px] text-gray-400 hover:text-amber-700 dark:hover:text-amber-400 underline font-mono cursor-pointer transition-colors font-medium"
                                             title="Click to revert payment status to Unpaid"
                                           >
                                             Revert
@@ -6940,12 +7192,12 @@ admin@ropenix.co.ke`;
                                       <button
                                         type="button"
                                         onClick={() => onUpdateOrderPaymentStatus && onUpdateOrderPaymentStatus(ord.id, 'paid', 'Payment received & confirmed by admin')}
-                                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-50 hover:bg-emerald-50 dark:bg-amber-950/40 dark:hover:bg-emerald-950/50 border border-amber-300 hover:border-emerald-400 dark:border-amber-700 dark:hover:border-emerald-600 text-amber-900 hover:text-emerald-800 dark:text-amber-300 dark:hover:text-emerald-200 text-[9.5px] font-black font-mono transition-all cursor-pointer shadow-3xs group"
+                                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-50 hover:bg-emerald-50 dark:bg-amber-950/40 dark:hover:bg-emerald-950/50 border border-amber-300 hover:border-emerald-400 dark:border-amber-700 dark:hover:border-emerald-600 text-amber-900 hover:text-emerald-800 dark:text-amber-300 dark:hover:text-emerald-200 text-[9.5px] font-medium font-mono transition-all cursor-pointer shadow-3xs group"
                                         title="Click to confirm receipt of payment and toggle to PAID"
                                       >
                                         <span className="h-1.5 w-1.5 rounded-full bg-amber-500 group-hover:bg-emerald-500 animate-pulse shrink-0" />
                                         <span>UNPAID</span>
-                                        <span className="text-[8.5px] text-amber-700 group-hover:text-emerald-700 dark:text-amber-400 dark:group-hover:text-emerald-300 underline font-sans ml-0.5 font-bold">
+                                        <span className="text-[8.5px] text-amber-700 group-hover:text-emerald-700 dark:text-amber-400 dark:group-hover:text-emerald-300 underline font-sans ml-0.5 font-medium">
                                           Confirm Paid ✓
                                         </span>
                                       </button>
@@ -7046,14 +7298,19 @@ admin@ropenix.co.ke`;
                                   }
 
                                   if (normStatus === 'cancelled') {
+                                    const hasValidCode = isValidPaymentRef(ord.paymentReference || ord.mpesaReceiptNumber);
+                                    const isMpesa = (ord.paymentMethod || '').toLowerCase().includes('mpesa') || (ord.paymentMethod || '').toLowerCase() === 'web';
+                                    const wasPaid = !((isMpesa && !hasValidCode && ord.paymentStatus !== 'paid') || ord.paymentStatus === 'unpaid') &&
+                                      Boolean(ord.paymentStatus === 'paid' || ord.isPaid || hasValidCode || (ord.refundClaim && ord.refundClaim.status !== 'refund_rejected'));
+
                                     return (
                                       <div className="flex flex-col gap-1 items-start">
-                                        <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200/60 dark:border-rose-900 px-2.5 py-1 text-[10px] font-bold uppercase font-mono shadow-3xs">
+                                        <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200/60 dark:border-rose-900 px-2.5 py-1 text-[10px] font-medium uppercase font-mono shadow-3xs">
                                           <AlertOctagon className="h-3 w-3 text-rose-600 shrink-0" />
                                           Cancelled
                                         </span>
-                                        {ord.refundClaim && (
-                                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] font-mono font-bold uppercase ${
+                                        {ord.refundClaim ? (
+                                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] font-mono font-medium uppercase ${
                                             ord.refundClaim.status === 'refund_paid' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' :
                                             ord.refundClaim.status === 'refund_approved' ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300' :
                                             ord.refundClaim.status === 'refund_rejected' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300' :
@@ -7061,7 +7318,11 @@ admin@ropenix.co.ke`;
                                           }`}>
                                             Refund: {ord.refundClaim.status.replace('refund_', '')}
                                           </span>
-                                        )}
+                                        ) : wasPaid ? (
+                                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] font-mono font-medium uppercase bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                                            Refund: requested
+                                          </span>
+                                        ) : null}
                                       </div>
                                     );
                                   }
@@ -7222,18 +7483,35 @@ admin@ropenix.co.ke`;
                                     return null;
                                   })()}
 
-                                  {/* Manage Refund Claim button if order has one */}
-                                  {ord.refundClaim && (
-                                    <button
-                                      type="button"
-                                      onClick={() => openWorkflowDialog(ord, 'refund-claim')}
-                                      className="rounded bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-900/50 border border-amber-300 dark:border-amber-800 px-2 py-1 text-[10px] font-bold text-amber-800 dark:text-amber-300 cursor-pointer flex items-center gap-1 transition-colors"
-                                      title="Review and process customer refund claim"
-                                    >
-                                      <RotateCcw className="h-3 w-3" />
-                                      <span>Refund</span>
-                                    </button>
-                                  )}
+                                  {/* Manage Refund Claim button if order has one or if cancelled paid order */}
+                                  {(() => {
+                                    const rawStatus = (ord.status || 'pending').trim().toLowerCase();
+                                    const isCancelled = rawStatus === 'cancelled';
+                                    const hasValidCode = isValidPaymentRef(ord.paymentReference || ord.mpesaReceiptNumber);
+                                    const isMpesa = (ord.paymentMethod || '').toLowerCase().includes('mpesa') || (ord.paymentMethod || '').toLowerCase() === 'web';
+                                    const wasPaid = !((isMpesa && !hasValidCode && ord.paymentStatus !== 'paid') || ord.paymentStatus === 'unpaid') &&
+                                      Boolean(ord.paymentStatus === 'paid' || ord.isPaid || hasValidCode || (ord.refundClaim && ord.refundClaim.status !== 'refund_rejected'));
+                                    const isRefunded = ord.paymentStatus === 'refunded' || ord.refundClaim?.status === 'refund_paid';
+
+                                    if (ord.refundClaim || (isCancelled && wasPaid)) {
+                                      return (
+                                        <button
+                                          type="button"
+                                          onClick={() => openWorkflowDialog(ord, 'refund-claim')}
+                                          className={`rounded border px-2 py-1 text-[10px] font-medium cursor-pointer flex items-center gap-1 transition-colors ${
+                                            isRefunded
+                                              ? 'bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/40 dark:hover:bg-sky-900/50 border-sky-300 dark:border-sky-800 text-sky-800 dark:text-sky-300'
+                                              : 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-900/50 border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                                          }`}
+                                          title={isRefunded ? 'View processed refund and M-Pesa payout reference' : 'Review and disburse customer refund'}
+                                        >
+                                          <RotateCcw className="h-3 w-3" />
+                                          <span>{isRefunded ? 'Refunded' : 'Refund'}</span>
+                                        </button>
+                                      );
+                                    }
+                                    return null;
+                                  })()}
 
                                   {/* Strict Timeline & Audit Trail */}
                                   <button
@@ -8022,6 +8300,15 @@ admin@ropenix.co.ke`;
           link.click();
           URL.revokeObjectURL(url);
 
+          const now = Date.now();
+          setEffectiveBackupTime(now);
+          localStorage.setItem('veloce_last_backup_time', now.toString());
+          fetch('/api/system/record-backup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ timestamp: now, type: 'unified_export_json' }),
+          }).catch(() => {});
+
           setSecurityAuditLogs(prev => [
             {
               id: Date.now().toString(),
@@ -8049,6 +8336,15 @@ admin@ropenix.co.ke`;
           const updated = [newSnapshot, ...activeBackupSnapshots].slice(0, 3);
           setActiveBackupSnapshots(updated);
           safeLocalStorageSetItem('veloce_backup_snapshots', JSON.stringify(updated));
+
+          const now = Date.now();
+          setEffectiveBackupTime(now);
+          localStorage.setItem('veloce_last_backup_time', now.toString());
+          fetch('/api/system/record-backup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ timestamp: now, type: 'snapshot', notes: snapshotName }),
+          }).catch(() => {});
 
           setSecurityAuditLogs(prev => [
             {
@@ -9022,8 +9318,8 @@ admin@ropenix.co.ke`;
 
                       {/* Interactive Simulation Panel */}
                       <div className="flex flex-wrap items-center gap-1 p-1 bg-gray-50 border border-gray-150 rounded-lg shadow-3xs">
-                        <span className="text-[9px] font-mono font-bold text-gray-400 uppercase px-1.5 flex items-center gap-1">
-                          <Sparkles className="h-2.5 w-2.5 text-indigo-555" /> Simulate Stage:
+                        <span className="text-[9px] font-mono font-medium text-gray-400 uppercase px-1.5 flex items-center gap-1">
+                          <Sparkles className="h-2.5 w-2.5 text-indigo-500" /> Simulate Stage:
                         </span>
                         {(['pending', 'shipped', 'completed', 'cancelled', 'pending-cancellation'] as const).map((st) => {
                           const isStActive = selectedLookupOrder.status === st;
@@ -9037,155 +9333,100 @@ admin@ropenix.co.ke`;
                                   return;
                                 }
                                 onUpdateOrderStatus(selectedLookupOrder.id, st);
-                                // Reactively update selectedLookupOrder object references in local state
-                                setSelectedLookupOrder({
-                                  ...selectedLookupOrder,
-                                  status: st
-                                });
-                                if (onTriggerEmailToast) {
-                                  onTriggerEmailToast({
-                                    ...selectedLookupOrder,
-                                    status: st
-                                  }, st === 'completed' ? 'completed' : st === 'shipped' ? 'shipped' : 'pending');
-                                }
+                                setSelectedLookupOrder({ ...selectedLookupOrder, status: st });
                               }}
-                              className={`rounded-md px-2 py-1 text-[10px] font-mono font-bold capitalize transition-all cursor-pointer ${
+                              className={`px-2 py-0.5 rounded text-[9px] font-mono font-medium uppercase transition-all cursor-pointer ${
                                 isStActive
                                   ? 'bg-indigo-600 text-white shadow-xs'
-                                  : 'text-gray-450 hover:text-gray-750 hover:bg-gray-100'
+                                  : 'text-gray-500 hover:text-gray-900 hover:bg-gray-150'
                               }`}
                             >
-                              {st === 'pending' ? 'placed' : st === 'completed' ? 'completed' : st === 'pending-cancellation' ? 'pending cancel' : st}
+                              {st}
                             </button>
                           );
                         })}
                       </div>
                     </div>
 
-                    {selectedLookupOrder.status === 'cancelled' || selectedLookupOrder.status === 'pending-cancellation' ? (
-                      /* Cancelled Order Timeline */
-                      <div className="p-4 rounded-xl bg-rose-50/50 border border-rose-100 text-xs text-rose-800 space-y-4">
-                        <div className="flex items-start gap-3">
-                          <AlertTriangle className="h-5 w-5 text-rose-600 shrink-0 mt-0.5" />
-                          <div>
-                            <span className="font-bold text-rose-950 block">Transaction Ledger Terminated</span>
-                            <span className="text-[11px] text-rose-800 mt-1 block">
-                              {selectedLookupOrder.status === 'pending-cancellation' 
-                                ? 'This order is currently pending administrative review for cancellation.' 
-                                : 'This transaction was terminated. Cargo delivery processes have been voided.'}
-                            </span>
-                          </div>
+                    {/* Timeline Steps Display */}
+                    {selectedLookupOrder.status === 'cancelled' ? (
+                      <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/40 text-rose-800 dark:text-rose-300">
+                        <div className="font-medium flex items-center gap-1.5 text-xs">
+                          <AlertOctagon className="h-4 w-4 text-rose-600" />
+                          Order Cancelled
                         </div>
-                        <div className="pl-8 relative border-l-2 border-rose-200 py-2 space-y-4 font-mono text-[10px]">
-                          <div>
-                            <span className="font-bold text-rose-900 block">🛑 Cancelled milestone logged</span>
-                            <span className="text-gray-450 block mt-0.5">{getLogisticsTime(selectedLookupOrder.date, 1)}</span>
-                          </div>
-                          <div>
-                            <span className="font-bold text-gray-500 block">📦 Initial placement logs</span>
-                            <span className="text-gray-450 block mt-0.5">{selectedLookupOrder.date}</span>
-                          </div>
-                        </div>
+                        <p className="text-xs mt-1">
+                          Reason: {selectedLookupOrder.cancellationReason || 'Admin or customer cancellation'}
+                        </p>
                       </div>
                     ) : (
-                      /* Standard Milestones Progress Timeline */
-                      <div className="relative pl-6 border-l-2 border-gray-150 space-y-6">
+                      <div className="relative pl-6 space-y-6 before:absolute before:left-2.5 before:top-2 before:bottom-2 before:w-0.5 before:bg-gray-200 dark:before:bg-gray-700">
                         {(() => {
-                          const currentStage = selectedLookupOrder.status;
-                          const timelineSteps = [
+                          const curStatus = selectedLookupOrder.status || 'pending';
+                          const steps = [
                             {
-                              key: 'pending',
-                              label: 'Order Placed',
-                              icon: ShoppingBag,
-                              desc: 'Standard checkout log stored in Veloce local database system.',
-                              completedDesc: 'Your order has been ingested, and payment was successfully processed.',
+                              id: 'received',
+                              name: 'Order Placed & Registered',
+                              desc: 'Customer placed order; payment awaiting confirmation.',
+                              completedDesc: 'Order registered in database.',
                               offset: 0,
+                              isPassed: true,
+                              isActive: curStatus === 'pending',
                             },
                             {
-                              key: 'processing',
-                              label: 'Under Processing',
-                              icon: RefreshCw,
-                              desc: 'Fulfillment agents pick, scan, and consolidate your package.',
-                              completedDesc: 'Products successfully picked, security-tagged, and packed.',
-                              offset: 2,
+                              id: 'processing',
+                              name: 'Processing & Quality Assurance',
+                              desc: 'Packaging garments and running inventory allocation.',
+                              completedDesc: 'Packaging completed and dispatched to warehouse dock.',
+                              offset: 6,
+                              isPassed: curStatus === 'processing' || curStatus === 'shipped' || curStatus === 'completed',
+                              isActive: curStatus === 'processing',
                             },
                             {
-                              key: 'shipped',
-                              label: 'Shipped & En Route',
-                              icon: Truck,
-                              desc: 'Parcel in dispatch transit with our logistics carrier.',
-                              completedDesc: 'Carrier departed sorting facility. Live telemetry signal is broad, healthy, and stable.',
-                              offset: 14,
+                              id: 'shipped',
+                              name: 'Dispatched with Courier',
+                              desc: 'Package handed over to courier for transit.',
+                              completedDesc: `Dispatched with courier (Tracking: ${selectedLookupOrder.trackingNumber || 'Assigned'}).`,
+                              offset: 24,
+                              isPassed: curStatus === 'shipped' || curStatus === 'completed',
+                              isActive: curStatus === 'shipped',
                             },
                             {
-                              key: 'completed',
-                              label: 'Delivered',
-                              icon: CheckCircle2,
-                              desc: 'Awaiting hand-delivery at shipping destination address.',
-                              completedDesc: 'Fulfillment cycle complete. Parcel successfully delivered and recipient confirmed.',
-                              offset: 28,
-                            }
+                              id: 'completed',
+                              name: 'Delivered & Completed',
+                              desc: 'Package delivery to customer destination.',
+                              completedDesc: 'Delivered and accepted by customer.',
+                              offset: 48,
+                              isPassed: curStatus === 'completed',
+                              isActive: curStatus === 'completed',
+                            },
                           ];
 
-                          const stageKeys = ['pending', 'processing', 'shipped', 'completed'];
-                          const activeIdx = stageKeys.indexOf(currentStage);
-
-                          return timelineSteps.map((step, idx) => {
-                            const isCompleted = idx <= activeIdx;
-                            const isActive = currentStage === step.key;
-                            const StepIcon = step.icon;
-
+                          return steps.map((step) => {
+                            const isCompleted = step.isPassed && !step.isActive;
+                            const isActive = step.isActive;
                             return (
-                              <div key={step.key} className="relative">
-                                {/* Connector line */}
-                                <div className={`absolute -left-[31px] top-4 bottom-[-32px] w-[2px] transition-all last:hidden ${
-                                  isCompleted ? 'bg-indigo-600' : 'bg-gray-150'
-                                }`} />
-
-                                {/* Node Icon */}
-                                <div className={`absolute -left-[38px] top-1 h-6 w-6 rounded-full border-2 flex items-center justify-center text-xs transition-all z-10 ${
-                                  isCompleted
-                                    ? step.key === 'completed'
-                                      ? 'border-emerald-500 bg-emerald-500 text-white shadow-sm'
-                                      : 'border-indigo-600 bg-indigo-600 text-white shadow-sm'
-                                    : 'border-gray-200 bg-white text-gray-400'
-                                }`}>
-                                  <StepIcon className={`h-3.5 w-3.5 ${isActive && step.key !== 'completed' ? 'animate-spin' : ''}`} />
-                                </div>
-
-                                {/* Content Details */}
-                                <div className={`rounded-lg border p-4 transition-all ${
-                                  isActive
-                                    ? 'border-indigo-200 bg-indigo-50/10 shadow-3xs'
-                                    : isCompleted
-                                    ? 'border-gray-155 bg-white'
-                                    : 'border-gray-100 bg-transparent opacity-50'
-                                }`}>
-                                  <div className="flex flex-wrap items-center justify-between gap-2.5 mb-1">
-                                    <div className="flex items-center gap-2">
-                                      <span className={`text-[12px] font-bold ${
-                                        isActive ? 'text-indigo-650' : isCompleted ? 'text-gray-900' : 'text-gray-400'
-                                      }`}>
-                                        {step.label}
-                                      </span>
-                                      <span className={`text-[8px] font-bold font-mono px-1.5 py-0.5 rounded border uppercase tracking-wider ${
-                                        isCompleted
-                                          ? step.key === 'completed'
-                                            ? 'bg-emerald-50 border-emerald-100 text-emerald-700'
-                                            : 'bg-indigo-50 border-indigo-100 text-indigo-700'
-                                          : 'bg-gray-50 border-gray-100 text-gray-400'
-                                      }`}>
-                                        {isCompleted ? 'COMPLETED' : 'PENDING'}
-                                      </span>
-                                    </div>
-                                    {isCompleted && (
-                                      <span className="text-[10px] font-mono text-gray-450 font-light">
-                                        {getLogisticsTime(selectedLookupOrder.date, step.offset)}
-                                      </span>
-                                    )}
+                              <div key={step.id} className="relative flex items-start gap-3">
+                                <span
+                                  className={`absolute -left-6 mt-1 flex h-5 w-5 items-center justify-center rounded-full text-[10px] ring-4 ring-white dark:ring-slate-900 ${
+                                    isCompleted
+                                      ? 'bg-emerald-500 text-white'
+                                      : isActive
+                                      ? 'bg-indigo-600 text-white animate-pulse'
+                                      : 'bg-gray-200 dark:bg-gray-700 text-gray-500'
+                                  }`}
+                                >
+                                  {isCompleted ? <Check className="h-3 w-3" /> : '•'}
+                                </span>
+                                <div className="flex-1 min-w-0">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <h5 className="text-xs font-medium text-gray-900 dark:text-gray-100">{step.name}</h5>
+                                    <span className="text-[10px] font-mono text-gray-400">
+                                      {getLogisticsTime(selectedLookupOrder.date, step.offset)}
+                                    </span>
                                   </div>
                                   <p className={`text-[11px] leading-relaxed font-light ${
-                                    isCompleted || isActive ? 'text-gray-600' : 'text-gray-400'
+                                    isCompleted || isActive ? 'text-gray-600 dark:text-gray-300' : 'text-gray-400'
                                   }`}>
                                     {isCompleted ? step.completedDesc : step.desc}
                                   </p>
@@ -9710,11 +9951,27 @@ admin@ropenix.co.ke`;
         </div>
       )}
 
+      {adminSubTab === 'size-guide' && (
+        <div className="mt-6">
+          <AdminSizeGuideEditor />
+        </div>
+      )}
+
       {adminSubTab === 'suppliers' && (
         <div className="mt-6">
           <Suspense fallback={<ChartLoaderFallback />}>
             <SupplierManagementPanel darkMode={darkMode} currency={currency} />
           </Suspense>
+        </div>
+      )}
+
+      {adminSubTab === 'design-system' && (
+        <div className="mt-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
+          <StyleguidePage
+            darkMode={darkMode}
+            onToggleDarkMode={() => {}}
+            onBackToStore={() => onNavigateToSite('home')}
+          />
         </div>
       )}
 
@@ -10261,11 +10518,11 @@ admin@ropenix.co.ke`;
               <div className="space-y-4 text-xs">
                 <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 rounded-xl p-3.5 text-amber-900 dark:text-amber-300 space-y-2">
                   <div className="flex items-center justify-between">
-                    <div className="font-bold flex items-center gap-1.5">
+                    <div className="font-medium flex items-center gap-1.5">
                       <RotateCcw className="h-4 w-4 text-amber-600" />
                       Refund Claim #{workflowDialog.order.refundClaim.id}
                     </div>
-                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase ${
+                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-medium uppercase ${
                       workflowDialog.order.refundClaim.status === 'refund_paid' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' :
                       workflowDialog.order.refundClaim.status === 'refund_approved' ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300' :
                       workflowDialog.order.refundClaim.status === 'refund_rejected' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300' :
@@ -10276,84 +10533,86 @@ admin@ropenix.co.ke`;
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-[11px] pt-1 border-t border-amber-200/60 dark:border-amber-800/60">
                     <div>
-                      <span className="text-amber-700 dark:text-amber-400 block">Claim Amount:</span>
-                      <strong className="font-mono text-xs">KSh {workflowDialog.order.refundClaim.amount?.toLocaleString()}</strong>
+                      <span className="text-amber-700 dark:text-amber-400 block font-normal">Claim Amount:</span>
+                      <span className="font-mono text-xs font-medium">KSh {workflowDialog.order.refundClaim.amount?.toLocaleString()}</span>
                     </div>
                     <div>
-                      <span className="text-amber-700 dark:text-amber-400 block">Original Payment Ref:</span>
-                      <strong className="font-mono text-xs">{workflowDialog.order.refundClaim.paymentReference || 'N/A'}</strong>
+                      <span className="text-amber-700 dark:text-amber-400 block font-normal">Original Payment Ref:</span>
+                      <span className="font-mono text-xs font-medium">{workflowDialog.order.refundClaim.paymentReference || 'N/A'}</span>
                     </div>
                   </div>
                   <div className="text-[11px] pt-1">
-                    <span className="text-amber-700 dark:text-amber-400 block">Reason:</span>
-                    <p className="italic">{workflowDialog.order.refundClaim.reason}</p>
+                    <span className="text-amber-700 dark:text-amber-400 block font-normal">Reason:</span>
+                    <p className="italic font-normal">{workflowDialog.order.refundClaim.reason}</p>
                   </div>
                 </div>
 
-                {workflowDialog.order.refundClaim.status === 'refund_requested' && (
+                {(workflowDialog.order.refundClaim.status === 'refund_requested' || workflowDialog.order.refundClaim.status === 'refund_approved') && (
                   <div className="space-y-3 pt-2">
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        disabled={workflowDialog.isLoading}
-                        onClick={() => handleExecuteWorkflow('refund-approve')}
-                        className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
-                      >
-                        <Check className="h-4 w-4" />
-                        <span>Approve Refund Claim</span>
-                      </button>
-                    </div>
+                    {workflowDialog.order.refundClaim.status === 'refund_requested' && (
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={workflowDialog.isLoading}
+                          onClick={() => handleExecuteWorkflow('refund-approve')}
+                          className="flex-1 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                        >
+                          <Check className="h-4 w-4" />
+                          <span>Approve Refund Claim</span>
+                        </button>
+                      </div>
+                    )}
 
-                    <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-                      <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                        Reject Reason
+                    <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <label className="block text-[11px] font-medium uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                        M-Pesa Payout Reference Code *
                       </label>
                       <input
                         type="text"
-                        value={workflowDialog.refundRejectReason}
-                        onChange={(e) => setWorkflowDialog(prev => ({ ...prev, refundRejectReason: e.target.value }))}
-                        placeholder="e.g. Order was already fulfilled or refund policy expired"
-                        className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs focus:outline-hidden focus:ring-2 focus:ring-rose-500"
+                        value={workflowDialog.refundMpesaRef}
+                        onChange={(e) => setWorkflowDialog(prev => ({ ...prev, refundMpesaRef: e.target.value.toUpperCase() }))}
+                        placeholder="e.g. QKH9REF123 (Safaricom B2C Reference)"
+                        className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono font-medium uppercase focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
                       />
                       <button
                         type="button"
                         disabled={workflowDialog.isLoading}
-                        onClick={() => handleExecuteWorkflow('refund-reject')}
-                        className="w-full py-1.5 px-3 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-800 dark:bg-rose-950/60 dark:hover:bg-rose-900/80 dark:text-rose-300 font-bold text-xs transition-colors cursor-pointer"
+                        onClick={() => handleExecuteWorkflow('refund-pay')}
+                        className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
                       >
-                        Reject Claim
+                        <DollarSign className="h-4 w-4" />
+                        <span>Confirm Refund Paid via M-Pesa</span>
                       </button>
                     </div>
-                  </div>
-                )}
 
-                {workflowDialog.order.refundClaim.status === 'refund_approved' && (
-                  <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                      M-Pesa Payout Reference Code *
-                    </label>
-                    <input
-                      type="text"
-                      value={workflowDialog.refundMpesaRef}
-                      onChange={(e) => setWorkflowDialog(prev => ({ ...prev, refundMpesaRef: e.target.value.toUpperCase() }))}
-                      placeholder="e.g. QKH9REF123 (Safaricom B2C Reference)"
-                      className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono font-bold uppercase focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
-                    />
-                    <button
-                      type="button"
-                      disabled={workflowDialog.isLoading}
-                      onClick={() => handleExecuteWorkflow('refund-pay')}
-                      className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
-                    >
-                      <DollarSign className="h-4 w-4" />
-                      <span>Confirm Refund Paid via M-Pesa</span>
-                    </button>
+                    {workflowDialog.order.refundClaim.status === 'refund_requested' && (
+                      <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                        <label className="block text-[11px] font-medium uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                          Reject Reason
+                        </label>
+                        <input
+                          type="text"
+                          value={workflowDialog.refundRejectReason}
+                          onChange={(e) => setWorkflowDialog(prev => ({ ...prev, refundRejectReason: e.target.value }))}
+                          placeholder="e.g. Order was already fulfilled or refund policy expired"
+                          className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs focus:outline-hidden focus:ring-2 focus:ring-rose-500 font-normal"
+                        />
+                        <button
+                          type="button"
+                          disabled={workflowDialog.isLoading}
+                          onClick={() => handleExecuteWorkflow('refund-reject')}
+                          className="w-full py-1.5 px-3 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-800 dark:bg-rose-950/60 dark:hover:bg-rose-900/80 dark:text-rose-300 font-medium text-xs transition-colors cursor-pointer"
+                        >
+                          Reject Claim
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
                 {workflowDialog.order.refundClaim.status === 'refund_paid' && (
-                  <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 font-mono text-xs">
-                    ✓ Refund Paid via M-Pesa. Payout Ref: <strong>{workflowDialog.order.refundClaim.refundPaymentReference || 'CONFIRMED'}</strong>
+                  <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 font-mono text-xs font-medium">
+                    ✓ Refund Paid via M-Pesa. Payout Ref: <span className="font-medium underline">{workflowDialog.order.refundClaim.refundPaymentReference || 'CONFIRMED'}</span>
                   </div>
                 )}
               </div>
@@ -10553,6 +10812,84 @@ admin@ropenix.co.ke`;
       )}
         </main>
       </div>
+
+      {/* Mobile Sticky Bottom Admin Nav Bar for Fast 1-Tap Switching */}
+      <nav 
+        className="lg:hidden shrink-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 px-3 py-1.5 flex items-center justify-around z-30 shadow-lg"
+        aria-label="Admin Mobile Navigation"
+      >
+        {/* 1. Analytics */}
+        <button
+          type="button"
+          onClick={() => {
+            setAdminSubTab('analytics');
+            setIsMobileAdminNavOpen(false);
+          }}
+          className={`flex flex-col items-center justify-center py-1 px-3 rounded-xl transition-all cursor-pointer ${
+            adminSubTab === 'analytics'
+              ? 'text-indigo-600 dark:text-indigo-400 font-medium'
+              : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 font-normal'
+          }`}
+        >
+          <BarChart3 className="h-5 w-5" />
+          <span className="text-[10px] mt-0.5 font-sans">Analytics</span>
+        </button>
+
+        {/* 2. Inventory */}
+        <button
+          type="button"
+          onClick={() => {
+            setAdminSubTab('products');
+            setIsMobileAdminNavOpen(false);
+          }}
+          className={`flex flex-col items-center justify-center py-1 px-3 rounded-xl transition-all cursor-pointer relative ${
+            adminSubTab === 'products' || (adminSubTab as string) === 'add-product' || adminSubTab === 'edit-product'
+              ? 'text-indigo-600 dark:text-indigo-400 font-medium'
+              : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 font-normal'
+          }`}
+        >
+          <Package className="h-5 w-5" />
+          <span className="text-[10px] mt-0.5 font-sans">Inventory</span>
+        </button>
+
+        {/* 3. Orders */}
+        <button
+          type="button"
+          onClick={() => {
+            setAdminSubTab('orders');
+            setIsMobileAdminNavOpen(false);
+          }}
+          className={`flex flex-col items-center justify-center py-1 px-3 rounded-xl transition-all cursor-pointer relative ${
+            adminSubTab === 'orders'
+              ? 'text-indigo-600 dark:text-indigo-400 font-medium'
+              : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 font-normal'
+          }`}
+        >
+          <div className="relative">
+            <ShoppingBag className="h-5 w-5" />
+            {pendingOrdersBadgeCount > 0 && (
+              <span className="absolute -top-1 -right-2 px-1 min-w-[14px] h-[14px] rounded-full bg-rose-500 text-white text-[9px] font-mono font-medium flex items-center justify-center">
+                {pendingOrdersBadgeCount}
+              </span>
+            )}
+          </div>
+          <span className="text-[10px] mt-0.5 font-sans">Orders</span>
+        </button>
+
+        {/* 4. More (Drawer Toggle) */}
+        <button
+          type="button"
+          onClick={() => setIsMobileAdminNavOpen(true)}
+          className={`flex flex-col items-center justify-center py-1 px-3 rounded-xl transition-all cursor-pointer ${
+            isMobileAdminNavOpen || (!['analytics', 'products', 'edit-product', 'orders'].includes(adminSubTab))
+              ? 'text-indigo-600 dark:text-indigo-400 font-medium'
+              : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 font-normal'
+          }`}
+        >
+          <Menu className="h-5 w-5" />
+          <span className="text-[10px] mt-0.5 font-sans">More</span>
+        </button>
+      </nav>
     </div>
   );
 }

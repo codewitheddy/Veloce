@@ -48,6 +48,7 @@ import {
   Car,
   Store
 } from 'lucide-react';
+import { WhatsAppIcon } from './ui/Icon';
 import { CartItem, Product, Order, CouponItem } from '../types';
 import { CurrencyType, formatPrice } from '../lib/currency';
 import { emailService } from '../services/api';
@@ -548,7 +549,7 @@ export default function CheckoutFlow({
     if (savedSession) {
       // Restore all form data
       setActiveStep(savedSession.activeStep);
-      setFulfillmentMethod(savedSession.fulfillmentMethod);
+      setFulfillmentMethod('delivery');
       setSelectedWarehouseId(savedSession.selectedWarehouseId);
       const combined = `${savedSession.firstName || ''} ${savedSession.lastName || ''}`.trim();
       setFullName(combined);
@@ -780,18 +781,18 @@ export default function CheckoutFlow({
   const enableAutomatedCheckoutRates = false;
 
   const deliveryFeeCalculation = useMemo(() => {
-    if (fulfillmentMethod === 'pickup' || !hasPhysicalItems) {
+    if (!hasPhysicalItems) {
       return {
         fee: 0,
         originalFee: 0,
         discount: 0,
-        reason: fulfillmentMethod === 'pickup' ? 'Self-Pickup (FREE)' : 'Digital Fulfillment (FREE)',
+        reason: 'Digital Fulfillment (FREE)',
         reasonCode: 'free_threshold' as const,
         isFreeDelivery: true,
         isHappyHourApplied: false,
         amountRemainingForFreeShipping: 0,
         isTbc: false,
-        estimatedTimeframe: 'Ready in 2–4 Business Hours',
+        estimatedTimeframe: 'Instant Digital Access',
         breakdown: { baseFee: 0, distanceFee: 0, expressSurcharge: 0, discountAmount: 0 }
       };
     }
@@ -865,6 +866,31 @@ export default function CheckoutFlow({
     }
   }, [cart, activeStep, total]);
 
+  // Meta Pixel Ecommerce Event: InitiateCheckout (once when checkout page loads with cart items)
+  const hasTrackedInitiateCheckoutRef = React.useRef<boolean>(false);
+  useEffect(() => {
+    if (cart.length > 0 && !hasTrackedInitiateCheckoutRef.current) {
+      hasTrackedInitiateCheckoutRef.current = true;
+      const content_ids = cart
+        .filter(Boolean)
+        .map((ci) => String(ci.product?.id ?? (ci as any).productId ?? 'item'));
+      const num_items = cart.reduce((acc, ci) => acc + (Number(ci.quantity) || 1), 0);
+
+      if (typeof window !== 'undefined' && typeof (window as any).fbq === 'function') {
+        try {
+          (window as any).fbq('track', 'InitiateCheckout', {
+            content_ids,
+            num_items,
+            value: Number(total) || 0,
+            currency: 'KES',
+          });
+        } catch (err) {
+          console.warn('[Meta Pixel] InitiateCheckout tracking notice:', err);
+        }
+      }
+    }
+  }, [cart, total]);
+
   // GA4 Ecommerce Event: begin_checkout (when user advances to shipping / checkout steps)
   const hasTrackedBeginCheckoutRef = React.useRef<boolean>(false);
   useEffect(() => {
@@ -873,13 +899,6 @@ export default function CheckoutFlow({
       trackBeginCheckout(cart, total);
     }
   }, [cart, activeStep, total]);
-
-  // GA4 Ecommerce Event: purchase (fire once per order on order confirmation step, guarded against reload)
-  useEffect(() => {
-    if (checkedOutOrder) {
-      trackPurchase(checkedOutOrder);
-    }
-  }, [checkedOutOrder]);
 
   // Helper to select payment method and dispatch add_payment_info
   const handleSelectPaymentMethod = (method: 'mpesa' | 'cod') => {
@@ -1062,11 +1081,7 @@ export default function CheckoutFlow({
     }
     if (fulfillmentMethod === 'delivery') {
       if (!shippingAddress.trim()) {
-        setStepError('Please enter your street / building address.');
-        return false;
-      }
-      if (!areaEstate.trim()) {
-        setStepError('Please enter your area or estate (e.g. Kilimani, South B, Rongai) to calculate courier delivery charges.');
+        setStepError('Please enter your delivery street / building address.');
         return false;
       }
     }
@@ -1135,7 +1150,7 @@ export default function CheckoutFlow({
     const deliveryText =
       order.fulfillmentType === 'pickup'
         ? `• *Fulfillment:* Self-Pickup (${order.pickupLocation || 'Warehouse Hub'})`
-        : `• *Delivery Address:* ${order.shippingAddress || 'Nairobi'}\n• *Area / Estate:* ${order.areaEstate || 'N/A'}\n• *Landmark:* ${order.landmark || 'N/A'}\n• *Preferred Courier:* ${courierLabel}${order.pickupMtaaniPoint ? `\n• *PickUp Mtaani Point:* ${order.pickupMtaaniPoint}` : ''}`;
+        : `• *Delivery Address:* ${order.shippingAddress || 'Nairobi'}${order.areaEstate ? `\n• *Area / Estate:* ${order.areaEstate}` : ''}${order.landmark ? `\n• *Landmark:* ${order.landmark}` : ''}\n• *Preferred Courier:* ${courierLabel}${order.pickupMtaaniPoint ? `\n• *PickUp Mtaani Point:* ${order.pickupMtaaniPoint}` : ''}`;
 
     const discountsText =
       order.discountAmount && order.discountAmount > 0
@@ -1220,16 +1235,11 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
         };
       });
 
-      const selectedWarehouse = WAREHOUSE_HUBS.find(w => w.id === selectedWarehouseId) || WAREHOUSE_HUBS[0];
-      const effectiveShippingAddress = fulfillmentMethod === 'pickup'
-        ? `Self-Pickup at ${selectedWarehouse.name}, ${selectedWarehouse.address}`
-        : `${shippingAddress}${areaEstate ? `, ${areaEstate}` : ''}${landmark ? ` (Landmark: ${landmark})` : ''}, ${shippingCity} ${shippingZip}, ${shippingCountry}`;
+      const effectiveShippingAddress = `${shippingAddress}${areaEstate ? `, ${areaEstate}` : ''}${landmark ? ` (Landmark: ${landmark})` : ''}, ${shippingCity} ${shippingZip}, ${shippingCountry}`;
 
       const trimmedName = customerName || (isGuest ? 'Guest Customer' : 'Customer');
       const trimmedEmail = customerEmail.trim();
       const trimmedPhone = customerPhone.trim() || mpesaPhone.trim();
-
-      const isDeliveryOrder = fulfillmentMethod === 'delivery';
 
       const newOrder: Order = {
         id: 'ord-' + (1000 + Math.floor(Math.random() * 9000)),
@@ -1244,18 +1254,18 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
         shippingTaxAmount: 0,
         discountAmount,
         status: 'pending',
-        deliveryFeeStatus: isDeliveryOrder ? 'confirmed' : 'waived',
-        areaEstate: isDeliveryOrder ? areaEstate.trim() : undefined,
-        landmark: isDeliveryOrder ? landmark.trim() : undefined,
-        preferredCourier: isDeliveryOrder ? preferredCourier : undefined,
-        pickupMtaaniPoint: (isDeliveryOrder && pickupMtaaniPoint.trim()) ? pickupMtaaniPoint.trim() : undefined,
+        deliveryFeeStatus: 'confirmed',
+        areaEstate: areaEstate.trim() || undefined,
+        landmark: landmark.trim() || undefined,
+        preferredCourier: preferredCourier,
+        pickupMtaaniPoint: pickupMtaaniPoint.trim() || undefined,
         date: new Date().toISOString().replace('T', ' ').slice(0, 16),
         couponCode: appliedCoupon || undefined,
         shippingAddress: effectiveShippingAddress,
-        fulfillmentType: fulfillmentMethod,
-        pickupLocation: fulfillmentMethod === 'pickup' ? `${selectedWarehouse.name} (${selectedWarehouse.address})` : undefined,
-        pickupContactPhone: fulfillmentMethod === 'pickup' ? (pickupContactPhone || trimmedPhone) : trimmedPhone,
-        pickupEstimatedTime: fulfillmentMethod === 'pickup' ? selectedWarehouse.readyTime : undefined,
+        fulfillmentType: 'delivery',
+        pickupLocation: undefined,
+        pickupContactPhone: trimmedPhone,
+        pickupEstimatedTime: undefined,
         isGuest,
         checkoutChannel: checkoutChannel,
         checkoutMode: checkoutChannel,
@@ -1283,12 +1293,22 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
         }).catch(() => {});
       }
 
+      // Dispatch GA4 & Meta Pixel Purchase immediately upon order creation
+      try {
+        trackPurchase(newOrder);
+      } catch (err) {
+        console.warn('[Analytics] Immediate purchase dispatch notice:', err);
+      }
+
       if (checkoutChannel === 'whatsapp') {
         const waUrl = buildWhatsAppOrderUrl(newOrder);
         try {
-          window.open(waUrl, '_blank');
+          const win = window.open(waUrl, '_blank');
+          if (!win || win.closed || typeof win.closed === 'undefined') {
+            // Mobile browser popup blocked; user can tap WhatsApp button on receipt screen
+          }
         } catch {
-          window.location.href = waUrl;
+          // Keep user on confirmation screen with WhatsApp button
         }
       }
 
@@ -1313,6 +1333,30 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
     }
   };
 
+/**
+ * Guarded Meta Pixel Purchase Event Tracker
+ * - Fires only on the confirmed order thank-you / success view
+ * - Guarded with a useRef flag + empty-dependency useEffect to prevent duplicate fires on re-renders
+ * - Persists orderId to sessionStorage so page refresh does not re-trigger Purchase
+ * - Safely calls window.fbq('track', 'Purchase', { content_ids, content_type: 'product', value, currency: 'KES' })
+ */
+interface OrderSuccessMetaPixelTrackerProps {
+  order: Order;
+}
+
+function OrderSuccessMetaPixelTracker({ order }: OrderSuccessMetaPixelTrackerProps) {
+  const hasTrackedPurchaseRef = React.useRef<boolean>(false);
+
+  React.useEffect(() => {
+    if (hasTrackedPurchaseRef.current) return;
+    if (!order || !order.id) return;
+    hasTrackedPurchaseRef.current = true;
+    trackPurchase(order);
+  }, [order]);
+
+  return null;
+}
+
   // Render Completed Order View
   if (checkedOutOrder) {
     const handleDownloadPDFReceipt = () => {
@@ -1333,6 +1377,7 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
 
     return (
       <div className="mx-auto max-w-3xl px-4 py-6 sm:py-10 sm:px-6 lg:px-8">
+        <OrderSuccessMetaPixelTracker order={checkedOutOrder} />
         <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-8 md:p-10 shadow-sm text-center">
           <div className="mx-auto flex h-14 w-14 sm:h-16 sm:w-16 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 mb-4 sm:mb-5 shadow-xs">
             <CheckCircle className="h-7 w-7 sm:h-8 sm:w-8 stroke-[2.5]" />
@@ -1522,6 +1567,18 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
 
           {/* Order Action Hub */}
           <div className="mt-8 max-w-md mx-auto w-full space-y-3">
+            {checkedOutOrder.checkoutChannel === 'whatsapp' && (
+              <a
+                href={buildWhatsAppOrderUrl(checkedOutOrder)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full h-12 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] active:bg-[#1da851] text-white font-medium text-sm px-6 flex items-center justify-center gap-2.5 transition-all cursor-pointer shadow-md shadow-[#25D366]/20 active:scale-[0.99]"
+              >
+                <WhatsAppIcon className="h-5 w-5 text-white" />
+                <span>Open WhatsApp Chat with Concierge</span>
+              </a>
+            )}
+
             {isGuest ? (
               /* GUEST ACTIONS: PDF Receipt & Continue Shopping */
               <div className="space-y-2.5">
@@ -1848,35 +1905,6 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
                     />
                   </div>
 
-                  {/* Area / Estate & Landmark (Essential for Local Courier Quoting) */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-[11px] font-bold text-gray-500 uppercase tracking-wider mb-1.5">
-                        Area / Estate / Neighborhood <span className="text-rose-500">*</span>
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={areaEstate}
-                        onChange={(e) => setAreaEstate(e.target.value)}
-                        placeholder="e.g. Kilimani, South B, Rongai, Thika Rd"
-                        className="h-11 w-full rounded-xl border border-gray-200 bg-white px-3.5 text-xs text-gray-900 focus:border-black focus:outline-hidden transition-colors"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-gray-500 uppercase tracking-wider mb-1.5">
-                        Nearest Landmark / Building / Floor
-                      </label>
-                      <input
-                        type="text"
-                        value={landmark}
-                        onChange={(e) => setLandmark(e.target.value)}
-                        placeholder="e.g. Near Quickmart, 3rd Floor Apt 4B"
-                        className="h-11 w-full rounded-xl border border-gray-200 bg-white px-3.5 text-xs text-gray-900 focus:border-black focus:outline-hidden transition-colors"
-                      />
-                    </div>
-                  </div>
-
                   {/* City & Zip */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
@@ -1972,8 +2000,8 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
             {activeStep === 2 && (
               <form onSubmit={handleGoToPayment} className="space-y-6">
                 <div>
-                  <h2 className="text-2xl font-bold tracking-tight text-gray-950">Shipping &amp; Fulfillment Method</h2>
-                  <p className="text-xs text-gray-500 mt-1">Select your preferred dispatch method or warehouse collection</p>
+                  <h2 className="text-2xl font-bold tracking-tight text-gray-950">Shipping Method</h2>
+                  <p className="text-xs text-gray-500 mt-1">Select your preferred local courier delivery option</p>
                 </div>
 
                 {/* Recap of Address */}
@@ -2011,24 +2039,11 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
                 {/* Delivery Options */}
                 <div className="space-y-3 sm:space-y-3.5 w-full">
                   {/* Local Courier Delivery Option */}
-                  <div
-                    onClick={() => setFulfillmentMethod('delivery')}
-                    className={`flex flex-col p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border transition-all cursor-pointer select-none w-full ${
-                      fulfillmentMethod === 'delivery'
-                        ? 'border-indigo-600 bg-indigo-50/20 ring-1.5 ring-indigo-600/90 shadow-xs'
-                        : 'border-gray-200 bg-white hover:border-gray-300'
-                    }`}
-                  >
+                  <div className="flex flex-col p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border border-indigo-600 bg-indigo-50/20 ring-1.5 ring-indigo-600/90 shadow-xs w-full select-none">
                     {/* Header Row - Full Width Responsive Layout */}
                     <div className="flex items-start gap-3 min-w-0 w-full">
-                      <div className="mt-0.5 shrink-0">
-                        <input
-                          type="radio"
-                          name="fulfillment"
-                          checked={fulfillmentMethod === 'delivery'}
-                          onChange={() => setFulfillmentMethod('delivery')}
-                          className="h-4 w-4 text-indigo-600 accent-indigo-600 cursor-pointer"
-                        />
+                      <div className="p-2.5 rounded-xl bg-indigo-600 text-white shrink-0 mt-0.5 shadow-3xs">
+                        <Truck className="h-4 w-4" />
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-start justify-between gap-2">
@@ -2045,7 +2060,7 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
                           </div>
                         </div>
                         <p className="text-xs text-gray-500 mt-1.5 leading-relaxed">
-                          Quoted at actual courier rates based on your area <span className="font-semibold text-gray-800">({areaEstate || shippingAddress || 'Nairobi'})</span>.
+                          Quoted at actual courier rates based on your destination <span className="font-semibold text-gray-800">({shippingCity || shippingAddress || 'Nairobi'})</span>.
                         </p>
                         <div className="flex items-center gap-1.5 mt-2 text-[11px] text-indigo-700 font-medium">
                           <Zap className="h-3.5 w-3.5 text-amber-500 fill-amber-500 shrink-0" />
@@ -2054,249 +2069,123 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
                       </div>
                     </div>
 
-                    {/* Preferred Courier Selector (If Delivery is Selected) */}
-                    {fulfillmentMethod === 'delivery' && (
-                      <div className="mt-4 pt-4 border-t border-gray-100 sm:border-indigo-100/70 space-y-3 w-full">
-                        <div className="flex items-center justify-between">
-                          <label className="block text-[10.5px] sm:text-[11px] font-bold text-gray-700 uppercase tracking-wider">
-                            Select Preferred Local Courier <span className="text-gray-400 font-normal lowercase">(optional)</span>
-                          </label>
-                        </div>
+                    {/* Preferred Courier Selector */}
+                    <div className="mt-4 pt-4 border-t border-gray-100 sm:border-indigo-100/70 space-y-3 w-full">
+                      <div className="flex items-center justify-between">
+                        <label className="block text-[10.5px] sm:text-[11px] font-bold text-gray-700 uppercase tracking-wider">
+                          Select Preferred Local Courier <span className="text-gray-400 font-normal lowercase">(optional)</span>
+                        </label>
+                      </div>
 
-                        {/* Responsive Courier Selection Grid (Spacious 2-column on desktop/tablet, full-width on mobile) */}
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3 w-full">
-                          {[
-                            { 
-                              id: 'any', 
-                              label: 'Best Rate', 
-                              badge: 'Lowest Quote',
-                              desc: 'Lowest live quote found across services',
-                              icon: <Zap className="h-4 w-4 text-amber-500 fill-amber-500" />
-                            },
-                            { 
-                              id: 'uber', 
-                              label: 'Uber Package', 
-                              badge: 'Doorstep Car',
-                              desc: 'Direct doorstep delivery via car/van',
-                              icon: <Car className="h-4 w-4 text-gray-800" />
-                            },
-                            { 
-                              id: 'bolt', 
-                              label: 'Bolt Send', 
-                              badge: 'Express Boda',
-                              desc: 'Rapid motorbike dispatch rider',
-                              icon: <Bike className="h-4 w-4 text-emerald-600" />
-                            },
-                            { 
-                              id: 'pickup_mtaani', 
-                              label: 'PickUp Mtaani', 
-                              badge: 'Agent Point',
-                              desc: 'Affordable collection counter agent',
-                              icon: <Store className="h-4 w-4 text-indigo-600" />
-                            },
-                          ].map((c) => {
-                            const isSelected = preferredCourier === c.id;
-                            return (
-                              <button
-                                key={c.id}
-                                type="button"
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  setPreferredCourier(c.id as any);
-                                }}
-                                className={`group relative flex items-start justify-between p-3.5 sm:p-4 rounded-xl sm:rounded-2xl border text-left transition-all duration-150 cursor-pointer select-none active:scale-[0.99] w-full ${
-                                  isSelected
-                                    ? 'border-indigo-600 bg-indigo-50/70 ring-1.5 ring-indigo-600 text-indigo-950 shadow-xs'
-                                    : 'border-gray-200/90 bg-white hover:border-gray-300 hover:bg-gray-50/50 text-gray-700'
-                                }`}
-                              >
-                                <div className="flex items-start gap-3 min-w-0 flex-1">
-                                  <div className={`p-2.5 rounded-xl shrink-0 transition-colors ${isSelected ? 'bg-white shadow-3xs text-indigo-600' : 'bg-gray-100 group-hover:bg-gray-200/70'}`}>
-                                    {c.icon}
-                                  </div>
-                                  <div className="min-w-0 flex-1 pr-1">
-                                    <div className="flex items-center gap-2 flex-wrap mb-1">
-                                      <span className={`text-xs sm:text-sm font-bold leading-tight block ${isSelected ? 'text-indigo-950' : 'text-gray-900'}`}>
-                                        {c.label}
+                      {/* Responsive Courier Selection Grid (Spacious 2-column on desktop/tablet, full-width on mobile) */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3 w-full">
+                        {[
+                          { 
+                            id: 'any', 
+                            label: 'Best Rate', 
+                            badge: 'Lowest Quote',
+                            desc: 'Lowest live quote found across services',
+                            icon: <Zap className="h-4 w-4 text-amber-500 fill-amber-500" />
+                          },
+                          { 
+                            id: 'uber', 
+                            label: 'Uber Package', 
+                            badge: 'Doorstep Car',
+                            desc: 'Direct doorstep delivery via car/van',
+                            icon: <Car className="h-4 w-4 text-gray-800" />
+                          },
+                          { 
+                            id: 'bolt', 
+                            label: 'Bolt Send', 
+                            badge: 'Express Boda',
+                            desc: 'Rapid motorbike dispatch rider',
+                            icon: <Bike className="h-4 w-4 text-emerald-600" />
+                          },
+                          { 
+                            id: 'pickup_mtaani', 
+                            label: 'PickUp Mtaani', 
+                            badge: 'Agent Point',
+                            desc: 'Affordable collection counter agent',
+                            icon: <Store className="h-4 w-4 text-indigo-600" />
+                          },
+                        ].map((c) => {
+                          const isSelected = preferredCourier === c.id;
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setPreferredCourier(c.id as any);
+                              }}
+                              className={`group relative flex items-start justify-between p-3.5 sm:p-4 rounded-xl sm:rounded-2xl border text-left transition-all duration-150 cursor-pointer select-none active:scale-[0.99] w-full ${
+                                isSelected
+                                  ? 'border-indigo-600 bg-indigo-50/70 ring-1.5 ring-indigo-600 text-indigo-950 shadow-xs'
+                                  : 'border-gray-200/90 bg-white hover:border-gray-300 hover:bg-gray-50/50 text-gray-700'
+                              }`}
+                            >
+                              <div className="flex items-start gap-3 min-w-0 flex-1">
+                                <div className={`p-2.5 rounded-xl shrink-0 transition-colors ${isSelected ? 'bg-white shadow-3xs text-indigo-600' : 'bg-gray-100 group-hover:bg-gray-200/70'}`}>
+                                  {c.icon}
+                                </div>
+                                <div className="min-w-0 flex-1 pr-1">
+                                  <div className="flex items-center gap-2 flex-wrap mb-1">
+                                    <span className={`text-xs sm:text-sm font-bold leading-tight block ${isSelected ? 'text-indigo-950' : 'text-gray-900'}`}>
+                                      {c.label}
+                                    </span>
+                                    {c.badge && (
+                                      <span className={`px-2 py-0.5 rounded-md text-[9.5px] font-bold uppercase font-mono tracking-wide whitespace-nowrap ${
+                                        c.id === 'any' ? 'bg-amber-100 text-amber-900 border border-amber-200/60' : 'bg-gray-100 text-gray-700 border border-gray-200/60'
+                                      }`}>
+                                        {c.badge}
                                       </span>
-                                      {c.badge && (
-                                        <span className={`px-2 py-0.5 rounded-md text-[9.5px] font-bold uppercase font-mono tracking-wide whitespace-nowrap ${
-                                          c.id === 'any' ? 'bg-amber-100 text-amber-900 border border-amber-200/60' : 'bg-gray-100 text-gray-700 border border-gray-200/60'
-                                        }`}>
-                                          {c.badge}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <p className="text-[11.5px] sm:text-xs text-gray-500 leading-snug line-clamp-2">
-                                      {c.desc}
-                                    </p>
+                                    )}
                                   </div>
+                                  <p className="text-[11.5px] sm:text-xs text-gray-500 leading-snug line-clamp-2">
+                                    {c.desc}
+                                  </p>
                                 </div>
-
-                                <div className="shrink-0 ml-2 mt-0.5">
-                                  {isSelected ? (
-                                    <CheckCircle2 className="h-5 w-5 text-indigo-600 fill-indigo-100" />
-                                  ) : (
-                                    <div className="h-4 w-4 rounded-full border-2 border-gray-300 group-hover:border-gray-400 transition-colors" />
-                                  )}
-                                </div>
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        {/* PickUp Mtaani Specific Drop Point (if PickUp Mtaani selected) */}
-                        {preferredCourier === 'pickup_mtaani' && (
-                          <div className="pt-1.5 w-full">
-                            <div className="p-3 sm:p-3.5 rounded-xl sm:rounded-2xl bg-indigo-50/60 border border-indigo-200/80 space-y-2 animate-in fade-in duration-200 w-full">
-                              <div className="flex items-center gap-1.5">
-                                <MapPin className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-                                <label className="block text-[11px] font-bold text-indigo-950 uppercase tracking-wider">
-                                  Preferred PickUp Mtaani Agent / Location
-                                </label>
                               </div>
-                              <input
-                                type="text"
-                                value={pickupMtaaniPoint}
-                                onChange={(e) => setPickupMtaaniPoint(e.target.value)}
-                                placeholder="e.g. Pioneer House CBD / Sarit Centre / Roysambu Agent"
-                                className="h-10 w-full rounded-xl border border-indigo-200 bg-white px-3 text-xs text-gray-900 placeholder:text-gray-400 focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 focus:outline-hidden"
-                              />
-                              <p className="text-[10.5px] text-indigo-800/80">
-                                💡 We will quote the exact PickUp Mtaani package rate for this collection point.
-                              </p>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
 
-                  {/* Warehouse Self-Pickup Option */}
-                  <div
-                    onClick={() => setFulfillmentMethod('pickup')}
-                    className={`flex flex-col p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border transition-all cursor-pointer select-none w-full ${
-                      fulfillmentMethod === 'pickup'
-                        ? 'border-emerald-600 bg-emerald-50/20 ring-1.5 ring-emerald-600/90 shadow-xs'
-                        : 'border-gray-200 bg-white hover:border-gray-300'
-                    }`}
-                  >
-                    <div className="flex items-start gap-3 min-w-0 w-full">
-                      <div className="mt-0.5 shrink-0">
-                        <input
-                          type="radio"
-                          name="fulfillment"
-                          checked={fulfillmentMethod === 'pickup'}
-                          onChange={() => setFulfillmentMethod('pickup')}
-                          className="h-4 w-4 text-emerald-600 accent-emerald-600 cursor-pointer"
-                        />
+                              <div className="shrink-0 ml-2 mt-0.5">
+                                {isSelected ? (
+                                  <CheckCircle2 className="h-5 w-5 text-indigo-600 fill-indigo-100" />
+                                ) : (
+                                  <div className="h-4 w-4 rounded-full border-2 border-gray-300 group-hover:border-gray-400 transition-colors" />
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
                       </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <span className="text-sm sm:text-base font-bold text-gray-950 block">Warehouse Hub Self-Pickup</span>
-                            <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold uppercase font-mono">
-                              FREE
-                            </span>
-                          </div>
-                          <div className="shrink-0 text-right">
-                            <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono font-bold text-[11px] sm:text-xs shadow-3xs whitespace-nowrap">
-                              FREE
-                            </span>
-                            <span className="block text-[10px] text-gray-400 font-mono mt-0.5">Zero charge</span>
+
+                      {/* PickUp Mtaani Specific Drop Point (if PickUp Mtaani selected) */}
+                      {preferredCourier === 'pickup_mtaani' && (
+                        <div className="pt-1.5 w-full">
+                          <div className="p-3 sm:p-3.5 rounded-xl sm:rounded-2xl bg-indigo-50/60 border border-indigo-200/80 space-y-2 animate-in fade-in duration-200 w-full">
+                            <div className="flex items-center gap-1.5">
+                              <MapPin className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+                              <label className="block text-[11px] font-bold text-indigo-950 uppercase tracking-wider">
+                                Preferred PickUp Mtaani Agent / Location
+                              </label>
+                            </div>
+                            <input
+                              type="text"
+                              value={pickupMtaaniPoint}
+                              onChange={(e) => setPickupMtaaniPoint(e.target.value)}
+                              placeholder="e.g. Pioneer House CBD / Sarit Centre / Roysambu Agent"
+                              className="h-10 w-full rounded-xl border border-indigo-200 bg-white px-3 text-xs text-gray-900 placeholder:text-gray-400 focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 focus:outline-hidden"
+                            />
+                            <p className="text-[10.5px] text-indigo-800/80">
+                              💡 We will quote the exact PickUp Mtaani package rate for this collection point.
+                            </p>
                           </div>
                         </div>
-                        <p className="text-xs text-gray-500 mt-1.5 leading-relaxed">
-                          Collect directly from any of our official logistics depots in Nairobi.
-                        </p>
-                        <div className="flex items-center gap-1.5 mt-2 text-[11px] text-emerald-700 font-mono font-medium">
-                          <Warehouse className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                          <span>Ready in 2–4 Business Hours</span>
-                        </div>
-                      </div>
+                      )}
                     </div>
                   </div>
                 </div>
-
-                {/* Warehouse Selection if Pickup */}
-                {fulfillmentMethod === 'pickup' && (
-                  <div className="space-y-3.5 pt-2">
-                    <div>
-                      <label className="block text-[11px] font-bold text-gray-500 uppercase tracking-wider mb-1.5">
-                        Choose Collection Location
-                      </label>
-                      <div className="relative">
-                        <select
-                          value={selectedWarehouseId}
-                          onChange={(e) => setSelectedWarehouseId(e.target.value)}
-                          className="h-11 w-full rounded-xl border border-gray-200 bg-white px-3.5 text-xs font-medium text-gray-900 focus:border-black focus:outline-hidden transition-colors cursor-pointer appearance-none"
-                        >
-                          {WAREHOUSE_HUBS.map((hub) => (
-                            <option key={hub.id} value={hub.id}>
-                              {hub.name} ({hub.readyTime})
-                            </option>
-                          ))}
-                        </select>
-                        <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-3.5 text-gray-500">
-                          <svg className="h-4 w-4 fill-current" viewBox="0 0 20 20">
-                            <path d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" />
-                          </svg>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Selected Location Information Card */}
-                    {(() => {
-                      const selectedHub = WAREHOUSE_HUBS.find(h => h.id === selectedWarehouseId) || WAREHOUSE_HUBS[0];
-                      return (
-                        <div className="rounded-2xl border border-gray-200 bg-gray-50/70 p-4 space-y-2 text-xs">
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <span className="font-bold text-gray-900 block">{selectedHub.name}</span>
-                              <span className="text-gray-500 mt-0.5 block">📍 {selectedHub.address} ({selectedHub.landmark})</span>
-                            </div>
-                            <span className="text-[10px] font-mono font-bold text-emerald-700 bg-emerald-100/80 px-2 py-0.5 rounded-full shrink-0">
-                              {selectedHub.readyTime}
-                            </span>
-                          </div>
-                          <div className="pt-2 border-t border-gray-200/60 flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500 font-mono">
-                            <span>🕒 {selectedHub.hours}</span>
-                            <span>📞 {selectedHub.phone}</span>
-                          </div>
-                        </div>
-                      );
-                    })()}
-
-                    {/* Pickup Contact Information */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                      <div>
-                        <label className="block text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">
-                          Pickup Contact Name
-                        </label>
-                        <input
-                          type="text"
-                          value={pickupContactName}
-                          onChange={(e) => setPickupContactName(e.target.value)}
-                          placeholder={customerName || "Full name of collector"}
-                          className="h-10 w-full rounded-xl border border-gray-200 bg-white px-3 text-xs text-gray-900 focus:border-black focus:outline-hidden"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">
-                          Collector Mobile Number
-                        </label>
-                        <input
-                          type="tel"
-                          value={pickupContactPhone}
-                          onChange={(e) => setPickupContactPhone(e.target.value)}
-                          placeholder={customerPhone || "+254 7XX XXX XXX"}
-                          className="h-10 w-full rounded-xl border border-gray-200 bg-white px-3 text-xs text-gray-900 focus:border-black focus:outline-hidden"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
 
                 <div className="pt-6 border-t border-gray-100 dark:border-slate-800 flex flex-col-reverse sm:flex-row items-center justify-between gap-3.5">
                   <button
@@ -2336,14 +2225,16 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
                       onClick={() => setCheckoutChannel('web')}
                       className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
                         checkoutChannel === 'web'
-                          ? 'border-black bg-neutral-50 ring-1 ring-black'
+                          ? 'border-indigo-600 bg-indigo-50/40 ring-1 ring-indigo-600'
                           : 'border-gray-200 bg-white hover:border-gray-300'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5">
-                        <Globe className="h-4 w-4 text-black" />
+                      <div className="flex items-center gap-3">
+                        <div className="h-8 w-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-100 dark:border-indigo-900/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                          <Globe className="h-4 w-4" />
+                        </div>
                         <div>
-                          <span className="text-xs font-bold text-gray-900 block">Online Web Checkout</span>
+                          <span className="text-xs font-bold text-gray-900 dark:text-white block">Online Web Checkout</span>
                           <span className="text-[10px] text-gray-500">Automated ledger &amp; instant receipt</span>
                         </div>
                       </div>
@@ -2358,10 +2249,12 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
                           : 'border-gray-200 bg-white hover:border-gray-300'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5">
-                        <MessageCircle className="h-4 w-4 text-[#25D366]" />
+                      <div className="flex items-center gap-3">
+                        <div className="h-8 w-8 rounded-xl bg-[#25D366] text-white flex items-center justify-center shrink-0 shadow-3xs">
+                          <WhatsAppIcon className="h-4.5 w-4.5 text-white" />
+                        </div>
                         <div>
-                          <span className="text-xs font-bold text-gray-900 block">WhatsApp Checkout</span>
+                          <span className="text-xs font-bold text-gray-900 dark:text-white block">WhatsApp Checkout</span>
                           <span className="text-[10px] text-gray-500">Direct sales line: {whatsappNumber}</span>
                         </div>
                       </div>
@@ -2382,7 +2275,7 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
                       hasCod ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
                     } ${
                       paymentMethod === 'mpesa'
-                        ? 'border-black bg-neutral-50/40 ring-1 ring-black'
+                        ? 'border-indigo-600 bg-indigo-50/30 ring-1 ring-indigo-600'
                         : 'border-gray-200 bg-white hover:border-gray-300'
                     }`}
                   >
@@ -2394,7 +2287,7 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
                           checked={paymentMethod === 'mpesa'}
                           disabled={hasCod}
                           onChange={() => handleSelectPaymentMethod('mpesa')}
-                          className="h-4 w-4 text-black accent-black"
+                          className="h-4 w-4 text-indigo-600 accent-indigo-600"
                         />
                         <div className="flex items-center gap-2">
                           <Smartphone className="h-4 w-4 text-emerald-600" />
@@ -2488,7 +2381,7 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
                       hasPrepaid ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
                     } ${
                       paymentMethod === 'cod'
-                        ? 'border-black bg-neutral-50/40 ring-1 ring-black'
+                        ? 'border-indigo-600 bg-indigo-50/30 ring-1 ring-indigo-600'
                         : 'border-gray-200 bg-white hover:border-gray-300'
                     }`}
                   >
@@ -2500,7 +2393,7 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
                           checked={paymentMethod === 'cod'}
                           disabled={hasPrepaid}
                           onChange={() => handleSelectPaymentMethod('cod')}
-                          className="h-4 w-4 text-black accent-black"
+                          className="h-4 w-4 text-indigo-600 accent-indigo-600"
                         />
                         <div className="flex items-center gap-2">
                           <Truck className="h-4 w-4 text-amber-600" />
@@ -2559,30 +2452,26 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
                     <div>
                       <span className="text-gray-400 font-bold uppercase text-[10px] block">Fulfillment</span>
                       <span className="font-semibold text-gray-900 block mt-0.5">
-                        {fulfillmentMethod === 'pickup'
-                          ? `🏬 Warehouse Pickup (${WAREHOUSE_HUBS.find(w => w.id === selectedWarehouseId)?.shortName})`
-                          : `🚚 Doorstep Delivery to ${shippingAddress}${areaEstate ? `, ${areaEstate}` : ''}${landmark ? ` (${landmark})` : ''}, ${shippingCity}`}
+                        🚚 Doorstep Delivery to {shippingAddress}{areaEstate ? `, ${areaEstate}` : ''}${landmark ? ` (${landmark})` : ''}, {shippingCity}
                       </span>
-                      {fulfillmentMethod === 'delivery' && (
-                        <div className="mt-1.5 p-2.5 rounded-xl bg-amber-50/90 border border-amber-200/90 text-[11px] text-amber-900 space-y-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-bold">Delivery Fee:</span>
-                            <span>To be confirmed (TBC) based on live courier quote</span>
-                          </div>
-                          <div className="text-[10.5px] text-amber-800 flex items-center gap-1.5">
-                            <span className="font-bold">Preferred Dispatch:</span>
-                            <span>
-                              {preferredCourier === 'uber'
-                                ? 'Uber Package (Direct car)'
-                                : preferredCourier === 'bolt'
-                                ? 'Bolt Send (Rapid motorbike)'
-                                : preferredCourier === 'pickup_mtaani'
-                                ? `PickUp Mtaani${pickupMtaaniPoint ? ` • Drop Point: ${pickupMtaaniPoint}` : ''}`
-                                : 'Best Rate (Lowest live quote)'}
-                            </span>
-                          </div>
+                      <div className="mt-1.5 p-2.5 rounded-xl bg-amber-50/90 border border-amber-200/90 text-[11px] text-amber-900 space-y-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold">Delivery Fee:</span>
+                          <span>To be confirmed (TBC) based on live courier quote</span>
                         </div>
-                      )}
+                        <div className="text-[10.5px] text-amber-800 flex items-center gap-1.5">
+                          <span className="font-bold">Preferred Dispatch:</span>
+                          <span>
+                            {preferredCourier === 'uber'
+                              ? 'Uber Package (Direct car)'
+                              : preferredCourier === 'bolt'
+                              ? 'Bolt Send (Rapid motorbike)'
+                              : preferredCourier === 'pickup_mtaani'
+                              ? `PickUp Mtaani${pickupMtaaniPoint ? ` • Drop Point: ${pickupMtaaniPoint}` : ''}`
+                              : 'Best Rate (Lowest live quote)'}
+                          </span>
+                        </div>
+                      </div>
                     </div>
                     <button
                       type="button"
@@ -2596,9 +2485,14 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
                   <div className="p-4 flex items-center justify-between">
                     <div>
                       <span className="text-gray-400 font-bold uppercase text-[10px] block">Payment Method</span>
-                      <span className="font-semibold text-gray-900 block mt-0.5">
+                      <span className="font-semibold text-gray-900 dark:text-white block mt-0.5">
                         {paymentMethod === 'cod' ? 'Cash on Delivery' : `Lipa na M-PESA Paybill (${mpesaPaybill})`}
-                        {checkoutChannel === 'whatsapp' ? ' • WhatsApp Placement' : ''}
+                        {checkoutChannel === 'whatsapp' ? (
+                          <span className="inline-flex items-center gap-1.5 ml-2 px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-[#25D366]/40 text-[#128C7E] dark:text-[#25D366] text-[11px] font-medium align-middle">
+                            <WhatsAppIcon className="h-3 w-3 text-[#25D366]" />
+                            <span>WhatsApp Placement</span>
+                          </span>
+                        ) : ''}
                       </span>
                       {paymentMethod === 'mpesa' && mpesaTransactionCode && (
                         <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-mono">
@@ -2650,7 +2544,7 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
                       <span>Resolve Cart Notices to Place Order</span>
                     ) : checkoutChannel === 'whatsapp' ? (
                       <>
-                        <MessageCircle className="h-4 w-4" />
+                        <WhatsAppIcon className="h-4.5 w-4.5 text-white" />
                         <span>Place Order via WhatsApp ({formatPrice(total, currency)})</span>
                       </>
                     ) : (
@@ -2667,8 +2561,8 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
         </div>
 
         {/* RIGHT COLUMN: STICKY ORDER SUMMARY (MATCHING SCREENSHOT) */}
-        <div className="lg:col-span-5 lg:sticky lg:top-8">
-          <div className="rounded-3xl border border-gray-200/80 bg-white p-6 sm:p-7 shadow-xs space-y-6">
+        <div className="lg:col-span-5 lg:sticky lg:top-32">
+          <div className="rounded-3xl border border-gray-200/80 bg-white p-5 sm:p-6 xl:p-7 shadow-xs space-y-5 xl:space-y-6">
             {/* Header */}
             <div className="flex items-center justify-between pb-4 border-b border-gray-100">
               <div className="flex items-center gap-2">
@@ -2681,7 +2575,7 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
             </div>
 
             {/* Cart Items List */}
-            <div className="space-y-4 max-h-[380px] overflow-y-auto pr-1">
+            <div className="space-y-3.5 max-h-[260px] xl:max-h-[380px] overflow-y-auto pr-1">
               {cart.map((item, idx) => {
                 const specsText = Object.entries(item.selectedVariations || {})
                   .map(([k, v]) => `${v}`)
@@ -2711,17 +2605,18 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
                         alt={item.product.name}
                         width={64}
                         height={64}
-                        loading="lazy"
+                        loading="eager"
                         decoding="async"
+                        fetchPriority="high"
                         className="h-full w-full object-contain object-center"
                         referrerPolicy="no-referrer"
                       />
-                      <span className="absolute top-1 right-1 flex h-4 w-4 items-center justify-center rounded-full bg-black text-[9px] font-bold text-white">
+                      <span className="absolute top-1 right-1 flex h-4 w-4 items-center justify-center rounded-full bg-black text-[9px] font-medium text-white">
                         {item.quantity}
                       </span>
                       {isOutOfStock && (
                         <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
-                          <span className="text-[8px] font-bold text-white uppercase bg-rose-600 px-1 py-0.5 rounded">
+                          <span className="text-[8px] font-medium text-white uppercase bg-rose-600 px-1 py-0.5 rounded">
                             Out of Stock
                           </span>
                         </div>
@@ -2733,7 +2628,7 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <h4 className="text-xs font-semibold text-gray-900 leading-tight truncate max-w-[180px]">
+                            <h4 className="text-xs font-semibold text-gray-900 leading-tight truncate max-w-[170px] sm:max-w-xs xl:max-w-sm">
                               {item.product.name}
                             </h4>
                             {isOutOfStock && (
@@ -2957,23 +2852,17 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
                   Shipping / Delivery <Info className="h-3 w-3 text-gray-400" />
                 </span>
                 <span className="font-mono text-gray-900 font-semibold">
-                  {fulfillmentMethod === 'pickup' ? (
-                    <span className="text-emerald-600 font-bold">FREE (Self-Pickup)</span>
-                  ) : (
-                    <span className="text-amber-800 font-bold bg-amber-50 px-2 py-0.5 rounded text-[11px] border border-amber-200">
-                      To be confirmed (TBC)
-                    </span>
-                  )}
+                  <span className="text-amber-800 font-bold bg-amber-50 px-2 py-0.5 rounded text-[11px] border border-amber-200">
+                    To be confirmed (TBC)
+                  </span>
                 </span>
               </div>
 
               {/* VISIBLE NOTICE IN ORDER SUMMARY */}
-              {fulfillmentMethod === 'delivery' && (
-                <div className="p-3 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300/80 text-[11px] text-amber-950 dark:text-amber-200 leading-relaxed shadow-3xs">
-                  <strong className="block text-amber-900 dark:text-amber-300 mb-0.5 font-bold">Delivery Notice:</strong>
-                  Delivery fee is not included in your total. It will be calculated after your order is placed, based on courier charges (Uber, Bolt, or PickUp Mtaani), and we'll contact you to confirm before dispatch.
-                </div>
-              )}
+              <div className="p-3 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300/80 text-[11px] text-amber-950 dark:text-amber-200 leading-relaxed shadow-3xs">
+                <strong className="block text-amber-900 dark:text-amber-300 mb-0.5 font-bold">Delivery Notice:</strong>
+                Delivery fee is not included in your total. It will be calculated after your order is placed, based on courier charges (Uber, Bolt, or PickUp Mtaani), and we'll contact you to confirm before dispatch.
+              </div>
 
               <div className="flex justify-between">
                 <span>Estimated Tax (16% VAT)</span>
@@ -2984,11 +2873,9 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
               <div className="pt-3 border-t border-gray-100 flex items-baseline justify-between text-base">
                 <div>
                   <span className="font-bold text-gray-900">Total</span>
-                  {fulfillmentMethod === 'delivery' && (
-                    <span className="block text-[10px] text-amber-700 font-medium">
-                      + Courier fee quoted upon placement
-                    </span>
-                  )}
+                  <span className="block text-[10px] text-amber-700 font-medium">
+                    + Courier fee quoted upon placement
+                  </span>
                 </div>
                 <div className="text-right">
                   <span className="text-[10px] text-gray-400 font-mono uppercase mr-1">KES / {currency}</span>

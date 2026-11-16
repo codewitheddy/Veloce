@@ -144,8 +144,37 @@ export const INITIAL_PRODUCTS: Product[] = [
       { key: 'Origin', value: 'Ethically crafted in Kenya' }
     ],
     whatsInTheBox: '1x Ropenix Heavyweight Hoodie in branded dust bag with authentication card',
-    hasVariants: false,
-    options: [],
+    hasVariants: true,
+    availableSizes: ['XS', 'S', 'M', 'L', 'XL'],
+    colorOptions: ['Black', 'Charcoal', 'Beige'],
+    options: [
+      {
+        id: 'opt-hoodie-color',
+        name: 'Color',
+        position: 0,
+        values: [
+          { id: 'val-blk', name: 'Black', hexColor: '#111827', position: 0 },
+          { id: 'val-chr', name: 'Charcoal', hexColor: '#334155', position: 1 },
+          { id: 'val-bge', name: 'Beige', hexColor: '#D4B996', position: 2 },
+        ],
+      },
+      {
+        id: 'opt-hoodie-size',
+        name: 'Size',
+        position: 1,
+        values: [
+          { id: 'val-xs', name: 'XS', position: 0 },
+          { id: 'val-s', name: 'S', position: 1 },
+          { id: 'val-m', name: 'M', position: 2 },
+          { id: 'val-l', name: 'L', position: 3 },
+          { id: 'val-xl', name: 'XL', position: 4 },
+        ],
+      },
+    ],
+    variations: [
+      { name: 'Color', options: ['Black', 'Charcoal', 'Beige'] },
+      { name: 'Size', options: ['XS', 'S', 'M', 'L', 'XL'] },
+    ],
     colorImages: {},
     variantMatrix: [],
     variants: [],

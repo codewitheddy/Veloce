@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
-import { Upload, Image as ImageIcon, X, Link as LinkIcon, RotateCcw, Cloud, Loader2 } from 'lucide-react';
+import { Upload, Image as ImageIcon, X, Link as LinkIcon, RotateCcw, Cloud, Loader2, FolderOpen } from 'lucide-react';
 import { uploadImageToCloudinary, isCloudinaryUrl, getOptimizedCloudinaryUrl } from '../lib/cloudinary';
+import MediaLibraryModal from './MediaLibraryModal';
 
 interface ProductImageUploadProps {
   value: string;
@@ -23,6 +24,7 @@ export default function ProductImageUpload({
 }: ProductImageUploadProps) {
   const [isDragActive, setIsDragActive] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [isMediaLibraryOpen, setIsMediaLibraryOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -35,8 +37,12 @@ export default function ProductImageUpload({
     setError(null);
     setUploadNotice(null);
 
-    if (!file.type.startsWith('image/')) {
-      setError('Please select a valid image file (PNG, JPG, SVG, GIF, WebP, AVIF)');
+    const isValidImage =
+      (file.type && file.type.startsWith('image/')) ||
+      /\.(jpe?g|png|webp|gif|svg|heic|heif|avif)$/i.test(file.name || '');
+
+    if (!isValidImage) {
+      setError('Please select a valid image file (PNG, JPG, WebP, HEIC, GIF, AVIF)');
       return;
     }
 
@@ -56,11 +62,7 @@ export default function ProductImageUpload({
 
       if (uploadResult.success && uploadResult.url) {
         onChange(uploadResult.url);
-        if (uploadResult.isCloudinary) {
-          setUploadNotice('Uploaded to Cloudinary CDN with f_auto, q_auto next-gen delivery.');
-        } else {
-          setUploadNotice('Image saved locally with canvas compression.');
-        }
+        setUploadNotice('Image saved locally as optimized WebP.');
       } else {
         setError(uploadResult.error || 'Failed to process image upload.');
       }
@@ -132,19 +134,29 @@ export default function ProductImageUpload({
   return (
     <div className="w-full flex flex-col gap-2">
       <div className="flex items-center justify-between">
-        <label className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider">
+        <label className="text-[10px] font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wider">
           {label}
         </label>
-        {defaultPlaceholder && value !== defaultPlaceholder && (
+        <div className="flex items-center gap-2">
+          {defaultPlaceholder && value !== defaultPlaceholder && (
+            <button
+              type="button"
+              onClick={handleRestorePlaceholder}
+              className="inline-flex items-center gap-1 text-[9px] font-medium text-indigo-650 dark:text-indigo-400 hover:underline cursor-pointer"
+              title="Restore initial photo placeholder"
+            >
+              <RotateCcw className="h-2.5 w-2.5" /> Use Placeholders
+            </button>
+          )}
           <button
             type="button"
-            onClick={handleRestorePlaceholder}
-            className="inline-flex items-center gap-1 text-[9px] font-medium text-indigo-650 dark:text-indigo-400 hover:underline cursor-pointer"
-            title="Restore initial photo placeholder"
+            onClick={() => setIsMediaLibraryOpen(true)}
+            className="inline-flex items-center gap-1 text-[9px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+            title="Browse uploaded images from server"
           >
-            <RotateCcw className="h-2.5 w-2.5" /> Use Placeholders
+            <FolderOpen className="h-2.5 w-2.5" /> Media Library
           </button>
-        )}
+        </div>
       </div>
 
       {/* Main Drag-and-Drop and Preview Container */}
@@ -162,21 +174,21 @@ export default function ProductImageUpload({
           type="file"
           ref={fileInputRef}
           onChange={handleFileChange}
-          accept="image/*"
+          accept="image/*,.heic,.heif,.png,.jpg,.jpeg,.webp"
           className="hidden"
           id={`product-image-uploader-${label.replace(/\s+/g, '-').toLowerCase()}`}
         />
 
         {isUploading ? (
           <div className="flex flex-col items-center justify-center py-4 gap-2 animate-in fade-in">
-            <div className="p-3 bg-indigo-50 dark:bg-indigo-950/60 rounded-full border border-indigo-200 dark:border-indigo-800">
-              <Loader2 className="h-6 w-6 text-indigo-600 dark:text-indigo-400 animate-spin" />
+            <div className="p-3 bg-emerald-50 dark:bg-emerald-950/60 rounded-full border border-emerald-200 dark:border-emerald-800">
+              <Loader2 className="h-6 w-6 text-emerald-600 dark:text-emerald-400 animate-spin" />
             </div>
-            <p className="text-xs font-bold text-indigo-650 dark:text-indigo-400">
-              Uploading & Optimizing Media...
+            <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+              Uploading &amp; Compressing WebP...
             </p>
             <p className="text-[10px] text-gray-400 dark:text-gray-500">
-              Processing for Cloudinary CDN & high-fidelity caching
+              Storing on local server with immutable caching
             </p>
           </div>
         ) : value ? (
@@ -202,12 +214,12 @@ export default function ProductImageUpload({
               </button>
             </div>
 
-            <div className="flex flex-col items-center gap-1">
+            <div className="flex flex-col items-center gap-1.5">
               <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300">
-                {isCloudinary ? (
+                {value.includes('/uploads/') ? (
                   <>
-                    <Cloud className="h-3 w-3 text-cyan-500" />
-                    <span className="font-semibold text-cyan-600 dark:text-cyan-400">Cloudinary CDN Active</span>
+                    <ImageIcon className="h-3 w-3 text-emerald-500" />
+                    <span className="font-medium text-emerald-600 dark:text-emerald-400">Self-Hosted WebP Active</span>
                   </>
                 ) : isBase64 ? (
                   <span>✓ Locally compressed document active</span>
@@ -215,13 +227,23 @@ export default function ProductImageUpload({
                   <span>✓ Web photo address linked</span>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="text-[10px] font-bold text-indigo-650 dark:text-indigo-400 hover:text-indigo-850 dark:hover:text-indigo-305 underline cursor-pointer"
-              >
-                Upload a different picture
-              </button>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setIsMediaLibraryOpen(true)}
+                  className="text-[10px] font-medium text-indigo-650 dark:text-indigo-400 hover:underline cursor-pointer flex items-center gap-1"
+                >
+                  <FolderOpen className="h-3 w-3" /> Choose from Library
+                </button>
+                <span className="text-gray-300 dark:text-gray-700 text-xs">•</span>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="text-[10px] font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 underline cursor-pointer"
+                >
+                  Upload different file
+                </button>
+              </div>
             </div>
           </div>
         ) : (
@@ -229,18 +251,29 @@ export default function ProductImageUpload({
             <div className="mb-2 rounded-full bg-white dark:bg-gray-950 p-2.5 text-gray-400 shadow-5xs border border-gray-150 dark:border-gray-850">
               <Upload className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
             </div>
-            <p className="text-[11px] text-gray-700 dark:text-gray-300 font-medium">
+            
+            <div className="flex flex-wrap items-center justify-center gap-2 mb-1.5">
+              <button
+                type="button"
+                onClick={() => setIsMediaLibraryOpen(true)}
+                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
+              >
+                <ImageIcon className="h-3.5 w-3.5" /> Choose from Library
+              </button>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="text-indigo-650 dark:text-indigo-400 hover:underline font-bold focus:outline-none cursor-pointer"
+                className="px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
               >
-                Select a file
-              </button>{' '}
-              or drag & drop
+                <Upload className="h-3.5 w-3.5" /> Upload File
+              </button>
+            </div>
+
+            <p className="text-[10px] text-gray-500 dark:text-gray-400 font-medium">
+              or drag & drop image here
             </p>
-            <p className="text-[9px] text-gray-400 dark:text-gray-500 mt-1 font-sans">
-              PNG, JPG, SVG, WebP, AVIF • Auto Cloudinary CDN Optimization
+            <p className="text-[9px] text-gray-400 dark:text-gray-500 mt-0.5 font-sans">
+              PNG, JPG, SVG, WebP, AVIF • Auto WebP Compression
             </p>
           </div>
         )}
@@ -248,7 +281,7 @@ export default function ProductImageUpload({
 
       {/* Manual Input for Direct Links */}
       <div className="flex flex-col gap-1 mt-1">
-        <div className="flex items-center gap-1.5 text-[9px] text-gray-400 dark:text-gray-500 font-mono font-bold uppercase tracking-wider px-0.5">
+        <div className="flex items-center gap-1.5 text-[9px] text-gray-400 dark:text-gray-500 font-mono font-medium uppercase tracking-wider px-0.5">
           <LinkIcon className="h-3 w-3" /> Or web direct address URL
         </div>
         <div className="flex items-center gap-1.5">
@@ -274,7 +307,7 @@ export default function ProductImageUpload({
             <button
               type="button"
               onClick={handleApplyUrl}
-              className="h-8 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-xs font-bold transition-all cursor-pointer shadow-3xs"
+              className="h-8 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-xs font-medium transition-all cursor-pointer shadow-3xs"
             >
               Apply
             </button>
@@ -289,10 +322,25 @@ export default function ProductImageUpload({
       )}
 
       {error && (
-        <p className="text-[10px] font-bold text-red-600 dark:text-red-400 mt-1 animate-pulse leading-tight">
+        <p className="text-[10px] font-medium text-red-600 dark:text-red-400 mt-1 animate-pulse leading-tight">
           {error}
         </p>
       )}
+
+      {/* Shopify-Style Media Library Modal */}
+      <MediaLibraryModal
+        isOpen={isMediaLibraryOpen}
+        onClose={() => setIsMediaLibraryOpen(false)}
+        onSelect={(urls) => {
+          if (urls.length > 0) {
+            onChange(urls[0]);
+            setUploadNotice('Image selected from server media library.');
+          }
+        }}
+        multiple={false}
+        initialSelectedUrls={value ? [value] : []}
+        title="Select file"
+      />
     </div>
   );
 }

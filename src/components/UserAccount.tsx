@@ -116,6 +116,21 @@ export const getDisplayOrderStatus = (rawStatus: string | undefined): { label: s
   return { label: s.replace(/_/g, ' '), styleKey: s };
 };
 
+const isItemLocallyReviewed = (orderId?: string, itemId?: string, productId?: string): boolean => {
+  try {
+    const raw = localStorage.getItem('ropenix_reviewed_order_items');
+    if (!raw) return false;
+    const list: string[] = JSON.parse(raw);
+    const set = new Set(list.map((str) => String(str).trim().toLowerCase()));
+    if (itemId && set.has(String(itemId).trim().toLowerCase())) return true;
+    if (productId && set.has(String(productId).trim().toLowerCase())) return true;
+    if (orderId && itemId && set.has(`${String(orderId).trim().toLowerCase()}_${String(itemId).trim().toLowerCase()}`)) return true;
+    if (orderId && productId && set.has(`${String(orderId).trim().toLowerCase()}_${String(productId).trim().toLowerCase()}`)) return true;
+    if (orderId && set.has(String(orderId).trim().toLowerCase())) return true;
+  } catch (_) {}
+  return false;
+};
+
 export default function UserAccount({
   orders = [],
   products = [],
@@ -1151,7 +1166,7 @@ export default function UserAccount({
         {/* =================================================================== */}
         {/* LEFT SIDEBAR NAVIGATION (Desktop Sticky) */}
         {/* =================================================================== */}
-        <aside className="lg:col-span-3 xl:col-span-3 space-y-4 lg:sticky lg:top-24">
+        <aside className="lg:col-span-3 xl:col-span-3 space-y-4 lg:sticky lg:top-32">
           {/* User Mini Profile Identity Card */}
           <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 shadow-xs transition-all">
             <div className="flex items-center gap-3.5">
@@ -1531,9 +1546,9 @@ export default function UserAccount({
       {activeDashboardTab === 'orders' && (
         <div className="space-y-5 animate-in fade-in duration-200">
           {/* Filter, Search & View Mode Toolbar */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
             {/* Search query box */}
-            <div className="relative flex-1 max-w-sm">
+            <div className="relative flex-1 min-w-[200px] max-w-sm">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 pointer-events-none" />
               <input
                 type="text"
@@ -1550,7 +1565,7 @@ export default function UserAccount({
             </div>
 
             {/* Filter pills */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 min-w-0 max-w-full">
               {(['all', 'to_review', 'pending', 'processing', 'shipped', 'completed', 'cancelled'] as const).map((status) => {
                 const label = status === 'to_review' ? 'To Review' : status;
                 return (
@@ -1838,15 +1853,15 @@ export default function UserAccount({
 
                             if (order.items.length === 1) {
                               const singleItem = order.items[0];
-                              const hasRev = singleItem.hasReviewed || singleItem.hasReview || singleItem.reviewId;
+                              const hasRev = singleItem.hasReviewed || singleItem.hasReview || singleItem.reviewId || isItemLocallyReviewed(order.id, singleItem.id, singleItem.productId);
                               if (hasRev) {
                                 return (
                                   <span
-                                    className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border border-amber-200/60 dark:border-amber-900/40 px-2.5 text-xs font-semibold whitespace-nowrap min-h-[32px]"
-                                    title="Review submitted (final)"
+                                    className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-200/60 dark:border-emerald-900/40 px-2.5 text-xs font-medium whitespace-nowrap min-h-[32px] select-none"
+                                    title="You have already submitted a review for this order"
                                   >
-                                    <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
-                                    <span>Reviewed ({singleItem.rating || singleItem.review?.rating || 5}★)</span>
+                                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                                    <span>You already left a review ({singleItem.rating || singleItem.review?.rating || 5}★)</span>
                                   </span>
                                 );
                               }
@@ -2047,7 +2062,7 @@ export default function UserAccount({
                                 order.status === 'delivered' ||
                                 Boolean(order.deliveryConfirmed)
                               ) && order.status !== 'cancelled' && order.status !== 'refunded';
-                              const hasRev = item.hasReviewed || item.hasReview || item.reviewId;
+                              const hasRev = item.hasReviewed || item.hasReview || item.reviewId || isItemLocallyReviewed(order.id, item.id, item.productId);
 
                               return (
                                 <div key={idx} className="p-3.5 flex items-center justify-between gap-3">
@@ -2067,11 +2082,11 @@ export default function UserAccount({
                                     {isDelivered && (
                                       hasRev ? (
                                         <span
-                                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 px-2.5 py-1 rounded-lg"
-                                          title="Review submitted (final)"
+                                          className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 px-2.5 py-1 rounded-lg select-none"
+                                          title="You have already submitted a review for this product"
                                         >
-                                          <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
-                                          <span>Reviewed ({item.rating || item.review?.rating || 5}★)</span>
+                                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                                          <span>You already left a review ({item.rating || item.review?.rating || 5}★)</span>
                                         </span>
                                       ) : (
                                         <button
@@ -2302,17 +2317,16 @@ export default function UserAccount({
 
                             if (order.items.length === 1) {
                               const singleItem = order.items[0];
-                              const hasRev = singleItem.hasReviewed || singleItem.hasReview || singleItem.reviewId;
+                              const hasRev = singleItem.hasReviewed || singleItem.hasReview || singleItem.reviewId || isItemLocallyReviewed(order.id, singleItem.id, singleItem.productId);
                               if (hasRev) {
                                 return (
-                                  <button
-                                    onClick={() => handleOpenReview(order.id, singleItem.id || (singleItem as any).orderItemId || singleItem.productId)}
-                                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border border-amber-200/60 dark:border-amber-900/40 px-3 text-xs font-semibold hover:bg-amber-100/60 transition-colors cursor-pointer"
-                                    title="Edit your review"
+                                  <span
+                                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-200/60 dark:border-emerald-900/40 px-3 text-xs font-medium select-none"
+                                    title="You have already submitted a review for this order"
                                   >
-                                    <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
-                                    <span>Reviewed ({singleItem.rating || singleItem.review?.rating || 5}★)</span>
-                                  </button>
+                                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                                    <span>You already left a review ({singleItem.rating || singleItem.review?.rating || 5}★)</span>
+                                  </span>
                                 );
                               }
                               return (
@@ -2659,6 +2673,7 @@ export default function UserAccount({
                   cart={cart}
                   wishlist={wishlistProducts.map((wp) => wp.id)}
                   onToggleWishlist={onToggleWishlist}
+                  onViewCart={() => setCurrentTab && setCurrentTab('checkout')}
                   currency={currency}
                   className="h-full"
                 />
@@ -2680,8 +2695,7 @@ export default function UserAccount({
                         <img src={p.imageUrl} alt={p.name} className="h-full w-full object-cover" />
                       </div>
                       <div className="min-w-0">
-                        <span className="text-[10px] font-mono text-indigo-600 dark:text-indigo-400 uppercase font-semibold">{p.category}</span>
-                        <h4 className="text-xs font-semibold text-slate-900 dark:text-white truncate">{p.name}</h4>
+                        <h4 className="text-xs font-medium text-slate-900 dark:text-white truncate">{p.name}</h4>
                         <div className="flex items-baseline gap-2 font-mono mt-0.5">
                           <span className="text-xs font-bold text-slate-900 dark:text-white">{formatPrice(p.price, currency)}</span>
                           {hasDiscount && originalPrice && (

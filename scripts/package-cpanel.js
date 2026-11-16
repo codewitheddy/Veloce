@@ -184,10 +184,14 @@ async function run() {
       fs.copyFileSync(srcFeed, path.join(staticDir, feedFile));
     }
   });
-  // Ensure uploads directory exists in static bundle
+  // Ensure uploads directory exists and all uploaded images are bundled into static bundle
   const staticUploadsDir = path.join(staticDir, 'uploads');
   if (!fs.existsSync(staticUploadsDir)) {
     fs.mkdirSync(staticUploadsDir, { recursive: true });
+  }
+  const srcUploadsDir = path.join(ROOT_DIR, 'public', 'uploads');
+  if (fs.existsSync(srcUploadsDir)) {
+    copyRecursive(srcUploadsDir, staticUploadsDir);
   }
   fs.writeFileSync(path.join(staticUploadsDir, '.gitkeep'), '');
 

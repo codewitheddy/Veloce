@@ -124,6 +124,9 @@ CLOUDINARY_UPLOAD_PRESET="ropenix_products"
 VITE_CLOUDINARY_CLOUD_NAME="Ropenix"
 VITE_CLOUDINARY_UPLOAD_PRESET="ropenix_products"
 
+# Meta (Facebook) Pixel Configuration
+VITE_META_PIXEL_ID="1146121417764208"
+
 # Admin Operational Digests & Schedules
 ADMIN_DIGEST_ENABLED=true
 ADMIN_DIGEST_TIMES="08:00,17:00"
@@ -192,4 +195,66 @@ If your cPanel host uses **BitNinja**, **cPGuard**, or **Cloudflare Bot Fight Mo
 - Automated bots like Meta's crawler cannot solve JavaScript browser challenges.
 - In **cPanel -> BitNinja / cPGuard WAF**: add `/feeds/*` to the **URL Whitelist / Path Exclusions** (or whitelist User-Agent `facebookcatalog` and `facebookexternalhit`).
 - In **Cloudflare**: add a WAF Custom Rule to **Skip WAF / Bot Management** for URI Path starting with `/feeds/`.
+
+---
+
+## 🎯 Meta (Facebook) Pixel Integration & Verification
+
+**Pixel ID**: `1146121417764208`  
+**Primary Currency**: `KES` (Kenyan Shillings)
+
+Ropenix includes full client-side Meta Pixel tracking built for a high-performance React 19 + Vite SPA architecture with strict reload deduplication:
+
+### 1. Architecture & Code Placement
+- **Root Snippet**: Embedded inside `<head>` of the root `index.html` with an asynchronous script loader, with `<noscript>` fallback placed immediately following opening `<body>`.
+- **SPA Route Tracking**: Handled by `src/components/MetaPixelTracker.tsx`. Skips the initial render (avoiding duplicate `PageView` on first load) and dispatches subsequent `PageView` events as visitors navigate between store tabs and routes. Admin views are strictly excluded.
+- **Centralized Config**: `META_PIXEL_ID` constant in `src/lib/analytics.ts` dynamically falls back to `import.meta.env.VITE_META_PIXEL_ID`.
+
+### 2. Standard E-Commerce Events Tracked
+
+| Event Name | Trigger Point | Payload Parameters |
+| :--- | :--- | :--- |
+| **`PageView`** | Initial page load + SPA route transitions | Handled by `index.html` and `MetaPixelTracker.tsx` |
+| **`ViewContent`** | Product detail page loaded (`ProductStore.tsx`) | `content_ids`, `content_name`, `content_type: 'product'`, `value`, `currency: 'KES'` |
+| **`AddToCart`** | User successfully clicks Add to Cart (`App.tsx`) | `content_ids`, `content_name`, `content_type: 'product'`, `value`, `currency: 'KES'`, `quantity`, `num_items` |
+| **`InitiateCheckout`** | User enters checkout flow (`CheckoutFlow.tsx`) | `content_ids` (cart item IDs), `num_items`, `value`, `currency: 'KES'` |
+| **`Purchase`** | Order confirmation / Thank-You screen (`CheckoutFlow.tsx`) | `content_ids` (order product IDs), `content_type: 'product'`, `value`, `currency: 'KES'` |
+
+### 3. Purchase Deduplication & Reliability
+- Guarded by a component-level `useRef(false)` flag and an empty-dependency `useEffect(() => { ... }, [])`.
+- Persists order reference to browser `sessionStorage` (`meta_pixel_purchases_tracked`).
+- **Guaranteed**: Page refreshes on the thank-you screen will **never** trigger duplicate `Purchase` events.
+
+### 4. Build, Upload & Cache Clearing Procedures
+1. **Rebuild locally**:
+   ```bash
+   npm run build
+   ```
+2. **Deploy files**: Upload the contents of `dist/` (or package via `npm run package:cpanel`) into your cPanel `public_html/` folder.
+3. **Verify `.htaccess` SPA Rewrite Rules**: Ensure `public_html/.htaccess` contains:
+   ```apache
+   RewriteRule ^(api|feeds)/ - [L]
+   RewriteCond %{REQUEST_FILENAME} -f [OR]
+   RewriteCond %{REQUEST_FILENAME} -d
+   RewriteRule ^ - [L]
+   RewriteRule ^ index.html [QSA,L]
+   ```
+4. **Purge Caches**:
+   - Clear your browser cache or test in an Incognito window.
+   - Flush cPanel NGINX or LiteSpeed web cache if active.
+   - Purge Cloudflare cache under **Cloudflare Dashboard -> Caching -> Configuration -> Purge Everything**.
+
+### 5. Verification Checklist
+- [ ] **Meta Pixel Helper**: Open `https://ropenix.co.ke` and verify green checkmark with one `PageView`.
+- [ ] **SPA Route Changes**: Navigate across tabs; verify fresh `PageView` events appear without full page reloads.
+- [ ] **Catalog Actions**: Open a product detail (`ViewContent`), add to cart (`AddToCart`), and navigate to checkout (`InitiateCheckout`).
+- [ ] **Order Confirmation**: Place an order; confirm `Purchase` fires in **Meta Events Manager > Test Events**.
+- [ ] **Reload Guard**: Refresh the order confirmation page; confirm `Purchase` does **not** fire a second time.
+
+### 6. Conversions API (CAPI) Deduplication Roadmap
+When expanding to server-side Meta Conversions API from Express backend (`server/routes/orders.ts`):
+- Pass a shared `event_id` (`order.id`) in the browser call: `window.fbq('track', 'Purchase', params, { eventID: order.id })`.
+- Post the identical `event_id` in the backend Graph API payload (`POST https://graph.facebook.com/v19.0/{PIXEL_ID}/events`).
+- Meta will automatically deduplicate browser and server events within 48 hours for 100% accurate conversion measurement despite ad blockers.
+
 

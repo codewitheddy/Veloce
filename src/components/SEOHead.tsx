@@ -35,7 +35,7 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
     // 1. If viewing an individual product detail
     if (selectedProduct) {
       const productName = selectedProduct.name || (selectedProduct as any).title || 'Product Detail';
-      const productImage = selectedProduct.imageUrl || (selectedProduct as any).image || settings?.seo?.og_image_url || 'https://ropenix.co.ke/og-image.svg';
+      const productImage = selectedProduct.imageUrl || (selectedProduct as any).image || settings?.seo?.og_image_url || 'https://ropenix.co.ke/og-image.png';
       const gallery = selectedProduct.images || selectedProduct.gallery_images || [];
 
       const cleanDesc = (selectedProduct.description || selectedProduct.shortDescription || '')

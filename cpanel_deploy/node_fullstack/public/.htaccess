@@ -16,6 +16,13 @@
   RewriteRule ^ - [L]
 
   # ----------------------------------------------------------------------------
+  # 1.1 Enforce Canonical HTTPS & Non-WWW (Eliminate Redirect Chains)
+  # ----------------------------------------------------------------------------
+  RewriteCond %{HTTPS} off [OR]
+  RewriteCond %{HTTP_HOST} ^www\.ropenix\.co\.ke [NC]
+  RewriteRule ^(.*)$ https://ropenix.co.ke/$1 [L,R=301]
+
+  # ----------------------------------------------------------------------------
   # 2. Block Access to Sensitive Files & Dotfiles
   # ----------------------------------------------------------------------------
   RewriteRule (^|/)\.(?!well-known) - [F]
@@ -23,6 +30,14 @@
     Order allow,deny
     Deny from all
   </FilesMatch>
+
+  # ----------------------------------------------------------------------------
+  # 2.1 Never Fallback Missing Static Assets or Uploads to index.html (Return 404)
+  # ----------------------------------------------------------------------------
+  RewriteCond %{REQUEST_URI} ^/uploads/ [OR]
+  RewriteCond %{REQUEST_URI} \.(jpg|jpeg|png|gif|webp|avif|svg|ico|woff2?|ttf|eot)$ [NC]
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteRule ^ - [R=404,L]
 
   # ----------------------------------------------------------------------------
   # 3. Single Page Application (SPA) Routing & API/Feeds Passthrough
@@ -61,8 +76,12 @@ Options -Indexes
 </IfModule>
 
 # ------------------------------------------------------------------------------
-# 5. GZIP / DEFLATE Compression (High-Speed Asset Delivery)
+# 5. BROTLI & GZIP Compression (High-Speed Next-Gen Asset Delivery)
 # ------------------------------------------------------------------------------
+<IfModule mod_brotli.c>
+  AddOutputFilterByType BROTLI_COMPRESS text/plain text/html text/xml text/css text/javascript application/xml application/xhtml+xml application/rss+xml application/javascript application/x-javascript application/json application/manifest+json image/svg+xml font/woff font/woff2 font/ttf
+</IfModule>
+
 <IfModule mod_deflate.c>
   AddOutputFilterByType DEFLATE text/plain
   AddOutputFilterByType DEFLATE text/html
@@ -122,14 +141,15 @@ Options -Indexes
     Header set Expires 0
   </FilesMatch>
 
-  # Cache-Control headers for fingerprinted assets
-  <FilesMatch "\.(css|js|woff2|woff|wasm)$">
+  # Cache-Control headers for fingerprinted assets & static images
+  <FilesMatch "\.(css|js|woff2|woff|wasm|webp|avif|png|jpe?g|svg|ico)$">
     Header set Cache-Control "max-age=31536000, public, immutable"
   </FilesMatch>
 
   # ----------------------------------------------------------------------------
   # 7. Security Hardening Headers
   # ----------------------------------------------------------------------------
+  Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
   Header set X-Content-Type-Options "nosniff"
   Header set X-Frame-Options "SAMEORIGIN"
   Header set X-XSS-Protection "1; mode=block"

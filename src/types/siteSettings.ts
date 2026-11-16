@@ -159,6 +159,46 @@ export interface AccessControlSettings {
   staff_roles: StaffRolePermission[];
 }
 
+export interface SizeGuideColumnDef {
+  key: string;
+  label: string;
+  isCustom?: boolean;
+}
+
+export type SizeGuideMeasurementRow = Record<string, string>;
+export type SizeGuideMenRow = Record<string, string>;
+
+export interface SizeGuideTrouserRow {
+  length: string;
+  measurement: string;
+}
+
+export interface SizeGuideInstructions {
+  bust: string;
+  waist: string;
+  hips: string;
+  insideLeg: string;
+  conciergeEmail: string;
+  conciergePhone: string;
+}
+
+export interface SizeGuideCustomInstruction {
+  id: string;
+  title: string;
+  text: string;
+}
+
+export interface SizeGuideSettings {
+  women: SizeGuideMeasurementRow[];
+  men: SizeGuideMenRow[];
+  trousers: SizeGuideTrouserRow[];
+  instructions: SizeGuideInstructions;
+  womenColumns?: SizeGuideColumnDef[];
+  menColumns?: SizeGuideColumnDef[];
+  customInstructions?: SizeGuideCustomInstruction[];
+  updated_at?: string;
+}
+
 export interface FullSiteSettings {
   id?: number;
   general: GeneralSettings;
@@ -170,6 +210,7 @@ export interface FullSiteSettings {
   notifications: NotificationSettings;
   seo: SEOSettings;
   access_control: AccessControlSettings;
+  size_guide?: SizeGuideSettings;
   updated_at?: string;
 }
 

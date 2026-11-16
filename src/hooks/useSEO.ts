@@ -22,7 +22,7 @@ const DEFAULT_BASE_TITLE = 'Ropenix Collections | Premium eCommerce & Affiliate 
 const DEFAULT_DESCRIPTION =
   'Explore Ropenix Collections, Kenya\'s unified luxury eCommerce and affiliate marketplace featuring bespoke tailoring, curated physical products, high-utility digital assets, and verified merchant tracking.';
 const DEFAULT_CANONICAL = 'https://ropenix.co.ke/';
-const DEFAULT_OG_IMAGE = 'https://ropenix.co.ke/og-image.svg';
+const DEFAULT_OG_IMAGE = 'https://ropenix.co.ke/og-image.png';
 
 /**
  * Custom React hook to dynamically synchronize document title, meta tags, OpenGraph,

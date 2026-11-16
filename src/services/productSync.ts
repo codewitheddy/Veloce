@@ -199,14 +199,22 @@ class ProductSyncService {
 
       // Update previous state
       this.updatePreviousProductsMap(currentProducts);
+      this.consecutiveFailures = 0;
     } catch (error) {
       this.consecutiveFailures++;
       this.log(`Poll failed (${this.consecutiveFailures}/${this.maxConsecutiveFailures}): ${error}`);
 
-      // Stop polling after too many failures to avoid spam
+      // Back off after reaching failure threshold instead of terminating permanently
       if (this.consecutiveFailures >= this.maxConsecutiveFailures) {
-        this.log('Too many consecutive failures, stopping polling');
+        this.log('Consecutive failure limit reached. Backing off for 45 seconds before retrying...');
         this.stopPolling();
+        setTimeout(() => {
+          this.consecutiveFailures = 0;
+          if (!this.isPolling && !document.hidden) {
+            this.log('Backoff cooldown elapsed. Automatically resuming product sync polling...');
+            this.startPolling();
+          }
+        }, 45000);
       }
     }
   }

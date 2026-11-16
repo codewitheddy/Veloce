@@ -9,7 +9,9 @@ import {
   getDbStatus, 
   pushSyncData, 
   pullSyncData, 
-  purgeAllMysqlData 
+  purgeAllMysqlData,
+  getAppSetting,
+  setAppSetting 
 } from '../../src/lib/mysql-db';
 import { performExpiryBackgroundCheck } from '../services/expiryChecker';
 import { processReviewReminders } from '../services/reviewReminderService';
@@ -88,6 +90,84 @@ router.post('/sqlite/sync-push', requireAdmin, async (req: Request, res: Respons
     res.json({ success: true, message: 'Database state successfully synchronized.' });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Database push sync failed.';
+    res.status(500).json({ success: false, error: message });
+  }
+});
+
+// ============================================================================
+// 2b. Centralized Multi-Device Database Backup Status & Verification
+// ============================================================================
+router.get(['/system/backup-status', '/backup-status'], async (_req: Request, res: Response) => {
+  try {
+    let lastBackupTime = await getAppSetting('last_database_backup_time', null);
+    let lastBackupAt = await getAppSetting('last_database_backup_at', null);
+
+    // If no explicit timestamp recorded yet, check backup_snapshots list
+    if (!lastBackupTime) {
+      const snapshots = await getAppSetting('backup_snapshots', null);
+      if (Array.isArray(snapshots) && snapshots.length > 0) {
+        const sorted = snapshots
+          .filter((s: any) => s && s.created_at)
+          .sort((a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+        if (sorted[0]) {
+          lastBackupAt = sorted[0].created_at;
+          lastBackupTime = new Date(sorted[0].created_at).getTime();
+        }
+      }
+    }
+
+    const numericTime = Number(lastBackupTime) || 0;
+    const now = Date.now();
+    const diffMs = numericTime > 0 ? now - numericTime : null;
+    const diffDays = diffMs !== null ? Math.floor(diffMs / (1000 * 60 * 60 * 24)) : null;
+    const isOverdue = !numericTime || (diffMs !== null && diffMs >= 7 * 24 * 60 * 60 * 1000);
+
+    res.json({
+      success: true,
+      lastBackupTime: numericTime,
+      lastBackupAt: lastBackupAt || (numericTime > 0 ? new Date(numericTime).toISOString() : null),
+      diffDays,
+      isOverdue,
+    });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Unable to retrieve backup status.';
+    res.status(500).json({ success: false, error: message });
+  }
+});
+
+router.post(['/system/record-backup', '/record-backup'], async (req: Request, res: Response) => {
+  try {
+    const { timestamp, type, notes, adminEmail, meta } = req.body || {};
+    const parsedTime = Number(timestamp) || Date.now();
+    const isoString = new Date(parsedTime).toISOString();
+
+    await setAppSetting('last_database_backup_time', parsedTime);
+    await setAppSetting('last_database_backup_at', isoString);
+
+    // Append to backup_snapshots registry
+    const existingSnapshots = await getAppSetting('backup_snapshots', []);
+    const newSnapshot = {
+      id: `bkp-${parsedTime}`,
+      filename: `veloce_database_backup_${isoString.slice(0, 10)}_${parsedTime.toString().slice(-4)}.json`,
+      backup_type: type || 'manual_json',
+      status: 'completed',
+      created_by: adminEmail || 'admin',
+      notes: notes || 'Platform database backup downloaded',
+      created_at: isoString,
+      meta: meta || {},
+    };
+
+    const updatedSnapshots = [newSnapshot, ...(Array.isArray(existingSnapshots) ? existingSnapshots.slice(0, 49) : [])];
+    await setAppSetting('backup_snapshots', updatedSnapshots);
+
+    res.json({
+      success: true,
+      message: 'Backup timestamp recorded and synchronized across all admin sessions and devices.',
+      lastBackupTime: parsedTime,
+      lastBackupAt: isoString,
+    });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Unable to record backup status.';
     res.status(500).json({ success: false, error: message });
   }
 });

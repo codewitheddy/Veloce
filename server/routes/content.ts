@@ -8,6 +8,8 @@ import { z } from 'zod';
 import {
   getAllSqliteHeroBanners,
   saveSqliteHeroBanners,
+  getAppSetting,
+  setAppSetting,
   getSqliteCustomClothingRequests,
   getSqliteCustomClothingRequestById,
   saveSqliteCustomClothingRequest,
@@ -33,6 +35,40 @@ const customClothingRateLimiter = createRateLimiter({
 // ==========================================
 // Hero Banners Endpoints
 // ==========================================
+router.get(['/settings', '/hero-banners/settings'], async (_req: Request, res: Response) => {
+  try {
+    const settings = await getAppSetting('hero_slider_settings', { disableOnMobile: false, enabled: true });
+    res.json({
+      disableOnMobile: Boolean(settings?.disableOnMobile),
+      enabled: settings?.enabled !== false,
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Failed to fetch hero slider settings.';
+    res.status(500).json({ success: false, error: message });
+  }
+});
+
+const handleSaveHeroSliderSettings = async (req: Request, res: Response) => {
+  try {
+    const existing = await getAppSetting('hero_slider_settings', { disableOnMobile: false, enabled: true });
+    const payload = req.body || {};
+    const updated = {
+      ...existing,
+      ...(typeof payload.disableOnMobile === 'boolean' ? { disableOnMobile: payload.disableOnMobile } : {}),
+      ...(typeof payload.enabled === 'boolean' ? { enabled: payload.enabled } : {}),
+    };
+    await setAppSetting('hero_slider_settings', updated);
+    res.json({ success: true, settings: updated });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Failed to save hero slider settings.';
+    res.status(500).json({ success: false, error: message });
+  }
+};
+
+router.post(['/settings', '/hero-banners/settings'], requireAdmin, handleSaveHeroSliderSettings);
+router.put(['/settings', '/hero-banners/settings'], requireAdmin, handleSaveHeroSliderSettings);
+router.patch(['/settings', '/hero-banners/settings'], requireAdmin, handleSaveHeroSliderSettings);
+
 router.get(['/', '/hero-banners'], async (req: Request, res: Response) => {
   try {
     const showAll = req.query.all === 'true' || req.query.all === '1';
@@ -53,6 +89,11 @@ router.get(['/', '/hero-banners'], async (req: Request, res: Response) => {
         return true;
       });
     }
+
+    const settings = await getAppSetting('hero_slider_settings', { disableOnMobile: false, enabled: true });
+    res.setHeader('X-Hero-Slider-Disable-Mobile', settings?.disableOnMobile ? 'true' : 'false');
+    res.setHeader('X-Hero-Slider-Enabled', settings?.enabled !== false ? 'true' : 'false');
+
     res.json(banners);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Failed to fetch hero banners.';
@@ -81,7 +122,15 @@ router.post(['/reorder', '/hero-banners/reorder'], requireAdmin, async (req: Req
 
 router.post(['/', '/hero-banners'], requireAdmin, async (req: Request, res: Response) => {
   try {
-    const banner = req.body || {};
+    const rawBody = req.body || {};
+    if (Array.isArray(rawBody._allSlides) && rawBody._allSlides.length > 0) {
+      const cleanedSlides = rawBody._allSlides.map(({ _allSlides, ...s }: any) => s);
+      const saved = await saveSqliteHeroBanners(cleanedSlides);
+      const result = saved.find(b => b.id === rawBody.id) || saved[0] || rawBody;
+      return res.status(201).json(result);
+    }
+
+    const { _allSlides, ...banner } = rawBody;
     if (!banner.id) {
       banner.id = `hero-banner-${Date.now()}`;
     }
@@ -105,7 +154,15 @@ router.post(['/', '/hero-banners'], requireAdmin, async (req: Request, res: Resp
 const handleUpdateHeroBanner = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const banner = req.body || {};
+    const rawBody = req.body || {};
+    if (Array.isArray(rawBody._allSlides) && rawBody._allSlides.length > 0) {
+      const cleanedSlides = rawBody._allSlides.map(({ _allSlides, ...s }: any) => s);
+      const saved = await saveSqliteHeroBanners(cleanedSlides);
+      const result = saved.find(b => b.id === id) || saved[0] || rawBody;
+      return res.json(result);
+    }
+
+    const { _allSlides, ...banner } = rawBody;
     banner.id = id;
     const current = await getAllSqliteHeroBanners();
     const existing = current.find(b => b.id === id);

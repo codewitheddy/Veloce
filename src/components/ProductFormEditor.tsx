@@ -43,6 +43,10 @@ import {
   Film,
   GripVertical,
   RotateCw,
+  Ruler,
+  Scissors,
+  Shirt,
+  Palette,
   Bold,
   Italic,
   Underline,
@@ -77,11 +81,15 @@ import {
   Phone,
   Mail,
   MapPin,
-  CreditCard
+  CreditCard,
+  FolderPlus,
+  Loader2
 } from 'lucide-react';
-import { Product, ProductVariant } from '../types';
+import { Product, ProductVariant, Category } from '../types';
 import { Supplier, SupplierPaymentTerms } from '../types/supplier';
 import { supplierApi } from '../services/supplierApi';
+import { categoriesApi } from '../services/api';
+import { loadCategoriesFromStorage, saveCategoriesToStorage } from '../utils/categoryUtils';
 import {
   getCategoryType,
   getSubcategoriesForCategory,
@@ -96,6 +104,7 @@ import {
   CategoryClassification,
   generateSku,
   resolveColorHex,
+  dedupeUrls,
 } from '../utils/productUtils';
 import {
   DEFAULT_TAX_CLASSES,
@@ -108,9 +117,142 @@ import {
   isCloudinaryUrl,
   getOptimizedCloudinaryUrl,
 } from '../lib/cloudinary';
+import { compressImageClientSide } from '../utils/imageUtils';
 import { ProductVariantManager } from './ProductVariantManager';
 import { ProductOption, OptionValueImage } from '../types';
 import { formatRichDescription, cleanDescriptionExcerpt } from '../utils/formatDescription';
+import { SizeGuide } from './ui/FashionComponents';
+import MediaLibraryModal from './MediaLibraryModal';
+
+export interface SizeGuidePreset {
+  id: string;
+  name: string;
+  badge: string;
+  description: string;
+  suggestedSizes: string[];
+  markdown: string;
+}
+
+export const SIZE_GUIDE_PRESETS: SizeGuidePreset[] = [
+  {
+    id: 'custom_women',
+    name: "Custom Made Women's Fashion",
+    badge: 'Bespoke Fit',
+    description: 'Custom bespoke measurements tailored to individual client silhouettes',
+    suggestedSizes: ['Custom / Made-to-Measure', 'UK 6 (XS)', 'UK 8 (S)', 'UK 10 (M)', 'UK 12 (L)', 'UK 14 (XL)', 'UK 16 (XXL)'],
+    markdown: `### Custom Made Women's Fashion Measurement Guide
+* **Bespoke Fit**: This garment is crafted to your individual body proportions.
+* **Standard Measurements Needed**:
+  - **Bust**: Measure around the fullest part of your chest with bra on.
+  - **Waist**: Measure around your natural waistline (narrowest point above navel).
+  - **High Hips / Low Hips**: Measure across the fullest part of your hips and rear.
+  - **Shoulder to Shoulder**: Measure across the back from shoulder bone to shoulder bone.
+  - **Hollow to Hem / Desired Length**: Measure from collarbone down to where you want the hemline.
+  - **Sleeve Length**: From top of shoulder down to wrist / desired sleeve ending.
+* **Fit Notes**: Enter your exact measurements in the Order Notes at checkout or message our tailor concierge immediately after placing your order.`,
+  },
+  {
+    id: 'women_rtw',
+    name: "Women's Ready-to-Wear",
+    badge: 'UK / US / EU',
+    description: 'Standard sizing conversion table for dresses, tops and outerwear',
+    suggestedSizes: ['XS', 'S', 'M', 'L', 'XL', 'XXL'],
+    markdown: `### Women's Ready-to-Wear Size Guide
+| Size | UK | US | EU | Bust (in) | Waist (in) | Hips (in) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| XS | 6 | 2 | 34 | 31.5 - 32.5 | 24 - 25 | 34 - 35 |
+| S | 8 | 4 | 36 | 33.5 - 34.5 | 26 - 27 | 36 - 37 |
+| M | 10 | 6 | 38 | 35.5 - 36.5 | 28 - 29 | 38 - 39 |
+| L | 12 | 8 | 40 | 37.5 - 39 | 30 - 31.5 | 40 - 41.5 |
+| XL | 14 | 10 | 42 | 40 - 42 | 32.5 - 34 | 42.5 - 44 |
+| XXL | 16 | 12 | 44 | 43 - 45 | 35 - 37 | 45.5 - 47.5 |`,
+  },
+  {
+    id: 'bottoms',
+    name: "Trousers & Skirts",
+    badge: 'Waist & Length',
+    description: 'Waist, hips, inseam and rise measurements',
+    suggestedSizes: ['26', '28', '30', '32', '34', '36', '38'],
+    markdown: `### Bottoms & Skirts Sizing Chart
+| Waist Size | Hip (in) | Inseam Regular (in) | Inseam Long (in) |
+| :--- | :--- | :--- | :--- |
+| 26 (XS) | 35 - 36 | 30 | 32 |
+| 28 (S) | 37 - 38 | 30.5 | 32.5 |
+| 30 (M) | 39 - 40 | 31 | 33 |
+| 32 (L) | 41 - 42 | 31.5 | 33.5 |
+| 34 (XL) | 43 - 44 | 32 | 34 |
+| 36 (XXL) | 45 - 46 | 32 | 34 |`,
+  },
+  {
+    id: 'mens_tailoring',
+    name: "Men's Tailoring & Suits",
+    badge: 'Tailored',
+    description: 'Chest, waist, neck and arm length',
+    suggestedSizes: ['36R', '38R', '40R', '42R', '44R', '46R'],
+    markdown: `### Men's Tailoring & Suit Size Guide
+| Jacket Size | Chest (in) | Waist (in) | Neck (in) | Sleeve (in) |
+| :--- | :--- | :--- | :--- | :--- |
+| 36R (S) | 36 - 38 | 30 - 31 | 14.5 - 15 | 32.5 |
+| 38R (M) | 38 - 40 | 32 - 33 | 15.5 | 33 |
+| 40R (L) | 40 - 42 | 34 - 35 | 16 | 33.5 |
+| 42R (XL) | 42 - 44 | 36 - 37 | 16.5 | 34 |
+| 44R (XXL) | 44 - 46 | 38 - 40 | 17 | 34.5 |`,
+  },
+  {
+    id: 'shoes',
+    name: "Footwear & Shoes",
+    badge: 'EU / UK / US',
+    description: 'EU, UK, US and Foot Length (cm)',
+    suggestedSizes: ['37', '38', '39', '40', '41', '42', '43', '44', '45'],
+    markdown: `### Footwear Size Conversion
+| EU | UK | US Men | US Women | Foot Length (cm) |
+| :--- | :--- | :--- | :--- | :--- |
+| 37 | 4 | 5 | 6.5 | 23.5 |
+| 38 | 5 | 6 | 7.5 | 24.2 |
+| 39 | 6 | 6.5 | 8 | 24.8 |
+| 40 | 6.5 | 7.5 | 9 | 25.5 |
+| 41 | 7.5 | 8.5 | 10 | 26.2 |
+| 42 | 8 | 9 | 10.5 | 26.8 |
+| 43 | 9 | 10 | 11.5 | 27.5 |
+| 44 | 9.5 | 10.5 | 12 | 28.2 |
+| 45 | 10.5 | 11.5 | 13 | 28.8 |`,
+  },
+];
+
+export const POPULAR_FASHION_COLORS = [
+  { name: 'Black', hex: '#000000' },
+  { name: 'White', hex: '#FFFFFF' },
+  { name: 'Navy Blue', hex: '#1E3A8A' },
+  { name: 'Ivory / Cream', hex: '#FDFBF7' },
+  { name: 'Beige', hex: '#E5D3B3' },
+  { name: 'Burgundy', hex: '#800020' },
+  { name: 'Emerald Green', hex: '#047857' },
+  { name: 'Charcoal Gray', hex: '#374151' },
+  { name: 'Royal Blue', hex: '#2563EB' },
+  { name: 'Rose Gold', hex: '#B76E79' },
+  { name: 'Terracotta', hex: '#E2725B' },
+  { name: 'Olive Green', hex: '#556B2F' },
+];
+
+export const FABRIC_SUGGESTIONS = [
+  '100% Organic Cotton',
+  'Silk & Satin Blend',
+  'Pure Linen',
+  'Wool & Cashmere',
+  'Denim & Cotton Twill',
+  'Velvet',
+  'Rayon / Viscose',
+  'Spandex / Lycra Stretch',
+];
+
+export const CARE_SUGGESTIONS = [
+  'Machine wash cold at 30°C',
+  'Dry clean only',
+  'Hand wash separately',
+  'Do not tumble dry',
+  'Cool iron on reverse',
+  'Line dry in shade',
+];
 
 export type UserRole = 'super_admin' | 'store_manager' | 'catalog_editor';
 
@@ -123,6 +265,7 @@ export interface ProductFormEditorProps {
   onCancel: () => void;
   onDuplicateProduct?: (product: Product) => void;
   onSwitchProductToEdit?: (product: Product) => void;
+  onAddCategory?: (categoryName: string) => Promise<string | void> | string | void;
 }
 
 export interface ImageMetadata {
@@ -134,6 +277,7 @@ export interface ImageMetadata {
   compressedSizeKb?: number;
   warnings: string[];
   isCompressed?: boolean;
+  isTransparent?: boolean;
 }
 
 export type SectionTabId =
@@ -186,6 +330,7 @@ export function ProductFormEditor({
   onCancel,
   onDuplicateProduct,
   onSwitchProductToEdit,
+  onAddCategory,
 }: ProductFormEditorProps) {
   const isEditing = !!initialProduct?.id;
 
@@ -221,18 +366,41 @@ export function ProductFormEditor({
   }, []);
   const [role, setRole] = useState<UserRole>(currentUserRole);
 
-  // Local draft cache for new product creation
+  // Organization & Dynamic Category Management
+  const [localCategories, setLocalCategories] = useState<{ id: string; name: string }[]>(() => {
+    return categories && categories.length > 0 ? categories : [];
+  });
+
+  useEffect(() => {
+    setLocalCategories((prev) => {
+      const map = new Map<string, { id: string; name: string }>();
+      (categories || []).forEach((c) => map.set(c.id, c));
+      prev.forEach((c) => {
+        if (!map.has(c.id)) map.set(c.id, c);
+      });
+      return Array.from(map.values());
+    });
+  }, [categories]);
+
+  const activeCategories = localCategories.length > 0 ? localCategories : categories;
+
+  // Local draft cache key for product creation and editing
+  const draftKey = useMemo(() => {
+    return initialProduct ? `veloce_edit_product_draft_${initialProduct.id}` : 'veloce_new_product_draft';
+  }, [initialProduct]);
+
+  // Local draft cache for product creation and editing
   const draftData = useMemo(() => {
-    if (!initialProduct && typeof window !== 'undefined') {
+    if (typeof window !== 'undefined') {
       try {
-        const saved = localStorage.getItem('veloce_new_product_draft');
+        const saved = localStorage.getItem(draftKey);
         if (saved) return JSON.parse(saved);
       } catch (e) {
         // ignore
       }
     }
     return null;
-  }, [initialProduct]);
+  }, [draftKey]);
 
   // --- FORM STATES ---
   // Basic Info
@@ -255,15 +423,18 @@ export function ProductFormEditor({
   );
 
   // Media & Rich Media State
-  const [images, setImages] = useState<string[]>(
-    initialProduct?.images?.length
-      ? initialProduct.images
-      : initialProduct?.imageUrl
-      ? [initialProduct.imageUrl]
-      : Array.isArray(draftData?.images) && draftData.images.length > 0
-      ? draftData.images
-      : []
-  );
+  const [images, setImages] = useState<string[]>(() => {
+    if (Array.isArray(draftData?.images) && draftData.images.length > 0) {
+      return draftData.images;
+    }
+    if (initialProduct?.images && initialProduct.images.length > 0) {
+      return initialProduct.images;
+    }
+    if (initialProduct?.imageUrl) {
+      return [initialProduct.imageUrl];
+    }
+    return [];
+  });
   const [primaryImageIndex, setPrimaryImageIndex] = useState<number>(0);
   const [imageAltTexts, setImageAltTexts] = useState<Record<number, string>>(
     initialProduct?.imageAltTexts || { 0: initialProduct?.name || '' }
@@ -276,6 +447,7 @@ export function ProductFormEditor({
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [isDropzoneActive, setIsDropzoneActive] = useState(false);
   const [isProcessingImages, setIsProcessingImages] = useState(false);
+  const [isMediaLibraryOpen, setIsMediaLibraryOpen] = useState(false);
   const [mediaNotice, setMediaNotice] = useState<{ type: 'info' | 'warning' | 'success'; text: string } | null>(null);
 
   // 360 Spin Viewer State
@@ -420,7 +592,7 @@ export function ProductFormEditor({
     if (sup) {
       setSupplierName(sup.name);
       if (!supplierSku || supplierSku.startsWith('SUP-')) {
-        const categoryName = categories.find((c) => c.id === categoryId)?.name || initialProduct?.category || 'GEN';
+        const categoryName = activeCategories.find((c) => c.id === categoryId)?.name || initialProduct?.category || 'GEN';
         const prodSkuPart = sku.trim() || generateSku(categoryName, title || 'PROD');
         setSupplierSku(`${sup.code}-${prodSkuPart}`);
       }
@@ -471,7 +643,11 @@ export function ProductFormEditor({
     if (!prod) return false;
     const anyProd = prod as any;
 
-    // Explicit false checks - must strictly respect disabled state
+    const prodCategory = String(anyProd.category || '').toLowerCase();
+    const prodName = String(anyProd.name || '').toLowerCase();
+    const isFood = prodCategory.includes('food') || prodCategory.includes('beverage') || prodCategory.includes('snack') || prodCategory.includes('grocery') || prodName.includes('pepero');
+
+    // Explicit false checks - must strictly respect disabled state when no custom variant matrix exists
     if (
       anyProd.hasVariants === false ||
       anyProd.has_variants === false ||
@@ -480,7 +656,28 @@ export function ProductFormEditor({
       anyProd.hasVariants === 'false' ||
       anyProd.has_variants === 'false'
     ) {
-      return false;
+      const hasMatrix = Array.isArray(anyProd.variantMatrix || anyProd.variant_matrix) && (anyProd.variantMatrix || anyProd.variant_matrix).some((v: any) => v && v.attributes && Object.keys(v.attributes).length > 0);
+      if (!hasMatrix) {
+        return false;
+      }
+    }
+
+    if (isFood) {
+      // Food products must only have variants if an explicit non-empty variantMatrix with attributes was configured
+      const hasMatrix = Array.isArray(anyProd.variantMatrix || anyProd.variant_matrix) && (anyProd.variantMatrix || anyProd.variant_matrix).some((v: any) => v && v.attributes && Object.keys(v.attributes).length > 0);
+      return Boolean(hasMatrix);
+    }
+
+    const hasMatrixArr = Array.isArray(anyProd.variantMatrix || anyProd.variant_matrix) && (anyProd.variantMatrix || anyProd.variant_matrix).length > 0;
+    const hasVariantsArr = Array.isArray(anyProd.variants) && anyProd.variants.length > 0;
+    if (hasMatrixArr || hasVariantsArr) {
+      return true;
+    }
+
+    const hasOptionsArr = Array.isArray(anyProd.options) && anyProd.options.some((o: any) => o && Array.isArray(o.values) && o.values.length > 0);
+    const hasVariationsArr = Array.isArray(anyProd.variations) && anyProd.variations.some((v: any) => v && Array.isArray(v.options) && v.options.length > 0);
+    if (hasOptionsArr || hasVariationsArr) {
+      return true;
     }
 
     // Explicit true checks
@@ -696,10 +893,125 @@ export function ProductFormEditor({
 
   // Organization
   const [categoryId, setCategoryId] = useState<string>(
-    categories.find((c) => c.name.toLowerCase() === initialProduct?.category?.toLowerCase())?.id ||
-      categories[0]?.id ||
+    activeCategories.find((c) => c.name.toLowerCase() === initialProduct?.category?.toLowerCase())?.id ||
+      activeCategories[0]?.id ||
       '1'
   );
+
+  // Quick Category Creation States
+  const [showCreateCategory, setShowCreateCategory] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [newCategoryDesc, setNewCategoryDesc] = useState('');
+  const [isCreatingCategory, setIsCreatingCategory] = useState(false);
+  const [categoryCreationError, setCategoryCreationError] = useState<string | null>(null);
+  const [categorySuccessMessage, setCategorySuccessMessage] = useState<string | null>(null);
+
+  const handleQuickCreateCategory = async () => {
+    const trimmed = newCategoryName.trim();
+    if (!trimmed) {
+      setCategoryCreationError('Please enter a category name');
+      return;
+    }
+
+    const newSlug = generateSlug(trimmed).toLowerCase();
+    const stored = loadCategoriesFromStorage();
+    const allKnown = [
+      ...activeCategories,
+      ...localCategories,
+      ...stored,
+    ];
+
+    // Check if category name or URL slug already exists (case-insensitive)
+    const existing = allKnown.find(
+      (c) => c.name && c.name.trim().toLowerCase() === trimmed.toLowerCase()
+    ) || allKnown.find(
+      (c) => c.slug && c.slug.trim().toLowerCase() === newSlug
+    );
+
+    if (existing) {
+      setCategoryId(existing.id);
+      setSubcategoryId('');
+      setShowCreateCategory(false);
+      setNewCategoryName('');
+      setNewCategoryDesc('');
+      setCategoryCreationError(null);
+      setCategorySuccessMessage(`Category "${existing.name}" already exists and was selected`);
+      setTimeout(() => setCategorySuccessMessage(null), 3500);
+      return;
+    }
+
+    setIsCreatingCategory(true);
+    setCategoryCreationError(null);
+
+    try {
+      const newId = `cat-${Date.now()}`;
+      const newSlug = generateSlug(trimmed);
+      const newCatObj: Category = {
+        id: newId,
+        name: trimmed,
+        slug: newSlug,
+        parentId: null,
+        description: newCategoryDesc.trim() || `${trimmed} collection`,
+        imageUrl: '',
+        status: 'Active',
+        displayOrder: 99,
+        previousSlugs: [],
+        productCount: 1,
+        createdAt: new Date().toISOString(),
+      };
+
+      // 1. Save to localStorage category store
+      const currentStored = loadCategoriesFromStorage();
+      const updatedList = [
+        ...currentStored.filter((c) => c.name.toLowerCase() !== trimmed.toLowerCase()),
+        newCatObj,
+      ];
+      saveCategoriesToStorage(updatedList);
+
+      // 2. Synchronize to backend if API is reachable
+      try {
+        await categoriesApi.createCategory({
+          id: newId,
+          name: trimmed,
+          slug: newSlug,
+          description: newCategoryDesc.trim() || `${trimmed} collection`,
+          status: 'Active',
+        });
+      } catch (backendErr) {
+        console.warn('[ProductFormEditor] Single create API call fallback:', backendErr);
+      }
+
+      // 3. Update local state in editor
+      const newLocalEntry = { id: newId, name: trimmed };
+      setLocalCategories((prev) => [...prev, newLocalEntry]);
+      setCategoryId(newId);
+      setSubcategoryId('');
+
+      // 4. If parent passed onAddCategory callback, notify it
+      if (onAddCategory) {
+        try {
+          await onAddCategory(trimmed);
+        } catch {}
+      }
+
+      // 5. Broadcast global event so other components refresh
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('veloce_categories_updated', { detail: updatedList }));
+      }
+
+      // 6. Reset form & show feedback
+      setShowCreateCategory(false);
+      setNewCategoryName('');
+      setNewCategoryDesc('');
+      setCategorySuccessMessage(`✓ Category "${trimmed}" created & selected!`);
+      setTimeout(() => setCategorySuccessMessage(null), 4000);
+    } catch (err: any) {
+      console.error('[ProductFormEditor] Failed to create category:', err);
+      setCategoryCreationError(err?.message || 'Failed to create category. Please try again.');
+    } finally {
+      setIsCreatingCategory(false);
+    }
+  };
   const sectionNavTabsRef = useRef<HTMLDivElement>(null);
 
   const scrollSectionTabs = (direction: 'left' | 'right') => {
@@ -1130,22 +1442,54 @@ export function ProductFormEditor({
     initialProduct?.whatsInTheBox || '1x Main Unit, 1x Charging/Connect Cable, 1x Quick Start Guide, 1x Warranty Card'
   );
 
-  // Category Specific States: Clothes & Wearables
-  const [sizeGuide, setSizeGuide] = useState(initialProduct?.sizeGuide || '');
+  // Helper to detect if initial product is food/beverage or pepero
+  const isInitialFood = (() => {
+    if (!initialProduct) return false;
+    const cat = String(initialProduct.category || '').toLowerCase();
+    const name = String(initialProduct.name || '').toLowerCase();
+    return cat.includes('food') || cat.includes('beverage') || cat.includes('drink') || cat.includes('snack') || cat.includes('grocery') || name.includes('pepero');
+  })();
+
+  // Category Specific States: Clothes & Wearables & Custom Made Fashion
+  const [includeSizeGuide, setIncludeSizeGuide] = useState<boolean>(() => {
+    if (isInitialFood) return false;
+    const explicitFalse =
+      initialProduct?.hasSizeGuide === false ||
+      (initialProduct as any)?.has_size_guide === false ||
+      initialProduct?.hasSizeGuide === 0 ||
+      (initialProduct as any)?.has_size_guide === 0 ||
+      initialProduct?.hasSizeGuide === 'false' ||
+      (initialProduct as any)?.has_size_guide === 'false' ||
+      initialProduct?.hasSizeGuide === '0' ||
+      (initialProduct as any)?.has_size_guide === '0';
+    if (explicitFalse) return false;
+    if (initialProduct?.hasSizeGuide !== undefined) return Boolean(initialProduct.hasSizeGuide);
+    if ((initialProduct as any)?.has_size_guide !== undefined) return Boolean((initialProduct as any).has_size_guide);
+    return false;
+  });
+  const [sizeGuidePreset, setSizeGuidePreset] = useState<string>(() => {
+    if (initialProduct?.sizeGuideType) return initialProduct.sizeGuideType;
+    return 'custom_women';
+  });
+  const [isSizeGuidePreviewOpen, setIsSizeGuidePreviewOpen] = useState(false);
+  const [sizeGuideTab, setSizeGuideTab] = useState<'edit' | 'preview'>('edit');
+  const [sizeGuide, setSizeGuide] = useState(isInitialFood ? '' : (initialProduct?.sizeGuide || ''));
   const [availableSizes, setAvailableSizes] = useState<string[]>(() => {
+    if (isInitialFood) return [];
     if (Array.isArray(initialProduct?.availableSizes)) return initialProduct.availableSizes;
     if (typeof initialProduct?.availableSizes === 'string' && (initialProduct.availableSizes as string).trim()) {
       return (initialProduct.availableSizes as string).split(',').map((s) => s.trim()).filter(Boolean);
     }
-    return ['S', 'M', 'L', 'XL'];
+    return [];
   });
   const [material, setMaterial] = useState(initialProduct?.material || '');
   const [colorOptions, setColorOptions] = useState<string[]>(() => {
+    if (isInitialFood) return [];
     if (Array.isArray(initialProduct?.colorOptions)) return initialProduct.colorOptions;
     if (typeof initialProduct?.colorOptions === 'string' && (initialProduct.colorOptions as string).trim()) {
       return (initialProduct.colorOptions as string).split(',').map((c) => c.trim()).filter(Boolean);
     }
-    return ['Black', 'White', 'Navy'];
+    return [];
   });
   const [careInstructions, setCareInstructions] = useState(initialProduct?.careInstructions || '');
   const [customSizeInput, setCustomSizeInput] = useState('');
@@ -1194,13 +1538,15 @@ export function ProductFormEditor({
   const [expiryDate, setExpiryDate] = useState(initialProduct?.expiryDate || '');
   const [batchLotNumber, setBatchLotNumber] = useState(initialProduct?.batchLotNumber || '');
 
-  // Active Category Type helper
-  const selectedCategoryObj = categories.find((c) => c.id === categoryId);
-  const activeCategoryType = getCategoryType(selectedCategoryObj?.name || initialProduct?.category || '');
+  // Active Category Type helper (resolves by ID, name, or slug)
+  const selectedCategoryObj = activeCategories.find(
+    (c) => c.id === categoryId || c.name.toLowerCase() === categoryId?.toLowerCase() || (c as any).slug?.toLowerCase() === categoryId?.toLowerCase()
+  );
+  const resolvedCategoryName = selectedCategoryObj?.name || categoryId || initialProduct?.category || '';
+  const activeCategoryType = getCategoryType(`${resolvedCategoryName} ${subcategoryId || ''}`);
   const availableSubcategories = useMemo(() => {
-    const catName = selectedCategoryObj?.name || initialProduct?.category || '';
-    return getSubcategoriesForCategory(catName);
-  }, [selectedCategoryObj, initialProduct?.category]);
+    return getSubcategoriesForCategory(resolvedCategoryName);
+  }, [resolvedCategoryName]);
 
   // SEO
   const [metaTitle, setMetaTitle] = useState(initialProduct?.metaTitle || '');
@@ -1246,26 +1592,83 @@ export function ProductFormEditor({
 
   // Sync categoryId when categories list or initialProduct changes
   useEffect(() => {
-    if (categories.length > 0) {
-      if (!categoryId || !categories.some(c => c.id === categoryId)) {
-        const match = categories.find((c) => c.name.toLowerCase() === initialProduct?.category?.toLowerCase());
+    if (activeCategories.length > 0) {
+      const matchExists = activeCategories.some(
+        (c) => c.id === categoryId || c.name.toLowerCase() === categoryId?.toLowerCase() || (c as any).slug?.toLowerCase() === categoryId?.toLowerCase()
+      );
+      if (!categoryId || !matchExists) {
+        const match = activeCategories.find((c) => c.name.toLowerCase() === initialProduct?.category?.toLowerCase());
         if (match) {
           setCategoryId(match.id);
-        } else if (!categoryId && categories[0]) {
-          setCategoryId(categories[0].id);
+        } else if (!categoryId && activeCategories[0]) {
+          setCategoryId(activeCategories[0].id);
+        }
+      } else if (categoryId && !activeCategories.some((c) => c.id === categoryId)) {
+        // If categoryId was passed as a name or slug, map to the registered ID
+        const matchedObj = activeCategories.find(
+          (c) => c.name.toLowerCase() === categoryId.toLowerCase() || (c as any).slug?.toLowerCase() === categoryId.toLowerCase()
+        );
+        if (matchedObj) {
+          setCategoryId(matchedObj.id);
         }
       }
     }
-  }, [categories, initialProduct?.category, categoryId]);
+  }, [activeCategories, initialProduct?.category, categoryId]);
+
+  // Auto-adapt size guide preset and enable toggle when fashion/clothing/men/women category is selected
+  useEffect(() => {
+    const isFashionOrClothing = activeCategoryType === 'clothing';
+    if (!initialProduct?.id && isFashionOrClothing && !includeSizeGuide && !sizeGuide.trim()) {
+      const lowerName = resolvedCategoryName.toLowerCase();
+      let targetPresetId = 'custom_women';
+      if (lowerName.includes('men') && !lowerName.includes('women')) {
+        targetPresetId = 'mens_tailoring';
+      } else if (lowerName.includes('shoe') || lowerName.includes('footwear') || lowerName.includes('boot') || lowerName.includes('sneaker')) {
+        targetPresetId = 'shoes';
+      } else if (lowerName.includes('pant') || lowerName.includes('trouser') || lowerName.includes('skirt') || lowerName.includes('jean') || lowerName.includes('bottom')) {
+        targetPresetId = 'bottoms';
+      } else if (lowerName.includes('rtw') || lowerName.includes('ready')) {
+        targetPresetId = 'women_rtw';
+      }
+
+      const preset = SIZE_GUIDE_PRESETS.find((p) => p.id === targetPresetId) || SIZE_GUIDE_PRESETS[0];
+      setSizeGuidePreset(preset.id);
+      setSizeGuide(preset.markdown);
+      setIncludeSizeGuide(true);
+      if (availableSizes.length === 0 || (availableSizes.length === 4 && availableSizes.includes('S') && availableSizes.includes('M'))) {
+        setAvailableSizes(preset.suggestedSizes);
+      }
+    } else if (!isFashionOrClothing && !initialProduct && !includeSizeGuide) {
+      setSizeGuide('');
+      setAvailableSizes([]);
+      setColorOptions([]);
+    }
+  }, [categoryId, activeCategoryType, resolvedCategoryName]);
 
   // Sync all product fields and media assets if initialProduct is updated or switched
   useEffect(() => {
     if (initialProduct) {
-      const rawGallery = initialProduct.images || (initialProduct as any).gallery_images;
-      if (Array.isArray(rawGallery) && rawGallery.length > 0) {
-        setImages(rawGallery);
-      } else if (initialProduct.imageUrl) {
-        setImages([initialProduct.imageUrl]);
+      const currentDraftKey = `veloce_edit_product_draft_${initialProduct.id}`;
+      let draftImages: string[] | null = null;
+      try {
+        const saved = localStorage.getItem(currentDraftKey);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed?.images) && parsed.images.length > 0) {
+            draftImages = parsed.images;
+          }
+        }
+      } catch {}
+
+      if (draftImages && draftImages.length > 0) {
+        setImages(draftImages);
+      } else {
+        const rawGallery = initialProduct.images || (initialProduct as any).gallery_images;
+        if (Array.isArray(rawGallery) && rawGallery.length > 0) {
+          setImages(dedupeUrls([initialProduct.imageUrl, ...rawGallery]));
+        } else if (initialProduct.imageUrl) {
+          setImages([initialProduct.imageUrl]);
+        }
       }
       if (initialProduct.imageAltTexts) {
         setImageAltTexts(initialProduct.imageAltTexts);
@@ -1387,6 +1790,55 @@ export function ProductFormEditor({
       } else {
         setSpecs([]);
       }
+
+      // Sync Sizing, Size Guide, Materials, and Care Instructions
+      const explicitFalse =
+        initialProduct.hasSizeGuide === false ||
+        (initialProduct as any).has_size_guide === false ||
+        initialProduct.hasSizeGuide === 0 ||
+        (initialProduct as any).has_size_guide === 0 ||
+        initialProduct.hasSizeGuide === 'false' ||
+        (initialProduct as any).has_size_guide === 'false' ||
+        initialProduct.hasSizeGuide === '0' ||
+        (initialProduct as any).has_size_guide === '0';
+
+      const hasGuide = !explicitFalse && Boolean(
+        initialProduct.hasSizeGuide ||
+        (initialProduct as any).has_size_guide
+      );
+      setIncludeSizeGuide(hasGuide);
+      if (initialProduct.sizeGuideType || (initialProduct as any).size_guide_type) {
+        setSizeGuidePreset(initialProduct.sizeGuideType || (initialProduct as any).size_guide_type);
+      }
+      if (initialProduct.sizeGuide || (initialProduct as any).size_guide) {
+        setSizeGuide(initialProduct.sizeGuide || (initialProduct as any).size_guide || '');
+      }
+      const rawSizes = initialProduct.availableSizes || (initialProduct as any).available_sizes;
+      if (Array.isArray(rawSizes)) {
+        setAvailableSizes(rawSizes);
+      } else if (typeof rawSizes === 'string' && rawSizes.trim()) {
+        try {
+          const parsed = JSON.parse(rawSizes);
+          if (Array.isArray(parsed)) setAvailableSizes(parsed);
+        } catch {
+          setAvailableSizes(rawSizes.split(',').map((s: string) => s.trim()).filter(Boolean));
+        }
+      }
+      const rawColors = initialProduct.colorOptions || (initialProduct as any).color_options;
+      if (Array.isArray(rawColors)) {
+        setColorOptions(rawColors);
+      } else if (typeof rawColors === 'string' && rawColors.trim()) {
+        try {
+          const parsed = JSON.parse(rawColors);
+          if (Array.isArray(parsed)) setColorOptions(parsed);
+        } catch {
+          setColorOptions(rawColors.split(',').map((c: string) => c.trim()).filter(Boolean));
+        }
+      }
+      if (initialProduct.material) setMaterial(initialProduct.material);
+      if (initialProduct.careInstructions || (initialProduct as any).care_instructions) {
+        setCareInstructions(initialProduct.careInstructions || (initialProduct as any).care_instructions || '');
+      }
     } else {
       setHasVariants(false);
       setOptions([]);
@@ -1394,23 +1846,29 @@ export function ProductFormEditor({
       setVariants([]);
       setFeatures([]);
       setSpecs([]);
+      setIncludeSizeGuide(false);
+      setSizeGuide('');
+      setAvailableSizes([]);
+      setColorOptions([]);
+      setMaterial('');
+      setCareInstructions('');
     }
   }, [initialProduct, isEditing]);
 
   // Auto-generate unique SKU when category or title changes unless user custom overridden
   useEffect(() => {
     if (!isSkuCustom) {
-      const selectedCatObj = categories.find((c) => c.id === categoryId);
+      const selectedCatObj = activeCategories.find((c) => c.id === categoryId);
       const catName = selectedCatObj?.name || '';
       if (title.trim() || catName) {
         const autoGeneratedSku = generateSku(catName, title, allProducts);
         setSku(autoGeneratedSku);
       }
     }
-  }, [title, categoryId, isSkuCustom, categories, allProducts]);
+  }, [title, categoryId, isSkuCustom, activeCategories, allProducts]);
 
   const handleForceRegenerateSku = () => {
-    const selectedCatObj = categories.find((c) => c.id === categoryId);
+    const selectedCatObj = activeCategories.find((c) => c.id === categoryId);
     const catName = selectedCatObj?.name || '';
     const freshSku = generateSku(catName, title || 'Product', allProducts);
     setSku(freshSku);
@@ -1420,42 +1878,48 @@ export function ProductFormEditor({
   // Debounced Autosave simulation & local draft caching
   useEffect(() => {
     const timer = setTimeout(() => {
-      if (title.trim()) {
+      const hasContent = Boolean(
+        title.trim() ||
+        (images && images.length > 0) ||
+        description.trim() ||
+        shortDescription.trim() ||
+        (basePrice && Number(basePrice) > 0) ||
+        sku.trim()
+      );
+      if (hasContent) {
         setAutosaveStatus('saving');
-        if (!initialProduct) {
-          try {
-            localStorage.setItem(
-              'veloce_new_product_draft',
-              JSON.stringify({
-                title,
-                slug,
-                brand,
-                countryOfOrigin,
-                shortDescription,
-                description,
-                basePrice,
-                salePrice,
-                costPrice,
-                categoryId,
-                stockQty,
-                sku,
-                tags,
-                images,
-                prodType,
-              })
-            );
-          } catch {
-            // ignore
-          }
+        try {
+          localStorage.setItem(
+            draftKey,
+            JSON.stringify({
+              title,
+              slug,
+              brand,
+              countryOfOrigin,
+              shortDescription,
+              description,
+              basePrice,
+              salePrice,
+              costPrice,
+              categoryId,
+              stockQty,
+              sku,
+              tags,
+              images,
+              prodType,
+            })
+          );
+        } catch {
+          // ignore
         }
         setTimeout(() => {
           setAutosaveStatus('saved');
           setLastSavedTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
         }, 300);
       }
-    }, 1500);
+    }, 1000);
     return () => clearTimeout(timer);
-  }, [title, slug, brand, countryOfOrigin, shortDescription, description, basePrice, salePrice, costPrice, categoryId, stockQty, sku, tags, images, prodType, initialProduct]);
+  }, [draftKey, title, slug, brand, countryOfOrigin, shortDescription, description, basePrice, salePrice, costPrice, categoryId, stockQty, sku, tags, images, prodType]);
 
   // Real-time Slug & SKU Async Uniqueness Validation
   const isSlugDuplicate = useMemo(() => {
@@ -1491,14 +1955,22 @@ export function ProductFormEditor({
 
   const pricingValidation = useMemo(() => {
     const errors: string[] = [];
-    if (costPrice === '' || costPrice === undefined || costPrice === null || Number(costPrice) <= 0) {
+    const costNum = costPrice !== '' ? Number(costPrice) : 0;
+    const baseNum = Number(basePrice || 0);
+
+    if (costPrice === '' || costPrice === undefined || costPrice === null || costNum <= 0) {
       errors.push('Cost Price is required and must be greater than 0 ' + currency);
     }
-    if (!basePrice || basePrice <= 0) {
+    if (!basePrice || baseNum <= 0) {
       errors.push('Base Selling Price must be greater than 0 ' + currency);
+    } else if (costNum > 0 && baseNum < costNum) {
+      errors.push(`Base Selling Price (${currency} ${baseNum.toLocaleString()}) cannot be lower than Cost Price (${currency} ${costNum.toLocaleString()})`);
     }
-    if (salePrice !== '' && Number(salePrice) >= basePrice) {
+    if (salePrice !== '' && Number(salePrice) >= baseNum) {
       errors.push('Sale price must be strictly lower than base price');
+    }
+    if (salePrice !== '' && costNum > 0 && Number(salePrice) < costNum) {
+      errors.push(`Sale promotional price (${currency} ${Number(salePrice).toLocaleString()}) cannot be lower than Cost Price (${currency} ${costNum.toLocaleString()})`);
     }
     if (saleStartAt && saleEndAt && new Date(saleEndAt) <= new Date(saleStartAt)) {
       errors.push('Sale end date must be after sale start date');
@@ -1616,13 +2088,30 @@ export function ProductFormEditor({
   const canPublishDirectly = role === 'super_admin' || role === 'store_manager';
 
   // --- ACTIONS ---
-  // Inspect image dimensions and check storefront guidelines
+  // Inspect image dimensions and check storefront guidelines with safety timeout
   const inspectAndGetMeta = (url: string): Promise<ImageMetadata> => {
     return new Promise((resolve) => {
+      let resolved = false;
+      const timeoutId = setTimeout(() => {
+        if (!resolved) {
+          resolved = true;
+          resolve({
+            url,
+            width: 800,
+            height: 800,
+            aspectRatio: 1,
+            warnings: [],
+          });
+        }
+      }, 6000);
+
       const img = new Image();
       img.onload = () => {
-        const width = img.naturalWidth;
-        const height = img.naturalHeight;
+        if (resolved) return;
+        resolved = true;
+        clearTimeout(timeoutId);
+        const width = img.naturalWidth || 800;
+        const height = img.naturalHeight || 800;
         const aspectRatio = Number((width / height).toFixed(2));
         const warnings: string[] = [];
 
@@ -1633,21 +2122,55 @@ export function ProductFormEditor({
           warnings.push(`Non-standard aspect ratio (${aspectRatio}:1). Recommended 1:1 square or 4:3.`);
         }
 
+        let isTransparent = false;
+        if (
+          url.startsWith('data:image/png') ||
+          url.startsWith('data:image/webp') ||
+          url.startsWith('data:image/svg') ||
+          /\.(png|webp|svg)$/i.test(url)
+        ) {
+          try {
+            const probeCanvas = document.createElement('canvas');
+            const sampleW = Math.min(width, 100);
+            const sampleH = Math.min(height, 100);
+            probeCanvas.width = sampleW;
+            probeCanvas.height = sampleH;
+            const probeCtx = probeCanvas.getContext('2d');
+            if (probeCtx) {
+              probeCtx.drawImage(img, 0, 0, sampleW, sampleH);
+              const pData = probeCtx.getImageData(0, 0, sampleW, sampleH).data;
+              for (let i = 3; i < pData.length; i += 16) {
+                if (pData[i] < 250) {
+                  isTransparent = true;
+                  break;
+                }
+              }
+            }
+          } catch (_) {
+            isTransparent = url.startsWith('data:image/png') || /\.png$/i.test(url);
+          }
+        }
+
         resolve({
           url,
           width,
           height,
           aspectRatio,
           warnings,
+          isTransparent,
         });
       };
       img.onerror = () => {
+        if (resolved) return;
+        resolved = true;
+        clearTimeout(timeoutId);
         resolve({
           url,
           width: 800,
           height: 600,
           aspectRatio: 1.33,
           warnings: ['Unable to inspect remote image header.'],
+          isTransparent: false,
         });
       };
       img.src = url;
@@ -1657,8 +2180,9 @@ export function ProductFormEditor({
   // Client-Side Image Compression & Cloudinary CDN Upload
   const processImageFile = async (file: File): Promise<{ dataUrl: string; meta: ImageMetadata }> => {
     const originalSizeKb = Math.round(file.size / 1024);
+    const isPngOrWebp = file.type === 'image/png' || file.type === 'image/webp' || /\.(png|webp)$/i.test(file.name || '');
 
-    // 1. Try Cloudinary CDN signed/preset upload
+    // 1. Try Cloudinary CDN signed/preset upload (memory-safe & downscaled on mobile)
     try {
       const uploadRes = await uploadImageToCloudinary(file, {
         folder: 'veloce_products',
@@ -1674,6 +2198,7 @@ export function ProductFormEditor({
             originalSizeKb,
             compressedSizeKb: uploadRes.bytes ? Math.round(uploadRes.bytes / 1024) : originalSizeKb,
             isCompressed: uploadRes.isCloudinary || originalSizeKb > 200,
+            isTransparent: meta.isTransparent ?? isPngOrWebp,
           },
         };
       }
@@ -1681,90 +2206,60 @@ export function ProductFormEditor({
       console.warn('[ProductFormEditor Cloudinary Warning]:', uploadErr);
     }
 
-    // 2. High-efficiency canvas downscaling fallback
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-
-      reader.onload = (e) => {
-        const src = e.target?.result as string;
-        const img = new Image();
-
-        img.onload = () => {
-          const width = img.naturalWidth;
-          const height = img.naturalHeight;
-          const aspectRatio = Number((width / height).toFixed(2));
-          const warnings: string[] = [];
-
-          if (width < 600 || height < 600) {
-            warnings.push(`Low resolution (${width}x${height}px). Recommended minimum is 600x600px.`);
-          }
-          if (aspectRatio < 0.6 || aspectRatio > 1.8) {
-            warnings.push(`Aspect ratio (${aspectRatio}:1) is non-standard. Standard storefront uses 1:1 or 4:3.`);
-          }
-
-          const maxDim = 1600;
-          if (file.type.startsWith('image/') && !file.type.includes('svg')) {
-            let targetW = width;
-            let targetH = height;
-
-            if (width > maxDim || height > maxDim) {
-              if (width > height) {
-                targetW = maxDim;
-                targetH = Math.round((height * maxDim) / width);
-              } else {
-                targetH = maxDim;
-                targetW = Math.round((width * maxDim) / height);
-              }
-            }
-
-            const canvas = document.createElement('canvas');
-            canvas.width = targetW;
-            canvas.height = targetH;
-            const ctx = canvas.getContext('2d');
-            if (ctx) {
-              ctx.drawImage(img, 0, 0, targetW, targetH);
-              const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-              const compressedSizeKb = Math.round((dataUrl.length * 0.75) / 1024);
-
-              resolve({
-                dataUrl,
-                meta: {
-                  url: dataUrl,
-                  width: targetW,
-                  height: targetH,
-                  aspectRatio,
-                  originalSizeKb,
-                  compressedSizeKb,
-                  warnings,
-                  isCompressed: width > maxDim || height > maxDim || originalSizeKb > compressedSizeKb,
-                },
-              });
-              return;
-            }
-          }
-
+    // 2. High-efficiency client-side canvas downscaling (memory-safe on mobile phones)
+    try {
+      const compressed = await compressImageClientSide(file, 1600, 0.85);
+      const meta = await inspectAndGetMeta(compressed.dataUrl);
+      return {
+        dataUrl: compressed.dataUrl,
+        meta: {
+          ...meta,
+          originalSizeKb,
+          compressedSizeKb: Math.round(compressed.sizeBytes / 1024),
+          isCompressed: originalSizeKb > Math.round(compressed.sizeBytes / 1024),
+          isTransparent: compressed.isTransparent ?? meta.isTransparent ?? isPngOrWebp,
+        },
+      };
+    } catch (compressErr) {
+      console.warn('[Client-side Compression Warning]:', compressErr);
+      // 3. Fallback reader
+      return new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = (reader.result as string) || '';
           resolve({
-            dataUrl: src,
+            dataUrl,
             meta: {
-              url: src,
-              width,
-              height,
-              aspectRatio,
+              url: dataUrl,
+              width: 800,
+              height: 800,
+              aspectRatio: 1,
               originalSizeKb,
               compressedSizeKb: originalSizeKb,
-              warnings,
+              warnings: [],
+              isCompressed: false,
+              isTransparent: isPngOrWebp,
+            },
+          });
+        };
+        reader.onerror = () => {
+          resolve({
+            dataUrl: '',
+            meta: {
+              url: '',
+              width: 800,
+              height: 800,
+              aspectRatio: 1,
+              originalSizeKb,
+              compressedSizeKb: originalSizeKb,
+              warnings: ['Failed to read image file.'],
               isCompressed: false,
             },
           });
         };
-
-        img.onerror = () => reject(new Error(`Failed to decode image ${file.name}`));
-        img.src = src;
-      };
-
-      reader.onerror = () => reject(new Error(`Failed to read file ${file.name}`));
-      reader.readAsDataURL(file);
-    });
+        reader.readAsDataURL(file);
+      });
+    }
   };
 
   // Add URL Image Handler (Auto-optimizes Cloudinary URLs)
@@ -1778,8 +2273,17 @@ export function ProductFormEditor({
       return;
     }
 
-    const updated = [...images, url];
+    const updated = dedupeUrls([...images, url]);
     setImages(updated);
+    try {
+      const currentSaved = localStorage.getItem(draftKey);
+      const parsed = currentSaved ? JSON.parse(currentSaved) : {};
+      localStorage.setItem(draftKey, JSON.stringify({
+        ...parsed,
+        images: updated,
+        title: title || parsed.title || initialProduct?.name || '',
+      }));
+    } catch {}
     const newIdx = updated.length - 1;
     setImageAltTexts({ ...imageAltTexts, [newIdx]: title || `Product angle ${newIdx + 1}` });
     setNewImageUrlInput('');
@@ -1793,13 +2297,18 @@ export function ProductFormEditor({
         text: `Image added with quality warning: ${meta.warnings.join(' ')}`,
       });
     } else {
-      setMediaNotice({ type: 'success', text: isCloudinaryUrl(url) ? 'Product image connected to Cloudinary CDN!' : 'Product image URL added successfully.' });
+      setMediaNotice({ type: 'success', text: 'Product image URL added successfully.' });
     }
   };
 
   // Batch Dropzone Upload Handler
   const handleBatchImageUpload = async (files: FileList | File[]) => {
-    const fileList = Array.from(files).filter((f) => f.type.startsWith('image/'));
+    const isImageCandidate = (f: File) => {
+      if (f.type && f.type.startsWith('image/')) return true;
+      const ext = f.name?.split('.').pop()?.toLowerCase() || '';
+      return ['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'heic', 'heif', 'avif'].includes(ext);
+    };
+    const fileList = Array.from(files).filter(isImageCandidate);
     if (fileList.length === 0) return;
 
     if (images.length + fileList.length > 10) {
@@ -1815,15 +2324,25 @@ export function ProductFormEditor({
 
     try {
       const results = await Promise.all(fileList.map((f) => processImageFile(f)));
-      const newUrls = results.map((r) => r.dataUrl);
+      const newUrls = results.map((r) => r.dataUrl).filter(Boolean);
 
-      const updatedImages = [...images, ...newUrls];
+      const updatedImages = dedupeUrls([...images, ...newUrls]);
       setImages(updatedImages);
+      try {
+        const currentSaved = localStorage.getItem(draftKey);
+        const parsed = currentSaved ? JSON.parse(currentSaved) : {};
+        localStorage.setItem(draftKey, JSON.stringify({
+          ...parsed,
+          images: updatedImages,
+          title: title || parsed.title || initialProduct?.name || '',
+        }));
+      } catch {}
 
       const newAltTexts = { ...imageAltTexts };
       const newMetaMap = { ...imagesMeta };
 
       results.forEach((r, index) => {
+        if (!r.dataUrl) return;
         const targetIndex = images.length + index;
         newAltTexts[targetIndex] = title ? `${title} - View ${targetIndex + 1}` : `Product view ${targetIndex + 1}`;
         newMetaMap[r.dataUrl] = r.meta;
@@ -1851,12 +2370,51 @@ export function ProductFormEditor({
     }
   };
 
+  const handleSelectFromMediaLibrary = (selectedUrls: string[]) => {
+    if (!selectedUrls || selectedUrls.length === 0) return;
+    setImages((prev) => {
+      const combined = [...prev];
+      selectedUrls.forEach((url) => {
+        if (!combined.includes(url) && combined.length < 10) {
+          combined.push(url);
+        }
+      });
+      // Synchronously write to localStorage draft immediately so page reload retains selections
+      try {
+        const currentSaved = localStorage.getItem(draftKey);
+        const parsed = currentSaved ? JSON.parse(currentSaved) : {};
+        localStorage.setItem(draftKey, JSON.stringify({
+          ...parsed,
+          images: combined,
+          title: title || parsed.title || initialProduct?.name || '',
+          brand: brand || parsed.brand || initialProduct?.brand || 'Veloce Kenya',
+          slug: slug || parsed.slug || initialProduct?.slug || '',
+        }));
+      } catch (err) {
+        console.warn('Failed to cache media selection in local draft:', err);
+      }
+      return combined;
+    });
+    setMediaNotice({
+      type: 'success',
+      text: `Added ${selectedUrls.length} image(s) from Media Library.`,
+    });
+  };
+
   const handleRemoveImage = (index: number) => {
     const updated = images.filter((_, i) => i !== index);
     setImages(updated);
     if (primaryImageIndex >= updated.length) {
       setPrimaryImageIndex(Math.max(0, updated.length - 1));
     }
+    try {
+      const currentSaved = localStorage.getItem(draftKey);
+      const parsed = currentSaved ? JSON.parse(currentSaved) : {};
+      localStorage.setItem(draftKey, JSON.stringify({
+        ...parsed,
+        images: updated,
+      }));
+    } catch {}
   };
 
   // Reorder Images (Move Left/Right or Drag & Drop)
@@ -1886,6 +2444,15 @@ export function ProductFormEditor({
       }
     });
     setImageAltTexts(newAltTexts);
+
+    try {
+      const currentSaved = localStorage.getItem(draftKey);
+      const parsed = currentSaved ? JSON.parse(currentSaved) : {};
+      localStorage.setItem(draftKey, JSON.stringify({
+        ...parsed,
+        images: updated,
+      }));
+    } catch {}
   };
 
   // 360 Spin Sequence Batch Upload
@@ -1947,6 +2514,29 @@ export function ProductFormEditor({
   };
 
   const handleSaveSubmit = (publishImmediately: boolean) => {
+    const costNum = costPrice !== '' ? Number(costPrice) : 0;
+    const baseNum = Number(basePrice || 0);
+
+    if (costNum > 0 && baseNum > 0 && baseNum < costNum) {
+      setTouched((prev) => ({ ...prev, basePrice: true, costPrice: true }));
+      scrollToSection('pricing');
+      setApiLogMessage({
+        type: 'error',
+        text: `Pricing Error: Base Selling Price (${currency} ${baseNum.toLocaleString()}) cannot be lower than Cost Price (${currency} ${costNum.toLocaleString()}).`,
+      });
+      return;
+    }
+
+    if (salePrice !== '' && costNum > 0 && Number(salePrice) > 0 && Number(salePrice) < costNum) {
+      setTouched((prev) => ({ ...prev, salePrice: true, costPrice: true }));
+      scrollToSection('pricing');
+      setApiLogMessage({
+        type: 'error',
+        text: `Pricing Error: Sale promotional price (${currency} ${Number(salePrice).toLocaleString()}) cannot be lower than Cost Price (${currency} ${costNum.toLocaleString()}).`,
+      });
+      return;
+    }
+
     if (publishImmediately && allPublishBlockingErrors.length > 0) {
       setTouched({
         title: true,
@@ -1970,19 +2560,19 @@ export function ProductFormEditor({
       return;
     }
 
-    const categoryObj = categories.find((c) => c.id === categoryId);
+    const categoryObj = activeCategories.find((c) => c.id === categoryId);
 
-    // Ensure primary image is at index 0 and all valid gallery images are kept
+    // Ensure primary image is at index 0 and all valid gallery images are kept without duplication
     let finalImages: string[] = [];
     if (images.length > 0) {
       if (primaryImageIndex >= 0 && primaryImageIndex < images.length) {
         const primaryImg = images[primaryImageIndex];
-        finalImages = [primaryImg, ...images.filter((_, i) => i !== primaryImageIndex)];
+        finalImages = dedupeUrls([primaryImg, ...images]);
       } else {
-        finalImages = [...images];
+        finalImages = dedupeUrls(images);
       }
     } else if (initialProduct?.images && initialProduct.images.length > 0) {
-      finalImages = [...initialProduct.images];
+      finalImages = dedupeUrls([initialProduct.imageUrl, ...initialProduct.images]);
     } else if (initialProduct?.imageUrl) {
       finalImages = [initialProduct.imageUrl];
     }
@@ -1990,6 +2580,8 @@ export function ProductFormEditor({
     const finalPrimaryCover = finalImages[0] || initialProduct?.imageUrl || 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=600';
     if (finalImages.length === 0 && finalPrimaryCover) {
       finalImages = [finalPrimaryCover];
+    } else {
+      finalImages = dedupeUrls([finalPrimaryCover, ...finalImages]);
     }
 
     const updatedProduct: Product = {
@@ -2046,15 +2638,59 @@ export function ProductFormEditor({
       images360: images360.length > 0 ? images360 : (initialProduct?.images360 || undefined),
       stock: prodType === 'physical' ? Number(stockQty) : (initialProduct?.stock ?? null),
       lowStockThreshold: Number(lowStockThreshold),
-      hasVariants: Boolean(hasVariants),
-      has_variants: Boolean(hasVariants),
-      options: hasVariants ? options : [],
-      colorImages: hasVariants ? colorImages : {},
-      color_images: hasVariants ? colorImages : {},
-      variantAttributes: hasVariants ? options.map((o) => o.name.toLowerCase()) : [],
-      variantMatrix: hasVariants ? variants : [],
-      variants: hasVariants ? variants : [],
-      variations: hasVariants ? options.map((o) => ({ name: o.name, options: o.values.map((v) => v.name) })) : [],
+      ...(() => {
+        const isClothingOrWearable = activeCategoryType === 'clothing' || includeSizeGuide;
+        if (!hasVariants) {
+          return {
+            hasVariants: false,
+            has_variants: false,
+            options: [],
+            colorImages: {},
+            color_images: {},
+            variantAttributes: [],
+            variantMatrix: [],
+            variants: [],
+            variations: [],
+          };
+        }
+
+        const finalAvailableSizes = (isClothingOrWearable || availableSizes.length > 0) ? (availableSizes.length > 0 ? availableSizes : (initialProduct?.availableSizes || [])) : [];
+        const finalColorOptions = (isClothingOrWearable || colorOptions.length > 0) ? (colorOptions.length > 0 ? colorOptions : (initialProduct?.colorOptions || [])) : [];
+        const mergedOptions: ProductOption[] = [...options];
+
+        if ((isClothingOrWearable || finalColorOptions.length > 0) && finalColorOptions.length > 0 && !mergedOptions.some((o) => o.name.toLowerCase() === 'color' || o.name.toLowerCase() === 'colour')) {
+          mergedOptions.push({
+            id: 'opt-color',
+            name: 'Color',
+            position: mergedOptions.length,
+            values: finalColorOptions.map((c, idx) => {
+              const hex = resolveColorHex(c);
+              return { id: `val-color-${idx}`, name: c, position: idx, hexColor: hex, hexCode: hex, hex_code: hex };
+            }),
+          });
+        }
+        if ((isClothingOrWearable || finalAvailableSizes.length > 0) && finalAvailableSizes.length > 0 && !mergedOptions.some((o) => o.name.toLowerCase() === 'size')) {
+          mergedOptions.push({
+            id: 'opt-size',
+            name: 'Size',
+            position: mergedOptions.length,
+            values: finalAvailableSizes.map((s, idx) => ({ id: `val-size-${idx}`, name: s, position: idx })),
+          });
+        }
+
+        const effectiveHasVariants = Boolean(mergedOptions.length > 0 || variants.length > 0);
+        return {
+          hasVariants: effectiveHasVariants,
+          has_variants: effectiveHasVariants,
+          options: effectiveHasVariants ? mergedOptions : [],
+          colorImages: effectiveHasVariants ? colorImages : {},
+          color_images: effectiveHasVariants ? colorImages : {},
+          variantAttributes: effectiveHasVariants ? mergedOptions.map((o) => o.name.toLowerCase()) : [],
+          variantMatrix: effectiveHasVariants ? variants : [],
+          variants: effectiveHasVariants ? variants : [],
+          variations: effectiveHasVariants ? mergedOptions.map((o) => ({ name: o.name, options: o.values.map((v) => v.name) })) : [],
+        };
+      })(),
       rating: initialProduct?.rating !== undefined ? Number(initialProduct.rating) : 0,
       reviewsCount: initialProduct?.reviewsCount !== undefined ? Number(initialProduct.reviewsCount) : 0,
       reviews: initialProduct?.reviews || [],
@@ -2067,12 +2703,20 @@ export function ProductFormEditor({
       specifications: specs.length > 0 ? specs.map((s) => ({ key: s.label, value: s.value })) : (initialProduct?.specifications || []),
       specs: specs.length > 0 ? specs : (initialProduct?.specs || []),
       whatsInTheBox: whatsInTheBox.trim() || initialProduct?.whatsInTheBox || '',
-      // Category Specific Fields: Clothes & Wearables
-      sizeGuide: sizeGuide.trim() || initialProduct?.sizeGuide || '',
-      availableSizes: availableSizes.length > 0 ? availableSizes : (initialProduct?.availableSizes || []),
+      // Category Specific Fields: Clothes & Wearables & Custom Made Fashion
+      hasSizeGuide: activeCategoryType !== 'food' ? Boolean(includeSizeGuide) : false,
+      has_size_guide: activeCategoryType !== 'food' ? Boolean(includeSizeGuide) : false,
+      sizeGuideType: includeSizeGuide ? (sizeGuidePreset || 'custom_women') : undefined,
+      size_guide_type: includeSizeGuide ? (sizeGuidePreset || 'custom_women') : undefined,
+      sizeGuide: includeSizeGuide ? (sizeGuide.trim() || initialProduct?.sizeGuide || '') : '',
+      size_guide: includeSizeGuide ? (sizeGuide.trim() || initialProduct?.sizeGuide || '') : '',
+      availableSizes: activeCategoryType !== 'food' ? (availableSizes.length > 0 ? availableSizes : (initialProduct?.availableSizes || [])) : [],
+      available_sizes: activeCategoryType !== 'food' ? (availableSizes.length > 0 ? availableSizes : (initialProduct?.availableSizes || [])) : [],
       material: material.trim() || initialProduct?.material || '',
-      colorOptions: colorOptions.length > 0 ? colorOptions : (initialProduct?.colorOptions || []),
+      colorOptions: activeCategoryType !== 'food' ? (colorOptions.length > 0 ? colorOptions : (initialProduct?.colorOptions || [])) : [],
+      color_options: activeCategoryType !== 'food' ? (colorOptions.length > 0 ? colorOptions : (initialProduct?.colorOptions || [])) : [],
       careInstructions: careInstructions.trim() || initialProduct?.careInstructions || '',
+      care_instructions: careInstructions.trim() || initialProduct?.careInstructions || '',
       // Category Specific Fields: Food & Beverages
       ingredients: ingredients.trim() || initialProduct?.ingredients || '',
       manufacturer: manufacturer.trim() || initialProduct?.manufacturer || '',
@@ -2108,23 +2752,38 @@ export function ProductFormEditor({
       isPrimarySupplier: isPrimarySupplier,
     };
 
+    // Clear draft cache for this product since it was saved
+    try {
+      localStorage.removeItem(draftKey);
+      if (initialProduct?.id) {
+        localStorage.removeItem(`veloce_edit_product_draft_${initialProduct.id}`);
+      }
+      localStorage.removeItem('veloce_new_product_draft');
+    } catch {}
+
     onSaveProduct(updatedProduct, publishImmediately);
 
     // If linked to a supplier, record the relationship in supplier backend
     if (supplierId) {
       supplierApi.linkProductToSupplier({
         supplier: supplierId,
+        supplierId: supplierId,
         product: updatedProduct.id,
+        productId: updatedProduct.id,
+        name: updatedProduct.name,
+        product_name: updatedProduct.name,
         agreed_cost_price: agreedCostPrice !== '' ? Number(agreedCostPrice) : (costPrice !== '' ? Number(costPrice) : 0),
+        costPrice: agreedCostPrice !== '' ? Number(agreedCostPrice) : (costPrice !== '' ? Number(costPrice) : 0),
         selling_price: updatedProduct.price,
+        sellingPrice: updatedProduct.price,
         supplier_sku: supplierSku || updatedProduct.sku,
         lead_time_days: leadTimeDays || 3,
-      }).catch((err) => console.warn('Supplier link synchronization note:', err));
+      } as any).catch((err) => console.warn('Supplier link synchronization note:', err));
     }
   };
 
   return (
-    <div className="w-full h-full min-h-full flex-1 overflow-y-auto overflow-x-hidden px-3 sm:px-6 lg:px-8 xl:px-10 py-6 font-sans text-gray-900 bg-slate-50/50 pb-28">
+    <div className="w-full h-full min-h-full flex-1 overflow-y-auto overflow-x-hidden px-3 sm:px-5 lg:px-6 xl:px-8 py-5 font-sans text-gray-900 bg-slate-50/50 pb-28">
       {/* HEADER & ACTION TOOLBAR */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs mb-8 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -2308,7 +2967,7 @@ export function ProductFormEditor({
       )}
 
       {/* 2-COLUMN MODERN SINGLE-PAGE LAYOUT */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-start mb-12">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 xl:gap-8 items-start mb-12">
         {/* LEFT COLUMN: MAIN PRODUCT SPECS (2/3 width) */}
         <div className="lg:col-span-2 space-y-8">
 <section id="section-basic_info" className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-8 shadow-xs scroll-mt-24">
@@ -2510,31 +3169,157 @@ export function ProductFormEditor({
 
               {/* Category Selection */}
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5">
-                  Product Category <span className="text-rose-500">*</span>
-                </label>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-medium text-slate-700 uppercase font-mono">
+                    Product Category <span className="text-rose-500">*</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCreateCategory((prev) => !prev);
+                      setCategoryCreationError(null);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 hover:text-indigo-800 transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5 stroke-[1.5]" />
+                    <span>Create Category</span>
+                  </button>
+                </div>
                 <select
                   value={categoryId}
                   onBlur={() => setTouched((prev) => ({ ...prev, categoryId: true }))}
                   onChange={(e) => {
-                    setCategoryId(e.target.value);
+                    const val = e.target.value;
+                    if (val === '__create_new__') {
+                      setShowCreateCategory(true);
+                      setCategoryCreationError(null);
+                      return;
+                    }
+                    setCategoryId(val);
                     setSubcategoryId('');
                   }}
-                  className={`w-full h-11 px-3.5 rounded-xl border text-sm font-bold bg-white focus:outline-hidden focus:ring-2 transition cursor-pointer ${
+                  className={`w-full h-11 px-3.5 rounded-xl border text-sm font-medium bg-white focus:outline-hidden focus:ring-2 transition cursor-pointer ${
                     touched.categoryId && !categoryId
                       ? 'border-rose-400 bg-rose-50/40 text-rose-900 focus:ring-rose-500'
                       : 'border-slate-300 focus:ring-indigo-500'
                   }`}
                 >
                   <option value="">-- Select Product Category --</option>
-                  {categories.map((c) => (
+                  {activeCategories.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
                     </option>
                   ))}
+                  <option value="__create_new__" className="text-indigo-600 font-medium bg-indigo-50/50">
+                    + Create New Category...
+                  </option>
                 </select>
+
+                {/* Inline Quick Category Creation Panel */}
+                {showCreateCategory && (
+                  <div className="mt-2.5 p-4 rounded-xl border border-indigo-200/90 bg-indigo-50/60 shadow-xs space-y-3 animate-in fade-in duration-150">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-indigo-950">
+                        <FolderPlus className="w-4 h-4 text-indigo-600 shrink-0" />
+                        <span>Create &amp; Assign New Category</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowCreateCategory(false);
+                          setNewCategoryName('');
+                          setNewCategoryDesc('');
+                          setCategoryCreationError(null);
+                        }}
+                        className="text-slate-400 hover:text-slate-600 cursor-pointer p-0.5 rounded-md hover:bg-white"
+                        aria-label="Close"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <p className="text-[11px] text-slate-600 font-normal leading-relaxed">
+                      Add a new category (e.g. <em>Custom made Women Fashion</em>) to your catalog taxonomy and immediately assign it to this product.
+                    </p>
+
+                    <div className="space-y-2">
+                      <div>
+                        <input
+                          type="text"
+                          value={newCategoryName}
+                          onChange={(e) => {
+                            setNewCategoryName(e.target.value);
+                            if (categoryCreationError) setCategoryCreationError(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleQuickCreateCategory();
+                            }
+                          }}
+                          placeholder="e.g. Custom made Women Fashion"
+                          className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-xs font-mono bg-white focus:ring-2 focus:ring-indigo-500"
+                          autoFocus
+                        />
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 pt-1">
+                        <span className="text-[10px] text-slate-400 font-normal font-mono">
+                          {newCategoryName.trim() ? `Slug: ${generateSlug(newCategoryName.trim())}` : 'Slug generated automatically'}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowCreateCategory(false);
+                              setNewCategoryName('');
+                              setNewCategoryDesc('');
+                              setCategoryCreationError(null);
+                            }}
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50 transition cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleQuickCreateCategory}
+                            disabled={isCreatingCategory || !newCategoryName.trim()}
+                            className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-medium transition cursor-pointer flex items-center gap-1.5 shadow-2xs whitespace-nowrap"
+                          >
+                            {isCreatingCategory ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>Creating...</span>
+                              </>
+                            ) : (
+                              <>
+                                <Plus className="w-3.5 h-3.5 stroke-[2]" />
+                                <span>Create &amp; Select</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      {categoryCreationError && (
+                        <p className="text-[11px] text-rose-600 font-normal flex items-center gap-1 pt-0.5">
+                          <AlertCircle className="w-3 h-3 shrink-0" />
+                          <span>{categoryCreationError}</span>
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {categorySuccessMessage && (
+                  <div className="mt-2 p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center gap-1.5 animate-in fade-in">
+                    <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>{categorySuccessMessage}</span>
+                  </div>
+                )}
+
                 {touched.categoryId && !categoryId ? (
-                  <span className="text-[11px] text-rose-600 font-bold mt-1 flex items-center gap-1">
+                  <span className="text-[11px] text-rose-600 font-medium mt-1 flex items-center gap-1">
                     <AlertCircle className="h-3.5 w-3.5 shrink-0" /> Category selection is required.
                   </span>
                 ) : (
@@ -2545,13 +3330,13 @@ export function ProductFormEditor({
               {/* Subcategory Selection (if available) */}
               {availableSubcategories.length > 0 && (
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5">
+                  <label className="block text-xs font-medium text-slate-700 uppercase font-mono mb-1.5">
                     Subcategory (Optional)
                   </label>
                   <select
                     value={subcategoryId}
                     onChange={(e) => setSubcategoryId(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm font-bold bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm font-medium bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500 cursor-pointer"
                   >
                     <option value="">-- Select Subcategory --</option>
                     {availableSubcategories.map((sub) => (
@@ -2565,11 +3350,11 @@ export function ProductFormEditor({
 
               {/* Product Type */}
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5">Inventory Type</label>
+                <label className="block text-xs font-medium text-slate-700 uppercase font-mono mb-1.5">Inventory Type</label>
                 <select
                   value={prodType}
                   onChange={(e) => setProdType(e.target.value as any)}
-                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm font-bold bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm font-medium bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500 cursor-pointer"
                 >
                   <option value="physical">Physical Goods (Shipped via Logistics)</option>
                   <option value="digital">Digital Product (Download File / Key)</option>
@@ -3048,7 +3833,7 @@ export function ProductFormEditor({
                     <button
                       type="button"
                       onClick={() => insertIntoDescription('**', '**', 'bold text')}
-                      className="w-7 h-7 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-700 flex items-center justify-center text-slate-800 dark:text-slate-200 font-serif font-black text-sm cursor-pointer transition-colors"
+                      className="w-7 h-7 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-700 flex items-center justify-center text-slate-800 dark:text-slate-200 font-sans font-medium text-sm cursor-pointer transition-colors"
                       title="Bold (Ctrl+B)"
                     >
                       B
@@ -3056,7 +3841,7 @@ export function ProductFormEditor({
                     <button
                       type="button"
                       onClick={() => insertIntoDescription('*', '*', 'italic text')}
-                      className="w-7 h-7 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-700 flex items-center justify-center text-slate-800 dark:text-slate-200 font-serif italic font-bold text-sm cursor-pointer transition-colors"
+                      className="w-7 h-7 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-700 flex items-center justify-center text-slate-800 dark:text-slate-200 font-sans italic font-medium text-sm cursor-pointer transition-colors"
                       title="Italic (Ctrl+I)"
                     >
                       I
@@ -3064,7 +3849,7 @@ export function ProductFormEditor({
                     <button
                       type="button"
                       onClick={() => insertIntoDescription('<u>', '</u>', 'underlined text')}
-                      className="w-7 h-7 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-700 flex items-center justify-center text-slate-800 dark:text-slate-200 font-serif underline font-bold text-sm cursor-pointer transition-colors"
+                      className="w-7 h-7 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-700 flex items-center justify-center text-slate-800 dark:text-slate-200 font-sans underline font-medium text-sm cursor-pointer transition-colors"
                       title="Underline (<u>text</u>)"
                     >
                       U
@@ -3075,7 +3860,7 @@ export function ProductFormEditor({
                       <button
                         type="button"
                         onClick={() => setActiveToolbarDropdown(activeToolbarDropdown === 'color' ? null : 'color')}
-                        className={`px-1.5 h-7 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-700 flex items-center gap-0.5 text-slate-800 dark:text-slate-200 font-serif font-bold text-sm cursor-pointer transition-colors ${
+                        className={`px-1.5 h-7 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-700 flex items-center gap-0.5 text-slate-800 dark:text-slate-200 font-sans font-medium text-sm cursor-pointer transition-colors ${
                           activeToolbarDropdown === 'color' ? 'bg-slate-200 dark:bg-slate-700' : ''
                         }`}
                         title="Text Color & Highlights"
@@ -3349,7 +4134,7 @@ export function ProductFormEditor({
 
               {descViewMode === 'preview' && (
                 <div className="p-6 rounded-b-2xl bg-white dark:bg-slate-900 min-h-[260px]">
-                  <div className="prose prose-sm max-w-none dark:prose-invert">
+                  <div className="w-full max-w-full space-y-3 product-detailed-description">
                     <div
                       dangerouslySetInnerHTML={{
                         __html: DOMPurify.sanitize(renderDescriptionPreview(description))
@@ -3376,7 +4161,7 @@ export function ProductFormEditor({
                       <Eye className="h-3 w-3" /> Live Customer Presentation Preview
                     </div>
                     <div
-                      className="prose prose-xs max-w-none text-slate-700 dark:text-slate-300 dark:prose-invert"
+                      className="w-full max-w-full space-y-2 text-slate-700 dark:text-slate-300 product-detailed-description"
                       dangerouslySetInnerHTML={{
                         __html: DOMPurify.sanitize(renderDescriptionPreview(description))
                       }}
@@ -4165,7 +4950,7 @@ export function ProductFormEditor({
                 ref={galleryFileInputRef}
                 type="file"
                 multiple
-                accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+                accept="image/*,.heic,.heif,.png,.jpg,.jpeg,.webp,.gif,.svg"
                 onChange={(e) => e.target.files && handleBatchImageUpload(e.target.files)}
                 className="hidden"
               />
@@ -4180,7 +4965,7 @@ export function ProductFormEditor({
                 </div>
 
                 <div>
-                  <h4 className="text-sm font-bold text-slate-800">
+                  <h4 className="text-sm font-medium text-slate-800 dark:text-slate-200">
                     {isDropzoneActive ? 'Drop Images Here to Upload' : 'Drag & Drop Product Images Here'}
                   </h4>
                   <p className="text-xs text-slate-500 mt-1">
@@ -4191,9 +4976,16 @@ export function ProductFormEditor({
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                   <button
                     type="button"
+                    onClick={() => setIsMediaLibraryOpen(true)}
+                    className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ImageIcon className="h-4 w-4" /> Select from Media Library
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => galleryFileInputRef.current?.click()}
                     disabled={isProcessingImages}
-                    className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    className="px-4 py-2.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 font-medium text-xs rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     <Upload className="h-4 w-4" /> Browse Local Images
                   </button>
@@ -4211,7 +5003,7 @@ export function ProductFormEditor({
 
             {/* Add Image via URL */}
             <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-2">
-              <label className="block text-xs font-bold text-slate-700 uppercase font-mono">
+              <label className="block text-xs font-medium text-slate-700 uppercase font-mono">
                 Or Import via Image URL / Web CDN
               </label>
               <div className="flex items-center gap-2">
@@ -4225,7 +5017,7 @@ export function ProductFormEditor({
                 <button
                   type="button"
                   onClick={handleAddImageFromUrl}
-                  className="px-4 h-10 bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 h-10 bg-slate-800 hover:bg-slate-900 text-white font-medium text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer"
                 >
                   <Plus className="h-4 w-4" /> Add URL
                 </button>
@@ -4235,21 +5027,37 @@ export function ProductFormEditor({
             {/* GALLERY GRID WITH DRAG-TO-REORDER */}
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <h4 className="text-xs font-bold text-slate-800 uppercase font-mono flex items-center gap-1.5">
+                <h4 className="text-xs font-medium text-slate-800 uppercase font-mono flex items-center gap-1.5">
                   <Layers className="h-4 w-4 text-indigo-600" /> Catalog Image Gallery ({images.length}/10)
                 </h4>
-                {images.length > 0 && (
-                  <span className="text-[10px] text-slate-400 font-mono">
-                    Drag items or use arrow controls to reorder cover priority
-                  </span>
-                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsMediaLibraryOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-medium transition-colors cursor-pointer"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5" /> Media Library
+                  </button>
+                  {images.length > 0 && (
+                    <span className="text-[10px] text-slate-400 font-mono hidden sm:inline">
+                      Drag items or use arrow controls to reorder cover priority
+                    </span>
+                  )}
+                </div>
               </div>
 
               {images.length === 0 ? (
-                <div className="p-8 text-center border border-slate-200 rounded-2xl bg-white">
+                <div className="p-8 text-center border border-slate-200 rounded-2xl bg-white flex flex-col items-center">
                   <ImageIcon className="h-10 w-10 text-slate-300 mx-auto mb-2" />
-                  <h4 className="text-xs font-bold text-slate-600">No Product Images Added Yet</h4>
-                  <p className="text-[11px] text-slate-400 mt-1">At least 1 product image is required before publishing.</p>
+                  <h4 className="text-xs font-medium text-slate-600">No Product Images Added Yet</h4>
+                  <p className="text-[11px] text-slate-400 mt-1 mb-3">At least 1 product image is required before publishing.</p>
+                  <button
+                    type="button"
+                    onClick={() => setIsMediaLibraryOpen(true)}
+                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5" /> Open Media Library
+                  </button>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -4283,7 +5091,7 @@ export function ProductFormEditor({
                             <span className="cursor-grab active:cursor-grabbing p-1 hover:bg-slate-100 rounded-md text-slate-400">
                               <GripVertical className="h-4 w-4" />
                             </span>
-                            <span className="text-[10px] font-bold font-mono text-slate-500">
+                            <span className="text-[10px] font-medium font-mono text-slate-500">
                               #{idx + 1} {isPrimary ? '• Cover' : ''}
                             </span>
                           </div>
@@ -4320,18 +5128,24 @@ export function ProductFormEditor({
                         </div>
 
                         {/* Image Preview Canvas */}
-                        <div className="relative aspect-video rounded-xl bg-slate-100 overflow-hidden border border-slate-200">
-                          <img src={imgUrl} alt={`Product view ${idx + 1}`} className="w-full h-full object-cover" />
+                        <div className="relative aspect-video rounded-xl bg-[repeating-conic-gradient(#f1f5f9_0%_25%,#ffffff_0%_50%)] bg-[length:16px_16px] overflow-hidden border border-slate-200">
+                          <img src={imgUrl} alt={`Product view ${idx + 1}`} className="w-full h-full object-contain" />
 
                           {isPrimary && (
-                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-indigo-600 text-white font-bold text-[9px] uppercase tracking-wider font-mono shadow-md">
+                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-indigo-600 text-white font-medium text-[9px] uppercase tracking-wider font-mono shadow-md">
                               Primary Cover
                             </span>
                           )}
 
                           {meta?.isCompressed && (
-                            <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-slate-900 text-emerald-300 text-[9px] font-mono font-bold">
+                            <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-slate-900 text-emerald-300 text-[9px] font-mono font-medium">
                               Compressed ({meta.compressedSizeKb} KB)
+                            </span>
+                          )}
+
+                          {meta?.isTransparent && (
+                            <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-indigo-900/90 text-indigo-200 text-[9px] font-mono font-medium flex items-center gap-1 backdrop-blur-xs">
+                              Transparent PNG
                             </span>
                           )}
                         </div>
@@ -4347,7 +5161,7 @@ export function ProductFormEditor({
                         {/* Storefront Quality Warnings */}
                         {warnings.length > 0 && (
                           <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[10px] space-y-1">
-                            <div className="font-bold flex items-center gap-1 text-amber-800">
+                            <div className="font-medium flex items-center gap-1 text-amber-800">
                               <AlertTriangle className="h-3 w-3 shrink-0 text-amber-600" />
                               <span>Storefront Quality Warning:</span>
                             </div>
@@ -4364,7 +5178,7 @@ export function ProductFormEditor({
                           <button
                             type="button"
                             onClick={() => setPrimaryImageIndex(idx)}
-                            className="w-full py-1.5 rounded-lg border border-indigo-200 bg-indigo-50/50 hover:bg-indigo-600 hover:text-white text-indigo-700 font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1"
+                            className="w-full py-1.5 rounded-lg border border-indigo-200 bg-indigo-50/50 hover:bg-indigo-600 hover:text-white text-indigo-700 font-medium text-xs transition cursor-pointer flex items-center justify-center gap-1"
                           >
                             <Sparkles className="h-3.5 w-3.5" /> Set as Primary Cover
                           </button>
@@ -4372,7 +5186,7 @@ export function ProductFormEditor({
 
                         {/* Alt Text input */}
                         <div>
-                          <label className="block text-[10px] font-bold text-slate-500 uppercase font-mono mb-1">
+                          <label className="block text-[10px] font-medium text-slate-500 uppercase font-mono mb-1">
                             Accessibility & SEO Alt Text <span className="text-rose-500">*</span>
                           </label>
                           <input
@@ -4585,7 +5399,7 @@ export function ProductFormEditor({
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               {/* Cost Price (Required - Comes First to calculate profit, markup & margin) */}
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5">
+                <label className="block text-xs font-medium text-slate-700 uppercase font-mono mb-1.5">
                   Cost Price ({currency}) <span className="text-rose-500">*</span> {role === 'catalog_editor' && '(Restricted Role)'}
                 </label>
                 {role === 'catalog_editor' ? (
@@ -4602,16 +5416,21 @@ export function ProductFormEditor({
                     onBlur={() => setTouched((prev) => ({ ...prev, costPrice: true }))}
                     onChange={(e) => setCostPrice(e.target.value === '' ? '' : Number(e.target.value))}
                     placeholder="e.g. 2500"
-                    className={`w-full h-11 px-3.5 rounded-xl border text-sm font-mono font-bold focus:outline-hidden focus:ring-2 transition ${
-                      touched.costPrice && (costPrice === '' || costPrice === undefined || costPrice === null || Number(costPrice) <= 0)
+                    className={`w-full h-11 px-3.5 rounded-xl border text-sm font-mono font-medium focus:outline-hidden focus:ring-2 transition ${
+                      (touched.costPrice && (costPrice === '' || costPrice === undefined || costPrice === null || Number(costPrice) <= 0)) ||
+                      (costPrice !== '' && Number(costPrice) > 0 && basePrice > 0 && Number(costPrice) > basePrice)
                         ? 'border-rose-400 bg-rose-50/40 text-rose-900 focus:ring-rose-500'
                         : 'border-slate-300 text-slate-900 focus:ring-indigo-500'
                     }`}
                   />
                 )}
                 {touched.costPrice && (costPrice === '' || costPrice === undefined || costPrice === null || Number(costPrice) <= 0) ? (
-                  <span className="text-[11px] text-rose-600 font-bold mt-1 flex items-center gap-1">
+                  <span className="text-[11px] text-rose-600 font-medium mt-1 flex items-center gap-1">
                     <AlertCircle className="h-3.5 w-3.5 shrink-0" /> Cost price is required and must be greater than 0 {currency}.
+                  </span>
+                ) : costPrice !== '' && Number(costPrice) > 0 && basePrice > 0 && Number(costPrice) > basePrice ? (
+                  <span className="text-[11px] text-rose-600 font-medium mt-1 flex items-center gap-1">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" /> Cost Price cannot exceed Base Selling Price ({currency} {basePrice.toLocaleString()}).
                   </span>
                 ) : (
                   <span className="block text-[10px] text-slate-400 mt-1">Acquisition or production unit cost.</span>
@@ -4620,35 +5439,40 @@ export function ProductFormEditor({
 
               {/* Base Price (Selling Price) */}
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5">
+                <label className="block text-xs font-medium text-slate-700 uppercase font-mono mb-1.5">
                   Base Selling Price ({currency}) <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="number"
                   required
-                  min={1}
+                  min={costPrice !== '' && Number(costPrice) > 0 ? Number(costPrice) : 1}
                   value={basePrice ?? ''}
                   onBlur={() => setTouched((prev) => ({ ...prev, basePrice: true }))}
                   onChange={(e) => setBasePrice(Number(e.target.value))}
                   placeholder="e.g. 45000"
-                  className={`w-full h-11 px-3.5 rounded-xl border text-sm font-mono font-bold focus:outline-hidden focus:ring-2 transition ${
-                    touched.basePrice && (!basePrice || basePrice <= 0)
+                  className={`w-full h-11 px-3.5 rounded-xl border text-sm font-mono font-medium focus:outline-hidden focus:ring-2 transition ${
+                    (costPrice !== '' && Number(costPrice) > 0 && basePrice > 0 && basePrice < Number(costPrice)) ||
+                    (touched.basePrice && (!basePrice || basePrice <= 0))
                       ? 'border-rose-400 bg-rose-50/40 text-rose-900 focus:ring-rose-500'
                       : 'border-slate-300 text-slate-900 focus:ring-indigo-500'
                   }`}
                 />
-                {touched.basePrice && (!basePrice || basePrice <= 0) ? (
-                  <span className="text-[11px] text-rose-600 font-bold mt-1 flex items-center gap-1">
+                {costPrice !== '' && Number(costPrice) > 0 && basePrice > 0 && basePrice < Number(costPrice) ? (
+                  <span className="text-[11px] text-rose-600 font-medium mt-1 flex items-center gap-1">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" /> Base Selling Price ({currency} {basePrice.toLocaleString()}) cannot be lower than Cost Price ({currency} {Number(costPrice).toLocaleString()}).
+                  </span>
+                ) : touched.basePrice && (!basePrice || basePrice <= 0) ? (
+                  <span className="text-[11px] text-rose-600 font-medium mt-1 flex items-center gap-1">
                     <AlertCircle className="h-3.5 w-3.5 shrink-0" /> Base selling price must be greater than 0 {currency}.
                   </span>
                 ) : (
-                  <span className="block text-[10px] text-slate-400 mt-1">Standard retail listing price tag.</span>
+                  <span className="block text-[10px] text-slate-400 mt-1">Standard retail listing price tag. Must be at least equal to or higher than Cost Price.</span>
                 )}
               </div>
 
               {/* Sale Price */}
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5">
+                <label className="block text-xs font-medium text-slate-700 uppercase font-mono mb-1.5">
                   Sale / Promo Price ({currency})
                 </label>
                 <input
@@ -4656,16 +5480,26 @@ export function ProductFormEditor({
                   value={salePrice ?? ''}
                   onChange={(e) => setSalePrice(e.target.value === '' ? '' : Number(e.target.value))}
                   placeholder="Leave empty if no sale"
-                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm font-mono font-bold text-emerald-700 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                  className={`w-full h-11 px-3.5 rounded-xl border text-sm font-mono font-medium focus:outline-hidden focus:ring-2 transition ${
+                    salePrice !== '' && Number(salePrice) > 0 && costPrice !== '' && Number(costPrice) > 0 && Number(salePrice) < Number(costPrice)
+                      ? 'border-rose-400 bg-rose-50/40 text-rose-900 focus:ring-rose-500'
+                      : 'border-slate-300 text-emerald-700 focus:ring-indigo-500'
+                  }`}
                 />
-                <span className="block text-[10px] text-slate-400 mt-1">Discounted promo price tag.</span>
+                {salePrice !== '' && Number(salePrice) > 0 && costPrice !== '' && Number(costPrice) > 0 && Number(salePrice) < Number(costPrice) ? (
+                  <span className="text-[11px] text-rose-600 font-medium mt-1 flex items-center gap-1">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" /> Sale price ({currency} {Number(salePrice).toLocaleString()}) cannot be lower than Cost Price ({currency} {Number(costPrice).toLocaleString()}).
+                  </span>
+                ) : (
+                  <span className="block text-[10px] text-slate-400 mt-1">Discounted promo price tag.</span>
+                )}
               </div>
 
               {/* Real-Time Profit Preview */}
               <div>
-                <label className="block text-xs font-bold text-indigo-900 uppercase font-mono mb-1.5 flex items-center justify-between">
+                <label className="block text-xs font-medium text-indigo-900 uppercase font-mono mb-1.5 flex items-center justify-between">
                   <span>Profit Preview</span>
-                  <span className="text-[10px] text-indigo-600 font-bold font-sans">Live Margin</span>
+                  <span className="text-[10px] text-indigo-600 font-medium font-sans">Live Margin</span>
                 </label>
                 {(() => {
                   const cost = costPrice !== '' ? Number(costPrice) : 0;
@@ -4690,14 +5524,14 @@ export function ProductFormEditor({
                       ) : (
                         <>
                           <div className="flex flex-col min-w-0">
-                            <span className="text-[9px] uppercase tracking-wider text-slate-500 font-bold font-sans">Net Profit</span>
-                            <span className={`text-xs font-black truncate ${isPositive ? 'text-emerald-700' : 'text-rose-600'}`}>
+                            <span className="text-[9px] uppercase tracking-wider text-slate-500 font-medium font-sans">Net Profit</span>
+                            <span className={`text-xs font-medium truncate ${isPositive ? 'text-emerald-700' : 'text-rose-600'}`}>
                               KSh {netProfit.toLocaleString('en-KE', { maximumFractionDigits: 0 })}
                             </span>
                           </div>
                           <div className="text-right flex flex-col shrink-0">
-                            <span className="text-[9px] uppercase tracking-wider text-slate-500 font-bold font-sans">Margin</span>
-                            <span className={`text-xs font-black ${isPositive ? 'text-emerald-700' : 'text-rose-600'}`}>
+                            <span className="text-[9px] uppercase tracking-wider text-slate-500 font-medium font-sans">Margin</span>
+                            <span className={`text-xs font-medium ${isPositive ? 'text-emerald-700' : 'text-rose-600'}`}>
                               {netMarginPercent.toFixed(1)}%
                             </span>
                           </div>
@@ -4768,18 +5602,20 @@ export function ProductFormEditor({
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {/* Supplier Selection */}
                 <div className="lg:col-span-1">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase font-mono mb-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 uppercase font-mono mb-1.5">
                     Source Supplier
                   </label>
                   <select
                     value={supplierId}
                     onChange={(e) => handleSupplierChange(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-semibold focus:outline-hidden focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-medium focus:outline-hidden focus:ring-2 focus:ring-indigo-500 cursor-pointer"
                   >
                     <option value="">Direct In-House / Manufactured In-House</option>
                     {suppliersList.map((sup) => (
                       <option key={sup.id} value={sup.id}>
-                        {sup.name} {sup.company_name ? `(${sup.company_name})` : `[${sup.code}]`} — {sup.payment_terms}
+                        {sup.name}
+                        {sup.company_name ? ` (${sup.company_name})` : (sup.code ? ` [${sup.code}]` : '')}
+                        {sup.payment_terms ? ` — ${sup.payment_terms}` : ' — Consignment Sale'}
                       </option>
                     ))}
                   </select>
@@ -4790,17 +5626,18 @@ export function ProductFormEditor({
 
                 {/* Supplier SKU */}
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase font-mono mb-1.5 flex items-center justify-between">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 uppercase font-mono mb-1.5 flex items-center justify-between">
                     <span>Supplier SKU / Part #</span>
                     {selectedSupplier && (
                       <button
                         type="button"
                         onClick={() => {
-                          const categoryName = categories.find((c) => c.id === categoryId)?.name || initialProduct?.category || 'GEN';
+                          const categoryName = activeCategories.find((c) => c.id === categoryId)?.name || initialProduct?.category || 'GEN';
                           const prodSkuPart = sku.trim() || generateSku(categoryName, title || 'PROD');
-                          setSupplierSku(`${selectedSupplier.code}-${prodSkuPart}`);
+                          const supCode = selectedSupplier?.code || 'SUP';
+                          setSupplierSku(`${supCode}-${prodSkuPart}`);
                         }}
-                        className="text-[10px] text-indigo-600 dark:text-indigo-400 hover:underline font-sans font-bold cursor-pointer"
+                        className="text-[10px] text-indigo-600 dark:text-indigo-400 hover:underline font-sans font-medium cursor-pointer"
                       >
                         Auto-Gen
                       </button>
@@ -4812,7 +5649,7 @@ export function ProductFormEditor({
                     value={supplierSku}
                     onChange={(e) => setSupplierSku(e.target.value)}
                     placeholder={supplierId ? 'e.g. SUP-NRB-01-BLZ' : 'Select supplier first'}
-                    className={`w-full h-11 px-3.5 rounded-xl border text-xs font-mono font-bold transition ${
+                    className={`w-full h-11 px-3.5 rounded-xl border text-xs font-mono font-medium transition ${
                       !supplierId
                         ? 'bg-slate-100 dark:bg-slate-800/50 border-slate-200 dark:border-slate-800 text-slate-400 cursor-not-allowed'
                         : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500'
@@ -4824,7 +5661,7 @@ export function ProductFormEditor({
                 {/* Agreed Cost & Lead Time */}
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase font-mono mb-1.5">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 uppercase font-mono mb-1.5">
                       Agreed Cost ({currency})
                     </label>
                     <input
@@ -4840,7 +5677,7 @@ export function ProductFormEditor({
                         }
                       }}
                       placeholder="e.g. 2500"
-                      className={`w-full h-11 px-3.5 rounded-xl border text-xs font-mono font-bold transition ${
+                      className={`w-full h-11 px-3.5 rounded-xl border text-xs font-mono font-medium transition ${
                         !supplierId
                           ? 'bg-slate-100 dark:bg-slate-800/50 border-slate-200 dark:border-slate-800 text-slate-400 cursor-not-allowed'
                           : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500'
@@ -4850,7 +5687,7 @@ export function ProductFormEditor({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase font-mono mb-1.5">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 uppercase font-mono mb-1.5">
                       Lead Time
                     </label>
                     <input
@@ -4860,7 +5697,7 @@ export function ProductFormEditor({
                       max={90}
                       value={leadTimeDays}
                       onChange={(e) => setLeadTimeDays(Math.max(1, Number(e.target.value)))}
-                      className={`w-full h-11 px-3.5 rounded-xl border text-xs font-mono font-bold transition ${
+                      className={`w-full h-11 px-3.5 rounded-xl border text-xs font-mono font-medium transition ${
                         !supplierId
                           ? 'bg-slate-100 dark:bg-slate-800/50 border-slate-200 dark:border-slate-800 text-slate-400 cursor-not-allowed'
                           : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500'
@@ -5344,14 +6181,14 @@ export function ProductFormEditor({
                   </span>
                 </div>
                 <div className="bg-white p-2 rounded-lg border border-slate-150">
-                  <span className="text-slate-400 block text-[9.5px] uppercase font-bold">Category</span>
-                  <span className="font-bold text-slate-800 text-[11px] truncate block mt-0.5" title={categories.find(c => c.id === categoryId)?.name || 'General'}>
-                    {categories.find(c => c.id === categoryId)?.name || 'General'}
+                  <span className="text-slate-400 block text-[9.5px] uppercase font-medium">Category</span>
+                  <span className="font-medium text-slate-800 text-[11px] truncate block mt-0.5" title={activeCategories.find(c => c.id === categoryId)?.name || 'General'}>
+                    {activeCategories.find(c => c.id === categoryId)?.name || 'General'}
                   </span>
                 </div>
                 <div className="bg-white p-2 rounded-lg border border-slate-150">
-                  <span className="text-slate-400 block text-[9.5px] uppercase font-bold">URL Slug</span>
-                  <span className="font-bold text-slate-800 text-[11px] truncate block mt-0.5" title={slug || title.toLowerCase().replace(/\s+/g, '-')}>
+                  <span className="text-slate-400 block text-[9.5px] uppercase font-medium">URL Slug</span>
+                  <span className="font-medium text-slate-800 text-[11px] truncate block mt-0.5" title={slug || title.toLowerCase().replace(/\s+/g, '-')}>
                     /{slug || 'auto'}
                   </span>
                 </div>
@@ -5416,28 +6253,53 @@ export function ProductFormEditor({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
               {/* Category */}
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5">
-                  Primary Category <span className="text-rose-500">*</span>
-                </label>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-medium text-slate-700 uppercase font-mono">
+                    Primary Category <span className="text-rose-500">*</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCreateCategory((prev) => !prev);
+                      setCategoryCreationError(null);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 hover:text-indigo-800 transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5 stroke-[1.5]" />
+                    <span>Create Category</span>
+                  </button>
+                </div>
                 <select
                   value={categoryId}
-                  onChange={(e) => setCategoryId(e.target.value)}
-                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm font-bold bg-white focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '__create_new__') {
+                      setShowCreateCategory(true);
+                      setCategoryCreationError(null);
+                      return;
+                    }
+                    setCategoryId(val);
+                    setSubcategoryId('');
+                  }}
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm font-medium bg-white focus:ring-2 focus:ring-indigo-500 cursor-pointer"
                 >
-                  {categories.map((c) => (
+                  {activeCategories.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
                     </option>
                   ))}
+                  <option value="__create_new__" className="text-indigo-600 font-medium bg-indigo-50/50">
+                    + Create New Category...
+                  </option>
                 </select>
               </div>
 
               {/* Subcategory */}
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5 flex items-center justify-between">
+                <label className="block text-xs font-medium text-slate-700 uppercase font-mono mb-1.5 flex items-center justify-between">
                   <span>Subcategory (Optional)</span>
                   {availableSubcategories.length > 0 && (
-                    <span className="text-[10px] text-indigo-600 font-semibold uppercase">
+                    <span className="text-[10px] text-indigo-600 font-medium uppercase">
                       {availableSubcategories.length} presets
                     </span>
                   )}
@@ -5638,7 +6500,7 @@ export function ProductFormEditor({
                     <span className="text-xs font-bold uppercase tracking-wider text-indigo-900 font-mono">
                       Active Category Format:
                     </span>
-                    <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-200 text-indigo-900">
+                    <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-200 text-indigo-900">
                       {activeCategoryType === 'clothing' && 'Clothes & Wearables'}
                       {activeCategoryType === 'food' && 'Food & Beverages'}
                       {activeCategoryType === 'beauty' && 'Perfumes & Beauty Products'}
@@ -5655,10 +6517,10 @@ export function ProductFormEditor({
             {/* BASE MANDATORY FIELD: WHAT'S IN THE BOX */}
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
               <div className="flex items-center justify-between">
-                <label className="block text-xs font-bold text-slate-900 uppercase font-mono">
+                <label className="block text-xs font-medium text-slate-900 uppercase font-mono">
                   What's in the Box <span className="text-rose-500">*</span>
                 </label>
-                <span className="text-[11px] font-mono font-semibold text-indigo-600">Mandatory for all products</span>
+                <span className="text-[11px] font-mono font-medium text-indigo-600">Mandatory for all products</span>
               </div>
               <p className="text-xs text-slate-500">
                 Provide an itemized list of everything included with the purchase (e.g., main product, accessories, charging cables, manuals, warranty cards).
@@ -5672,40 +6534,404 @@ export function ProductFormEditor({
               />
             </div>
 
-            {/* CONDITIONAL CATEGORY FIELDS: CLOTHES & WEARABLES */}
-            {activeCategoryType === 'clothing' && (
-              <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-5">
-                <div className="border-b border-slate-100 pb-3 flex items-center justify-between">
-                  <h4 className="font-bold text-sm text-slate-900 flex items-center gap-2">
-                    <span>👕</span> Clothes & Wearables Specification
-                  </h4>
-                  <span className="text-xs text-indigo-600 font-mono font-semibold">Optional Specifications</span>
+            {/* SIZING, SIZE GUIDES & FASHION SPECIFICATION */}
+            {(activeCategoryType !== 'food' && activeCategoryType !== 'beauty') && (
+            <div className="bg-white p-6 rounded-2xl border border-slate-200/90 shadow-xs space-y-6">
+              {/* Section Header */}
+              <div className="border-b border-slate-150 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start sm:items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-100/80 flex items-center justify-center text-indigo-600 shrink-0 shadow-2xs">
+                    {activeCategoryType === 'clothing' ? (
+                      <Shirt className="w-5 h-5 stroke-[1.5]" />
+                    ) : (
+                      <Ruler className="w-5 h-5 stroke-[1.5]" />
+                    )}
+                  </div>
+                  <div>
+                    <h4 className="font-medium text-sm sm:text-base text-slate-900 flex items-center gap-2">
+                      {activeCategoryType === 'clothing'
+                        ? 'Clothes, Wearables & Custom Fashion Specification'
+                        : 'Sizing & Bespoke Size Guide Specification'}
+                    </h4>
+                    <p className="text-xs text-slate-500 font-normal mt-0.5">
+                      {activeCategoryType === 'clothing'
+                        ? 'Tailor size guides, bespoke measurements, available sizing chips, and garment material specifications.'
+                        : 'Configure size charts, bespoke measurement instructions, and available size options.'}
+                    </p>
+                  </div>
                 </div>
 
-                {/* Size Guide */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1">
-                    Size Guide (Measurements & Conversions)
+                {/* Toggle: Include Size Guide */}
+                <div className="flex items-center gap-3 shrink-0 self-start sm:self-auto bg-slate-50 sm:bg-transparent px-3 py-2 sm:p-0 rounded-xl border border-slate-200/60 sm:border-0">
+                  <span className={`text-[11px] px-2 py-0.5 rounded-full font-mono font-medium ${
+                    includeSizeGuide ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-500 border border-slate-200'
+                  }`}>
+                    {includeSizeGuide ? 'Active' : 'Disabled'}
+                  </span>
+                  <label className="inline-flex items-center cursor-pointer gap-2.5 select-none">
+                    <span className="text-xs font-medium text-slate-700 whitespace-nowrap">
+                      Include Size Guide
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={includeSizeGuide}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setIncludeSizeGuide(checked);
+                        if (checked && !sizeGuide.trim()) {
+                          const preset = SIZE_GUIDE_PRESETS.find((p) => p.id === sizeGuidePreset) || SIZE_GUIDE_PRESETS[0];
+                          setSizeGuide(preset.markdown);
+                          if (availableSizes.length === 0 || (availableSizes.length === 4 && availableSizes.includes('S') && availableSizes.includes('M'))) {
+                            setAvailableSizes(preset.suggestedSizes);
+                          }
+                        }
+                      }}
+                      className="sr-only peer"
+                    />
+                    <div className="relative w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
                   </label>
-                  <p className="text-xs text-slate-500 mb-2">
-                    Enter measurement details (e.g. Chest, Waist, Inseam) or size conversion table (UK / EU / US).
-                  </p>
-                  <textarea
-                    rows={3}
-                    value={sizeGuide}
-                    onChange={(e) => setSizeGuide(e.target.value)}
-                    placeholder="e.g. Size S: Chest 36-38in | Size M: Chest 38-40in | Size L: Chest 40-42in | Size XL: Chest 42-44in"
-                    className="w-full p-3 rounded-xl border border-slate-300 text-xs font-mono focus:ring-2 focus:ring-indigo-500"
-                  />
+                </div>
+              </div>
+
+              {/* Sizing & Size Guide Controls */}
+              {includeSizeGuide ? (
+                <div className="space-y-5 p-5 rounded-2xl bg-slate-50/70 border border-slate-200/80">
+                  {/* Presets Header */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <label className="text-xs font-medium text-slate-900 uppercase font-mono tracking-wider">
+                          Size Guide Templates
+                        </label>
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200/60 text-indigo-700 font-mono">
+                          5 Presets
+                        </span>
+                      </div>
+                      <p className="text-[11.5px] text-slate-500 font-normal mt-0.5">
+                        Choose a pre-configured template or customize bespoke measurement instructions below.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsSizeGuidePreviewOpen(true)}
+                      className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-white border border-slate-200 hover:border-indigo-400 hover:text-indigo-600 text-slate-700 text-xs font-medium shadow-2xs transition-all cursor-pointer shrink-0"
+                    >
+                      <Eye className="w-3.5 h-3.5 text-indigo-600" />
+                      <span>Preview Storefront Guide</span>
+                    </button>
+                  </div>
+
+                  {/* Presets Selector List View (Vertical list instead of cards) */}
+                  <div className="rounded-xl border border-slate-200/90 bg-white overflow-hidden shadow-2xs divide-y divide-slate-100">
+                    {SIZE_GUIDE_PRESETS.map((preset) => {
+                      const isSelected = sizeGuidePreset === preset.id;
+                      const PRESET_ICONS: Record<string, React.ElementType> = {
+                        custom_women: Scissors,
+                        women_rtw: Shirt,
+                        bottoms: Layers,
+                        mens_tailoring: Sparkles,
+                        shoes: Ruler,
+                      };
+                      const PresetIcon = PRESET_ICONS[preset.id] || Ruler;
+
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            setSizeGuidePreset(preset.id);
+                            setSizeGuide(preset.markdown);
+                            setAvailableSizes(preset.suggestedSizes);
+                          }}
+                          className={`w-full p-3 sm:px-4 sm:py-3.5 text-left transition-all cursor-pointer flex items-center justify-between gap-3 group ${
+                            isSelected
+                              ? 'bg-indigo-50/70 hover:bg-indigo-50/90'
+                              : 'hover:bg-slate-50/80'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 sm:gap-3.5 min-w-0 flex-1">
+                            {/* Selection Radio Circle */}
+                            <div
+                              className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
+                                isSelected
+                                  ? 'border-indigo-600 bg-indigo-600 text-white shadow-2xs'
+                                  : 'border-slate-300 bg-white group-hover:border-slate-400'
+                              }`}
+                            >
+                              {isSelected ? (
+                                <div className="w-1.5 h-1.5 rounded-full bg-white" />
+                              ) : null}
+                            </div>
+
+                            {/* Preset Icon */}
+                            <div
+                              className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                                isSelected
+                                  ? 'bg-indigo-600 text-white shadow-2xs'
+                                  : 'bg-slate-100 text-slate-600 group-hover:bg-slate-200/80 group-hover:text-slate-800'
+                              }`}
+                            >
+                              <PresetIcon className="w-4 h-4" />
+                            </div>
+
+                            {/* Text Details: Badge, Name, Description */}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`text-[10px] px-2 py-0.5 rounded-full font-mono whitespace-nowrap transition-colors ${
+                                    isSelected
+                                      ? 'bg-indigo-100 text-indigo-700 border border-indigo-200/60 font-medium'
+                                      : 'bg-slate-100 text-slate-600 border border-slate-200/60 font-normal'
+                                  }`}
+                                >
+                                  {preset.badge}
+                                </span>
+                                <h5
+                                  className={`text-xs font-medium leading-snug transition-colors ${
+                                    isSelected ? 'text-indigo-950 font-medium' : 'text-slate-900'
+                                  }`}
+                                >
+                                  {preset.name}
+                                </h5>
+                              </div>
+                              <p className="text-[11.5px] text-slate-500 font-normal leading-relaxed mt-0.5 sm:mt-1 truncate sm:whitespace-normal">
+                                {preset.description}
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* Right Side: Status / Action Indicator */}
+                          <div className="flex items-center gap-2.5 shrink-0 pl-1">
+                            <span className="hidden lg:inline-flex text-[11px] text-slate-400 font-mono">
+                              {preset.suggestedSizes.length} sizes
+                            </span>
+                            {isSelected ? (
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-medium shadow-2xs">
+                                <Check className="w-3 h-3 stroke-[2.5]" />
+                                <span>Selected</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center text-[11px] text-slate-400 group-hover:text-indigo-600 font-medium transition-colors">
+                                Apply Template
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Measurement Notes Editor with Tabs & Preview */}
+                  <div className="space-y-2.5 p-4 rounded-xl bg-white border border-slate-200/90 shadow-2xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <label className="text-xs font-medium text-slate-800">
+                          Product-Specific Measurement Notes
+                        </label>
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-mono">
+                          Markdown Supported
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {/* Edit / Preview Tabs */}
+                        <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => setSizeGuideTab('edit')}
+                            className={`px-3 py-1 rounded-md font-medium transition cursor-pointer ${
+                              sizeGuideTab === 'edit'
+                                ? 'bg-white text-indigo-700 shadow-2xs border border-slate-200/60'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSizeGuideTab('preview')}
+                            className={`px-3 py-1 rounded-md font-medium transition cursor-pointer ${
+                              sizeGuideTab === 'preview'
+                                ? 'bg-white text-indigo-700 shadow-2xs border border-slate-200/60'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            Live Preview
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const preset = SIZE_GUIDE_PRESETS.find((p) => p.id === sizeGuidePreset) || SIZE_GUIDE_PRESETS[0];
+                            setSizeGuide(preset.markdown);
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-indigo-600 font-normal cursor-pointer transition ml-1"
+                          title="Reset notes to the selected template"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Reset</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {sizeGuideTab === 'edit' ? (
+                      <textarea
+                        rows={6}
+                        value={sizeGuide}
+                        onChange={(e) => setSizeGuide(e.target.value)}
+                        placeholder="e.g. Size S: Chest 36-38in | Size M: Chest 38-40in | Size L: Chest 40-42in..."
+                        className="w-full p-3.5 rounded-xl border border-slate-300 text-xs font-mono leading-relaxed focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-white"
+                      />
+                    ) : (
+                      <div
+                        className="w-full p-4 rounded-xl border border-slate-200 bg-slate-50/50 min-h-[140px] max-h-[260px] overflow-y-auto text-xs leading-relaxed text-slate-700 prose-sm"
+                        dangerouslySetInnerHTML={{
+                          __html: DOMPurify.sanitize(formatRichDescription(sizeGuide || '*No measurement notes written yet.*')),
+                        }}
+                      />
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-slate-200/80 text-slate-500 flex items-center justify-center shrink-0">
+                      <Ruler className="w-4 h-4 stroke-[1.5]" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-medium text-slate-800">
+                        Size Guide is currently turned off
+                      </p>
+                      <p className="text-[11px] text-slate-500 font-normal mt-0.5">
+                        Enable &ldquo;Include Size Guide&rdquo; above to attach pre-set size guides (such as Custom Made Women&apos;s Fashion bespoke guidelines).
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIncludeSizeGuide(true);
+                      const preset = SIZE_GUIDE_PRESETS.find((p) => p.id === sizeGuidePreset) || SIZE_GUIDE_PRESETS[0];
+                      setSizeGuide(preset.markdown);
+                      if (availableSizes.length === 0 || (availableSizes.length === 4 && availableSizes.includes('S') && availableSizes.includes('M'))) {
+                        setAvailableSizes(preset.suggestedSizes);
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-medium transition cursor-pointer shrink-0 border border-indigo-200/60"
+                  >
+                    Enable Size Guide
+                  </button>
+                </div>
+              )}
+
+              {/* Available Sizes Manager */}
+              <div className="space-y-3.5 p-5 rounded-2xl bg-slate-50/70 border border-slate-200/80">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs font-medium text-slate-900 uppercase font-mono tracking-wider">
+                      Available Sizes
+                    </label>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-100/80 text-indigo-800 font-mono font-medium">
+                      {availableSizes.length} active
+                    </span>
+                  </div>
+                  {availableSizes.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setAvailableSizes([])}
+                      className="text-[11px] text-slate-400 hover:text-rose-600 font-normal cursor-pointer transition"
+                    >
+                      Clear All
+                    </button>
+                  )}
                 </div>
 
-                {/* Available Sizes Pills */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5">
-                    Available Sizes
-                  </label>
-                  <div className="flex flex-wrap gap-1.5 mb-2">
-                    {COMMON_SIZES.slice(0, 16).map((sz) => {
+                {/* 1. Active Selected Sizes Shelf */}
+                {availableSizes.length > 0 ? (
+                  <div className="flex flex-wrap gap-2 p-3 rounded-xl bg-white border border-slate-200 shadow-2xs">
+                    {availableSizes.map((sz) => (
+                      <span
+                        key={sz}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium shadow-2xs group transition-all"
+                      >
+                        <span>{sz}</span>
+                        <button
+                          type="button"
+                          onClick={() => setAvailableSizes(availableSizes.filter((s) => s !== sz))}
+                          className="w-4 h-4 rounded-full flex items-center justify-center text-indigo-200 hover:text-white hover:bg-indigo-700 transition cursor-pointer"
+                          title={`Remove ${sz}`}
+                        >
+                          <X className="w-3 h-3 stroke-[2.5]" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-xl bg-white border border-dashed border-slate-200 text-center text-xs text-slate-500 font-normal">
+                    No sizes selected yet. Choose from the quick suggestions below or add custom sizes.
+                  </div>
+                )}
+
+                {/* 2. Template Suggested Sizes (from current preset) */}
+                {(() => {
+                  const currentPresetObj = SIZE_GUIDE_PRESETS.find((p) => p.id === sizeGuidePreset) || SIZE_GUIDE_PRESETS[0];
+                  const presetSizes = currentPresetObj.suggestedSizes || [];
+                  if (presetSizes.length === 0) return null;
+
+                  return (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-medium text-slate-600 uppercase tracking-wider font-mono">
+                          {currentPresetObj.name} Suggested:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const combined = Array.from(new Set([...availableSizes, ...presetSizes]));
+                            setAvailableSizes(combined);
+                          }}
+                          className="text-[11px] text-indigo-600 hover:text-indigo-800 font-normal cursor-pointer"
+                        >
+                          + Add All Template Sizes
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {presetSizes.map((sz) => {
+                          const isSelected = availableSizes.includes(sz);
+                          return (
+                            <button
+                              key={sz}
+                              type="button"
+                              onClick={() => {
+                                if (isSelected) {
+                                  setAvailableSizes(availableSizes.filter((s) => s !== sz));
+                                } else {
+                                  setAvailableSizes([...availableSizes, sz]);
+                                }
+                              }}
+                              className={`px-3 py-1 rounded-lg text-xs font-medium font-mono transition-all cursor-pointer border ${
+                                isSelected
+                                  ? 'bg-indigo-50 border-indigo-400 text-indigo-700 ring-1 ring-indigo-400/50'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                              }`}
+                            >
+                              {isSelected ? '✓ ' : '+ '}{sz}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* 3. Common Apparel Sizes */}
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-medium text-slate-500 uppercase tracking-wider font-mono block">
+                    Common Sizes Catalog:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {COMMON_SIZES.slice(0, 24).map((sz) => {
                       const isSelected = availableSizes.includes(sz);
                       return (
                         <button
@@ -5718,10 +6944,10 @@ export function ProductFormEditor({
                               setAvailableSizes([...availableSizes, sz]);
                             }
                           }}
-                          className={`px-3 py-1 rounded-lg text-xs font-bold font-mono transition cursor-pointer border ${
+                          className={`px-2.5 py-1 rounded-lg text-xs font-medium font-mono transition-all cursor-pointer border ${
                             isSelected
-                              ? 'bg-indigo-600 text-white border-indigo-600'
-                              : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                              ? 'bg-indigo-50 border-indigo-400 text-indigo-700 ring-1 ring-indigo-400/50'
+                              : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300 hover:bg-slate-50'
                           }`}
                         >
                           {isSelected ? '✓ ' : '+ '}{sz}
@@ -5729,118 +6955,260 @@ export function ProductFormEditor({
                       );
                     })}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={customSizeInput}
-                      onChange={(e) => setCustomSizeInput(e.target.value)}
-                      placeholder="Add custom size (e.g. 42 EU)..."
-                      className="h-9 px-3 rounded-lg border border-slate-300 text-xs font-mono"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
+                </div>
+
+                {/* 4. Custom Size Input */}
+                <div className="flex items-center gap-2 pt-1">
+                  <input
+                    type="text"
+                    value={customSizeInput}
+                    onChange={(e) => setCustomSizeInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
                         if (customSizeInput.trim() && !availableSizes.includes(customSizeInput.trim())) {
                           setAvailableSizes([...availableSizes, customSizeInput.trim()]);
                           setCustomSizeInput('');
                         }
-                      }}
-                      className="h-9 px-3 bg-slate-900 text-white text-xs font-bold rounded-lg hover:bg-slate-800"
-                    >
-                      Add Size
-                    </button>
-                  </div>
-                </div>
-
-                {/* Material */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5">
-                      Material / Fabric Composition <span className="text-rose-500">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={material}
-                      onChange={(e) => setMaterial(e.target.value)}
-                      placeholder="e.g. 100% Organic Egyptian Cotton"
-                      className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-xs font-bold focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5">
-                      Care Instructions (Optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={careInstructions}
-                      onChange={(e) => setCareInstructions(e.target.value)}
-                      placeholder="e.g. Machine wash cold at 30°C, do not tumble dry"
-                      className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-xs focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-                </div>
-
-                {/* Colors */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5">
-                    Color Options <span className="text-rose-500">*</span>
-                  </label>
-                  <div className="flex flex-wrap gap-2 mb-2">
-                    {colorOptions.map((clr) => (
-                      <span
-                        key={clr}
-                        className="px-3 py-1 rounded-full bg-slate-100 border border-slate-300 text-slate-900 text-xs font-bold flex items-center gap-1.5"
-                      >
-                        {clr}
-                        <button
-                          type="button"
-                          onClick={() => setColorOptions(colorOptions.filter((c) => c !== clr))}
-                          className="text-slate-400 hover:text-rose-600"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={customColorInput}
-                      onChange={(e) => setCustomColorInput(e.target.value)}
-                      placeholder="Add color option (e.g. Midnight Navy)..."
-                      className="h-9 px-3 rounded-lg border border-slate-300 text-xs font-mono"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (customColorInput.trim() && !colorOptions.includes(customColorInput.trim())) {
-                          setColorOptions([...colorOptions, customColorInput.trim()]);
-                          setCustomColorInput('');
-                        }
-                      }}
-                      className="h-9 px-3 bg-slate-900 text-white text-xs font-bold rounded-lg hover:bg-slate-800"
-                    >
-                      Add Color
-                    </button>
-                  </div>
+                      }
+                    }}
+                    placeholder="Add custom or bespoke size (e.g. Bespoke Tailored, 42 EU, 34W x 32L, One Size)..."
+                    className="h-10 px-3.5 rounded-xl border border-slate-300 text-xs font-mono flex-1 max-w-md focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (customSizeInput.trim() && !availableSizes.includes(customSizeInput.trim())) {
+                        setAvailableSizes([...availableSizes, customSizeInput.trim()]);
+                        setCustomSizeInput('');
+                      }
+                    }}
+                    className="h-10 px-4 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-xl transition cursor-pointer shadow-2xs flex items-center gap-1.5 shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Size</span>
+                  </button>
                 </div>
               </div>
+
+              {/* Material, Care & Colors (Only for clothing or when customized) */}
+              {(activeCategoryType === 'clothing' || material || colorOptions.length > 0) && (
+                <div className="space-y-4 pt-2">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Material */}
+                    <div className="space-y-2 p-4 rounded-xl bg-slate-50/60 border border-slate-200/80">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-medium text-slate-800 flex items-center gap-1.5">
+                          <Tag className="w-3.5 h-3.5 text-indigo-600" />
+                          <span>Material &amp; Fabric Composition</span>
+                          <span className="text-rose-500">*</span>
+                        </label>
+                      </div>
+                      <input
+                        type="text"
+                        value={material}
+                        onChange={(e) => setMaterial(e.target.value)}
+                        placeholder="e.g. 100% Organic Egyptian Cotton"
+                        className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-white"
+                      />
+                      <div className="space-y-1">
+                        <span className="text-[10px] text-slate-500 font-normal">Quick suggestions:</span>
+                        <div className="flex flex-wrap gap-1">
+                          {FABRIC_SUGGESTIONS.map((sug) => (
+                            <button
+                              key={sug}
+                              type="button"
+                              onClick={() => {
+                                if (!material) {
+                                  setMaterial(sug);
+                                } else if (!material.toLowerCase().includes(sug.toLowerCase())) {
+                                  setMaterial(`${material}, ${sug}`);
+                                }
+                              }}
+                              className="text-[10.5px] px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 hover:border-indigo-400 hover:text-indigo-600 transition cursor-pointer"
+                            >
+                              + {sug}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Care Instructions */}
+                    <div className="space-y-2 p-4 rounded-xl bg-slate-50/60 border border-slate-200/80">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-medium text-slate-800 flex items-center gap-1.5">
+                          <ShieldAlert className="w-3.5 h-3.5 text-indigo-600" />
+                          <span>Care &amp; Laundry Instructions</span>
+                        </label>
+                        <span className="text-[10px] text-slate-400 font-normal">Optional</span>
+                      </div>
+                      <input
+                        type="text"
+                        value={careInstructions}
+                        onChange={(e) => setCareInstructions(e.target.value)}
+                        placeholder="e.g. Machine wash cold at 30°C, do not tumble dry"
+                        className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-xs focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-white"
+                      />
+                      <div className="space-y-1">
+                        <span className="text-[10px] text-slate-500 font-normal">Quick suggestions:</span>
+                        <div className="flex flex-wrap gap-1">
+                          {CARE_SUGGESTIONS.map((sug) => (
+                            <button
+                              key={sug}
+                              type="button"
+                              onClick={() => {
+                                if (!careInstructions) {
+                                  setCareInstructions(sug);
+                                } else if (!careInstructions.toLowerCase().includes(sug.toLowerCase())) {
+                                  setCareInstructions(`${careInstructions}, ${sug}`);
+                                }
+                              }}
+                              className="text-[10.5px] px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 hover:border-indigo-400 hover:text-indigo-600 transition cursor-pointer"
+                            >
+                              + {sug}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Colors */}
+                  <div className="space-y-3 p-4 rounded-xl bg-slate-50/60 border border-slate-200/80">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Palette className="w-4 h-4 text-indigo-600" />
+                        <label className="text-xs font-medium text-slate-800">
+                          Color Variations &amp; Visual Swatches <span className="text-rose-500">*</span>
+                        </label>
+                      </div>
+                      <span className="text-[11px] text-slate-500 font-mono">
+                        {colorOptions.length} color(s) selected
+                      </span>
+                    </div>
+
+                    {/* Active Colors Shelf */}
+                    {colorOptions.length > 0 ? (
+                      <div className="flex flex-wrap gap-2 p-3 rounded-xl bg-white border border-slate-200 shadow-2xs">
+                        {colorOptions.map((clr) => {
+                          const hex = resolveColorHex(clr);
+                          return (
+                            <span
+                              key={clr}
+                              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-100/90 border border-slate-200 text-slate-900 text-xs font-medium shadow-2xs group transition-all"
+                            >
+                              <span
+                                className="w-3.5 h-3.5 rounded-full border border-black/15 shadow-2xs shrink-0"
+                                style={{ backgroundColor: hex }}
+                              />
+                              <span>{clr}</span>
+                              <button
+                                type="button"
+                                onClick={() => setColorOptions(colorOptions.filter((c) => c !== clr))}
+                                className="w-4 h-4 rounded-full flex items-center justify-center text-slate-400 hover:text-rose-600 transition cursor-pointer"
+                                title={`Remove ${clr}`}
+                              >
+                                <X className="w-3 h-3 stroke-[2.5]" />
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="p-3 rounded-xl bg-white border border-dashed border-slate-200 text-center text-xs text-slate-500 font-normal">
+                        No colors selected yet. Click swatches below or add custom colors.
+                      </div>
+                    )}
+
+                    {/* Popular Swatches Palette */}
+                    <div className="space-y-1.5">
+                      <span className="text-[10.5px] font-medium text-slate-500 uppercase tracking-wider font-mono block">
+                        Quick Add Curated Swatches:
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {POPULAR_FASHION_COLORS.map((clr) => {
+                          const isSelected = colorOptions.some((c) => c.toLowerCase() === clr.name.toLowerCase());
+                          return (
+                            <button
+                              key={clr.name}
+                              type="button"
+                              onClick={() => {
+                                if (isSelected) {
+                                  setColorOptions(colorOptions.filter((c) => c.toLowerCase() !== clr.name.toLowerCase()));
+                                } else {
+                                  setColorOptions([...colorOptions, clr.name]);
+                                }
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer border ${
+                                isSelected
+                                  ? 'bg-indigo-50 border-indigo-400 text-indigo-900 ring-1 ring-indigo-400/50'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                              }`}
+                            >
+                              <span
+                                className="w-3 h-3 rounded-full border border-black/20 shadow-2xs shrink-0"
+                                style={{ backgroundColor: clr.hex }}
+                              />
+                              <span>{clr.name}</span>
+                              {isSelected && <Check className="w-3 h-3 text-indigo-600" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Custom Color Input */}
+                    <div className="flex items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        value={customColorInput}
+                        onChange={(e) => setCustomColorInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            if (customColorInput.trim() && !colorOptions.includes(customColorInput.trim())) {
+                              setColorOptions([...colorOptions, customColorInput.trim()]);
+                              setCustomColorInput('');
+                            }
+                          }
+                        }}
+                        placeholder="Add custom color (e.g. Sage Green, Terracotta, Cobalt Blue)..."
+                        className="h-10 px-3.5 rounded-xl border border-slate-300 text-xs font-mono flex-1 max-w-md focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (customColorInput.trim() && !colorOptions.includes(customColorInput.trim())) {
+                            setColorOptions([...colorOptions, customColorInput.trim()]);
+                            setCustomColorInput('');
+                          }
+                        }}
+                        className="h-10 px-4 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-xl transition cursor-pointer shadow-2xs flex items-center gap-1.5 shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add Color</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
             )}
 
             {/* CONDITIONAL CATEGORY FIELDS: FOOD & BEVERAGES */}
             {activeCategoryType === 'food' && (
               <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-5">
                 <div className="border-b border-slate-100 pb-3 flex items-center justify-between">
-                  <h4 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                  <h4 className="font-medium text-sm text-slate-900 flex items-center gap-2">
                     <span>🍲</span> Food & Beverages Disclosures & Compliance
                   </h4>
-                  <span className="text-xs text-rose-500 font-mono font-bold">* Regulatory Standard</span>
+                  <span className="text-xs text-rose-500 font-mono font-medium">* Regulatory Standard</span>
                 </div>
 
                 {/* Ingredients */}
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1">
+                  <label className="block text-xs font-medium text-slate-700 uppercase font-mono mb-1">
                     Ingredients (Descending Order) <span className="text-rose-500">*</span>
                   </label>
                   <textarea
@@ -5855,7 +7223,7 @@ export function ProductFormEditor({
                 {/* Manufacturer & Country of Origin */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5">
+                    <label className="block text-xs font-medium text-slate-700 uppercase font-mono mb-1.5">
                       Manufacturer <span className="text-rose-500">*</span>
                     </label>
                     <input
@@ -5863,18 +7231,18 @@ export function ProductFormEditor({
                       value={manufacturer}
                       onChange={(e) => setManufacturer(e.target.value)}
                       placeholder="e.g. Veloce Fresh Kenya Ltd"
-                      className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-xs font-bold focus:ring-2 focus:ring-indigo-500"
+                      className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5">
+                    <label className="block text-xs font-medium text-slate-700 uppercase font-mono mb-1.5">
                       Country of Origin <span className="text-rose-500">*</span>
                     </label>
                     <select
                       value={countryOfOrigin}
                       onChange={(e) => setCountryOfOrigin(e.target.value)}
-                      className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:ring-2 focus:ring-indigo-500"
+                      className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-xs font-medium bg-white focus:ring-2 focus:ring-indigo-500"
                     >
                       {COMMON_COUNTRIES.map((cnt) => (
                         <option key={cnt} value={cnt}>
@@ -5887,7 +7255,7 @@ export function ProductFormEditor({
 
                 {/* Allergy Information */}
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5">
+                  <label className="block text-xs font-medium text-slate-700 uppercase font-mono mb-1.5">
                     Allergy Information (Select Allergens Present) <span className="text-rose-500">*</span>
                   </label>
                   <div className="flex flex-wrap gap-1.5 mb-2">
@@ -5904,7 +7272,7 @@ export function ProductFormEditor({
                               setAllergyInfo([...allergyInfo, alg]);
                             }
                           }}
-                          className={`px-3 py-1 rounded-lg text-xs font-bold font-mono transition cursor-pointer border ${
+                          className={`px-3 py-1 rounded-lg text-xs font-medium font-mono transition cursor-pointer border ${
                             isSel
                               ? 'bg-rose-600 text-white border-rose-600'
                               : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
@@ -5927,7 +7295,7 @@ export function ProductFormEditor({
                 {/* Nutritional Info & Storage */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5">
+                    <label className="block text-xs font-medium text-slate-700 uppercase font-mono mb-1.5">
                       Nutritional Information (Optional)
                     </label>
                     <textarea
@@ -5940,7 +7308,7 @@ export function ProductFormEditor({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5">
+                    <label className="block text-xs font-medium text-slate-700 uppercase font-mono mb-1.5">
                       Storage Instructions (Optional)
                     </label>
                     <textarea
@@ -6053,15 +7421,15 @@ export function ProductFormEditor({
                   </p>
                 </div>
 
-                <label className="relative inline-flex items-center cursor-pointer">
+                <label className="inline-flex items-center cursor-pointer">
                   <input
                     type="checkbox"
                     checked={hasExpiryDate}
                     onChange={(e) => setHasExpiryDate(e.target.checked)}
                     className="sr-only peer"
                   />
-                  <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-600"></div>
-                  <span className="ml-2 text-xs font-bold text-slate-800">
+                  <div className="relative w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-600"></div>
+                  <span className="ml-2 text-xs font-medium text-slate-800">
                     {hasExpiryDate ? 'Expiry Enabled' : 'No Expiry'}
                   </span>
                 </label>
@@ -6255,11 +7623,11 @@ export function ProductFormEditor({
 
             <div className="p-6 overflow-y-auto space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="aspect-square rounded-2xl bg-slate-100 overflow-hidden border border-slate-200">
+                <div className="aspect-square rounded-2xl bg-[repeating-conic-gradient(#f8fafc_0%_25%,#ffffff_0%_50%)] bg-[length:16px_16px] overflow-hidden border border-slate-200 flex items-center justify-center p-2">
                   <img
                     src={images[primaryImageIndex] || images[0] || 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=600'}
                     alt={title}
-                    className="w-full h-full object-cover"
+                    className="w-full h-full object-contain"
                   />
                 </div>
 
@@ -6532,7 +7900,7 @@ export function ProductFormEditor({
                 <button
                   type="submit"
                   disabled={isSavingQuickSupplier}
-                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold transition shadow-sm cursor-pointer disabled:opacity-50"
+                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-medium transition shadow-sm cursor-pointer disabled:opacity-50"
                 >
                   {isSavingQuickSupplier ? 'Saving...' : 'Register & Select Supplier'}
                 </button>
@@ -6541,6 +7909,28 @@ export function ProductFormEditor({
           </div>
         </div>
       )}
+
+      {/* Live Storefront Size Guide Preview Modal */}
+      {isSizeGuidePreviewOpen && (
+        <SizeGuide
+          open={isSizeGuidePreviewOpen}
+          onClose={() => setIsSizeGuidePreviewOpen(false)}
+          categoryName={resolvedCategoryName || "Custom made Fashion"}
+          productName={title || 'Product Preview'}
+          initialGender={resolvedCategoryName.toLowerCase().includes('men') && !resolvedCategoryName.toLowerCase().includes('women') ? 'men' : 'women'}
+          customGuideText={sizeGuide}
+        />
+      )}
+
+      {/* Shopify-Style Media Library Modal */}
+      <MediaLibraryModal
+        isOpen={isMediaLibraryOpen}
+        onClose={() => setIsMediaLibraryOpen(false)}
+        onSelect={handleSelectFromMediaLibrary}
+        multiple={true}
+        initialSelectedUrls={images}
+        title="Select file"
+      />
     </div>
   );
 }

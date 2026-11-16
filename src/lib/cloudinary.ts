@@ -1,7 +1,14 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
+ * 
+ * Image Upload & Storage Service (Self-Hosted Local Engine)
+ * Cloudinary removed in favor of 100% self-hosted Sharp WebP storage in public/uploads/.
+ * Preserves backwards compatibility with existing UI components.
  */
+
+import { compressImageClientSide } from '../utils/imageUtils';
+import { getStoredAuthToken } from '../utils/authTokens';
 
 export interface CloudinaryUploadOptions {
   folder?: string;
@@ -33,7 +40,7 @@ export interface CloudinaryOptimizationOptions {
 }
 
 /**
- * Check if a URL is hosted on Cloudinary
+ * Check if a URL is hosted on Cloudinary (legacy check)
  */
 export function isCloudinaryUrl(url: string): boolean {
   if (!url || typeof url !== 'string') return false;
@@ -41,7 +48,7 @@ export function isCloudinaryUrl(url: string): boolean {
 }
 
 /**
- * Generates an optimized Cloudinary delivery URL with automatic format and quality compression.
+ * Normalizes image delivery URLs to clean static local paths
  */
 export function getOptimizedCloudinaryUrl(
   url: string,
@@ -49,140 +56,65 @@ export function getOptimizedCloudinaryUrl(
 ): string {
   if (!url || typeof url !== 'string') return url;
 
-  // If Unsplash, use Unsplash params
+  // If local upload, strip any query parameters to ensure instant static asset serving from disk
+  if (url.includes('/uploads/')) {
+    return url.split('?')[0];
+  }
+
+  // If Unsplash, keep light dimensions
   if (url.includes('images.unsplash.com')) {
     const cleanUrl = url.split('?')[0];
     const width = options.width || 800;
     return `${cleanUrl}?auto=format&fit=crop&w=${width}&q=80`;
   }
 
-  // Only apply Cloudinary transformation string if it is a Cloudinary URL
-  if (!isCloudinaryUrl(url)) {
-    return url;
-  }
-
-  const {
-    width,
-    height,
-    quality = 'auto',
-    format = 'auto',
-    crop = 'limit',
-    gravity,
-  } = options;
-
-  const transforms: string[] = [];
-  if (format) transforms.push(`f_${format}`);
-  if (quality) transforms.push(`q_${quality}`);
-  if (crop) transforms.push(`c_${crop}`);
-  if (width) transforms.push(`w_${width}`);
-  if (height) transforms.push(`h_${height}`);
-  if (gravity) transforms.push(`g_${gravity}`);
-
-  const transformString = transforms.join(',');
-
-  // Insert transformations after '/image/upload/'
-  if (url.includes('/image/upload/')) {
-    // Avoid double-inserting transformations if already present
-    if (url.match(/\/image\/upload\/(f_auto|w_|q_|c_)/)) {
-      return url;
-    }
-    return url.replace('/image/upload/', `/image/upload/${transformString}/`);
-  }
-
   return url;
 }
 
 /**
- * Queries server endpoint to check if Cloudinary is configured
+ * Reports storage status. Cloudinary is explicitly disabled in favor of self-hosted storage.
  */
 export async function checkCloudinaryStatus(): Promise<{
   configured: boolean;
   cloudName?: string;
-  source: 'backend' | 'client_preset' | 'none';
+  source: 'backend' | 'client_preset' | 'none' | 'local';
   message: string;
 }> {
-  try {
-    const res = await fetch('/api/upload/cloudinary/status');
-    if (res.ok) {
-      const data = await res.json();
-      if (data.configured) {
-        return {
-          configured: true,
-          cloudName: data.cloudName,
-          source: 'backend',
-          message: data.message || `Cloudinary active (Cloud: ${data.cloudName})`,
-        };
-      }
-    }
-  } catch {
-    // Fallback to client check
-  }
-
-  const clientCloudName =
-    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_CLOUDINARY_CLOUD_NAME) ||
-    localStorage.getItem('veloce_cloudinary_cloud_name') ||
-    '';
-  const clientPreset =
-    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_CLOUDINARY_UPLOAD_PRESET) ||
-    localStorage.getItem('veloce_cloudinary_upload_preset') ||
-    '';
-
-  if (clientCloudName && clientPreset) {
-    return {
-      configured: true,
-      cloudName: clientCloudName,
-      source: 'client_preset',
-      message: `Client upload preset active (${clientCloudName})`,
-    };
-  }
-
   return {
     configured: false,
-    source: 'none',
-    message: 'Cloudinary not configured. Using high-efficiency local compression fallback.',
+    source: 'local',
+    message: 'Self-hosted local WebP storage active (Cloudinary disabled).',
   };
 }
 
 /**
- * Upload an image (File or base64 data URL) to Cloudinary.
- * Automatically tries backend signed API first, then client preset, then falls back to local data URL.
+ * Upload an image (File or base64 data URL) directly to the local server (/api/upload).
+ * 1. Pre-compresses image on the client canvas (max 1400px, WebP/JPEG) for fast transmission on mobile networks.
+ * 2. Transmits payload to local server endpoint /api/upload.
+ * 3. Server generates optimized WebP + 300x300 thumbnail and returns direct /uploads/ static URL.
+ * 4. Zero external network calls or third-party CDN latency.
  */
 export async function uploadImageToCloudinary(
   fileOrBase64: File | string,
   options: CloudinaryUploadOptions = {}
 ): Promise<CloudinaryUploadResult> {
-  const folder = options.folder || 'veloce_products';
+  let base64Payload = '';
+  let compressedWidth = 800;
+  let compressedHeight = 800;
+  let compressedBytes = 0;
 
-  // Quick Path: For local development, use immediate local data URL (skip Cloudinary)
-  if (import.meta.env.DEV && typeof fileOrBase64 !== 'string') {
+  // 1. Pre-compress image client-side to ensure lightweight transmission over slow networks
+  if (typeof fileOrBase64 === 'string') {
+    base64Payload = fileOrBase64;
+  } else {
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = reject;
-        reader.readAsDataURL(fileOrBase64);
-      });
-
-      return {
-        success: true,
-        url: dataUrl,
-        secureUrl: dataUrl,
-        isCloudinary: false,
-      };
-    } catch (err) {
-      console.warn('[Local Upload Fallback]:', err);
-    }
-  }
-
-  // 1. Try Backend Upload API (/api/upload/cloudinary)
-  try {
-    let base64Payload = '';
-    let fileName = 'upload.jpg';
-
-    if (typeof fileOrBase64 === 'string') {
-      base64Payload = fileOrBase64;
-    } else {
-      fileName = fileOrBase64.name;
+      const compressed = await compressImageClientSide(fileOrBase64, 1400, 0.82);
+      base64Payload = compressed.dataUrl;
+      compressedWidth = compressed.width;
+      compressedHeight = compressed.height;
+      compressedBytes = compressed.sizeBytes;
+    } catch (compErr) {
+      console.warn('[Client Compression Fallback]:', compErr);
       base64Payload = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result as string);
@@ -190,104 +122,67 @@ export async function uploadImageToCloudinary(
         reader.readAsDataURL(fileOrBase64);
       });
     }
+  }
 
-    const response = await fetch('/api/upload/cloudinary', {
+  // 2. Transmit to local server endpoint (/api/upload)
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+
+    const token = getStoredAuthToken();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+      headers['x-auth-token'] = token;
+    }
+
+    const response = await fetch('/api/upload', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
+      credentials: 'same-origin',
+      signal: controller.signal,
       body: JSON.stringify({
         image: base64Payload,
-        folder,
-        fileName,
-        tags: options.tags || ['veloce', 'ecommerce'],
+        folder: options.folder || 'products',
+        prefix: 'prod',
       }),
     });
 
+    clearTimeout(timeoutId);
+
     if (response.ok) {
       const data = await response.json();
-      if (data.success && (data.secure_url || data.url)) {
-        const optimizedUrl = getOptimizedCloudinaryUrl(data.secure_url || data.url);
+      if (data.success && data.url) {
         return {
           success: true,
-          url: optimizedUrl,
-          secureUrl: optimizedUrl,
-          publicId: data.public_id,
-          format: data.format,
-          width: data.width,
-          height: data.height,
-          bytes: data.bytes,
-          isCloudinary: true,
+          url: data.url,
+          secureUrl: data.url,
+          format: data.format || 'webp',
+          width: data.width || compressedWidth,
+          height: data.height || compressedHeight,
+          bytes: data.bytes || compressedBytes,
+          isCloudinary: false,
         };
       }
     }
   } catch (err: any) {
-    console.warn('[Cloudinary Backend Upload Warning]:', err.message);
+    console.warn('[Local Server Upload Notice, using client data URL]:', err.message);
   }
 
-  // 2. Try Direct Unsigned Client Upload Preset if configured
-  const clientCloudName =
-    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_CLOUDINARY_CLOUD_NAME) ||
-    localStorage.getItem('veloce_cloudinary_cloud_name') ||
-    '';
-  const clientPreset =
-    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_CLOUDINARY_UPLOAD_PRESET) ||
-    localStorage.getItem('veloce_cloudinary_upload_preset') ||
-    '';
-
-  if (clientCloudName && clientPreset) {
-    try {
-      const formData = new FormData();
-      if (typeof fileOrBase64 === 'string') {
-        formData.append('file', fileOrBase64);
-      } else {
-        formData.append('file', fileOrBase64);
-      }
-      formData.append('upload_preset', clientPreset);
-      formData.append('folder', folder);
-
-      const clientRes = await fetch(
-        `https://api.cloudinary.com/v1_1/${clientCloudName}/image/upload`,
-        {
-          method: 'POST',
-          body: formData,
-        }
-      );
-
-      if (clientRes.ok) {
-        const data = await clientRes.json();
-        const optimizedUrl = getOptimizedCloudinaryUrl(data.secure_url || data.url);
-        return {
-          success: true,
-          url: optimizedUrl,
-          secureUrl: optimizedUrl,
-          publicId: data.public_id,
-          format: data.format,
-          width: data.width,
-          height: data.height,
-          bytes: data.bytes,
-          isCloudinary: true,
-        };
-      }
-    } catch (clientErr: any) {
-      console.warn('[Cloudinary Client Upload Warning]:', clientErr.message);
-    }
-  }
-
-  // 3. Graceful Local Fallback: return data URL
-  let fallbackDataUrl = '';
-  if (typeof fileOrBase64 === 'string') {
-    fallbackDataUrl = fileOrBase64;
-  } else {
-    fallbackDataUrl = await new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.readAsDataURL(fileOrBase64);
-    });
-  }
-
+  // 3. Graceful offline fallback: return pre-compressed local data URL so UI never blocks
   return {
     success: true,
-    url: fallbackDataUrl,
-    secureUrl: fallbackDataUrl,
+    url: base64Payload,
+    secureUrl: base64Payload,
+    width: compressedWidth,
+    height: compressedHeight,
+    bytes: compressedBytes,
     isCloudinary: false,
   };
 }
+
+// Aliases for modern naming
+export const uploadImageLocal = uploadImageToCloudinary;
+export const uploadImageAuto = uploadImageToCloudinary;

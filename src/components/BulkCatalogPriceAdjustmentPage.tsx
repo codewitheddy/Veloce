@@ -1075,10 +1075,11 @@ export default function BulkCatalogPriceAdjustmentPage({
 
                             <td className="py-3 px-4">
                               <div className="flex items-center gap-3">
-                                {item.product.images?.[0] ? (
+                                {(item.product.imageUrl || item.product.images?.[0]) ? (
                                   <img
-                                    src={item.product.images[0]}
+                                    src={item.product.imageUrl || item.product.images?.[0]}
                                     alt={item.product.name}
+                                    referrerPolicy="no-referrer"
                                     className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-800 shrink-0"
                                   />
                                 ) : (

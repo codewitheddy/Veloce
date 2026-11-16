@@ -388,11 +388,20 @@ export async function executeOrderTransition(
       // CONDITIONAL REFUND CLAIM CREATION:
       // If the order was already paid (M-Pesa after payment_confirmed, or COD after payment_received)
       const rawRef = String(currentOrder.paymentReference || currentOrder.mpesaReceiptNumber || '').trim();
-      const hasValidRef = rawRef !== '' && !rawRef.toUpperCase().includes('PENDING') && !rawRef.toUpperCase().includes('UNPAID');
-      const isPaidOrder = Boolean(
+      const hasValidRef = rawRef !== '' &&
+        !rawRef.toUpperCase().includes('PENDING') &&
+        !rawRef.toUpperCase().includes('UNPAID') &&
+        !rawRef.toUpperCase().includes('NONE') &&
+        rawRef !== '—' &&
+        rawRef !== '-' &&
+        rawRef !== '— None —';
+
+      const isExplicitlyUnpaid = currentOrder.paymentStatus === 'unpaid';
+
+      const isPaidOrder = !isExplicitlyUnpaid && Boolean(
         currentOrder.isPaid === 1 ||
         currentOrder.paymentStatus === 'paid' ||
-        hasValidRef ||
+        (hasValidRef && paymentMethod !== 'cod') ||
         fromStatus === 'payment_confirmed' ||
         (paymentMethod === 'mpesa' && ['confirmed', 'processing', 'shipped'].includes(fromStatus) && (currentOrder.isPaid || currentOrder.paymentStatus === 'paid' || hasValidRef)) ||
         fromStatus === 'payment_received'
@@ -436,6 +445,10 @@ export async function executeOrderTransition(
           created_at: nowIso,
           updated_at: nowIso,
         };
+      } else {
+        // Order was NOT paid: ensure paymentStatus is explicitly set to unpaid and isPaid to 0
+        updateSets.push('paymentStatus = ?', 'isPaid = 0');
+        updateVals.push('unpaid');
       }
     }
 
@@ -599,13 +612,48 @@ export async function processRefundClaimAction(
   statusCode?: number;
 }> {
   const pool = await getDbPool();
-  const [rows]: any = await pool.query('SELECT * FROM refund_claims WHERE id = ? LIMIT 1', [claimId]);
+  const nowIso = new Date().toISOString();
+
+  let [rows]: any = await pool.query('SELECT * FROM refund_claims WHERE id = ? LIMIT 1', [claimId]);
+  if (!rows || rows.length === 0) {
+    const cleanOrderId = claimId.replace(/^ref-claim-/, '');
+    [rows] = await pool.query('SELECT * FROM refund_claims WHERE order_id = ? LIMIT 1', [cleanOrderId]);
+    if (!rows || rows.length === 0) {
+      // Find the order and create the refund claim record automatically on the fly
+      const [ordRows]: any = await pool.query('SELECT * FROM orders WHERE id = ? LIMIT 1', [cleanOrderId]);
+      if (ordRows && ordRows.length > 0) {
+        const ord = ordRows[0];
+        const newClaimId = `ref-claim-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+        await pool.query(
+          `INSERT INTO refund_claims (
+            id, order_id, amount, reason, payment_reference, status,
+            customer_name, customer_email, customer_phone, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            newClaimId,
+            cleanOrderId,
+            Number(ord.payment_amount || ord.total || 0),
+            ord.cancellation_reason || 'Order cancelled after payment',
+            ord.paymentReference || ord.mpesaReceiptNumber || 'M-PESA',
+            'refund_requested',
+            ord.customerName || 'Customer',
+            (ord.customerEmail || '').trim().toLowerCase(),
+            ord.customerPhone || ord.phone || ord.mpesaPhone || '',
+            nowIso,
+            nowIso,
+          ]
+        );
+        [rows] = await pool.query('SELECT * FROM refund_claims WHERE id = ? LIMIT 1', [newClaimId]);
+      }
+    }
+  }
+
   if (!rows || rows.length === 0) {
     return { success: false, error: 'Refund claim not found.', statusCode: 404 };
   }
 
   const claim = rows[0];
-  const nowIso = new Date().toISOString();
+  const activeClaimId = claim.id;
 
   if (claim.status === 'refund_paid') {
     return { success: false, error: 'Refund claim is already completed and paid.', statusCode: 400 };
@@ -620,7 +668,7 @@ export async function processRefundClaimAction(
     }
     await pool.query(
       'UPDATE refund_claims SET status = ?, approved_by = ?, approved_at = ?, updated_at = ? WHERE id = ?',
-      ['refund_approved', adminUser, nowIso, nowIso, claimId]
+      ['refund_approved', adminUser, nowIso, nowIso, activeClaimId]
     );
   } else if (action === 'pay') {
     const refCode = (payload?.refundPaymentReference || '').trim();
@@ -629,19 +677,25 @@ export async function processRefundClaimAction(
     }
     await pool.query(
       'UPDATE refund_claims SET status = ?, refund_payment_reference = ?, refunded_by = ?, refunded_at = ?, updated_at = ? WHERE id = ?',
-      ['refund_paid', refCode.toUpperCase(), adminUser, nowIso, nowIso, claimId]
+      ['refund_paid', refCode.toUpperCase(), adminUser, nowIso, nowIso, activeClaimId]
+    );
+
+    // Synchronize order record with refunded payment status
+    await pool.query(
+      "UPDATE orders SET paymentStatus = 'refunded', updated_at = ? WHERE id = ?",
+      [nowIso, claim.order_id]
     );
   } else if (action === 'reject') {
     const reason = (payload?.rejectionReason || 'Rejected by administrator').trim();
     await pool.query(
       'UPDATE refund_claims SET status = ?, rejected_by = ?, rejected_at = ?, rejection_reason = ?, updated_at = ? WHERE id = ?',
-      ['refund_rejected', adminUser, nowIso, reason, nowIso, claimId]
+      ['refund_rejected', adminUser, nowIso, reason, nowIso, activeClaimId]
     );
   } else {
     return { success: false, error: `Invalid action '${action}'.`, statusCode: 400 };
   }
 
-  const [updatedRows]: any = await pool.query('SELECT * FROM refund_claims WHERE id = ? LIMIT 1', [claimId]);
+  const [updatedRows]: any = await pool.query('SELECT * FROM refund_claims WHERE id = ? LIMIT 1', [activeClaimId]);
   const updatedClaim = updatedRows[0];
   if (updatedClaim) {
     updatedClaim.amount = Number(updatedClaim.amount);

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
 import { getOptimizedImageUrl, generateSrcSet, getResponsiveSizes } from '../utils/imageUtils';
 
@@ -42,6 +42,8 @@ export const LazyImage: React.FC<LazyImageProps> = ({
 }) => {
   const [isLoaded, setIsLoaded] = useState(false);
   const [hasError, setHasError] = useState(false);
+  const [activeSrc, setActiveSrc] = useState<string>('');
+  const [retryStage, setRetryStage] = useState(0);
 
   // Normalize src safely to guard against null, undefined, and non-string inputs
   const rawSrc = typeof src === 'string' && src.trim()
@@ -49,30 +51,70 @@ export const LazyImage: React.FC<LazyImageProps> = ({
     : (typeof fallbackSrc === 'string' && fallbackSrc.trim() ? fallbackSrc.trim() : '');
   const hasValidSrc = Boolean(rawSrc);
 
+  useEffect(() => {
+    if (!hasValidSrc) {
+      setActiveSrc('');
+      setHasError(false);
+      return;
+    }
+    const initial = getOptimizedImageUrl(rawSrc, {
+      width: targetWidth || (typeof width === 'number' ? width : 600),
+    }) || rawSrc;
+
+    setActiveSrc(initial);
+    setIsLoaded(false);
+    setHasError(false);
+    setRetryStage(0);
+  }, [rawSrc, targetWidth, width]);
+
   const handleLoad = (e: React.SyntheticEvent<HTMLImageElement, Event>) => {
     setIsLoaded(true);
     if (onLoad) onLoad(e);
   };
 
   const handleError = (e: React.SyntheticEvent<HTMLImageElement, Event>) => {
+    // Stage 1: Try clean raw URL without query params or transforms
+    if (retryStage === 0) {
+      const cleanRaw = rawSrc.split('?')[0].split('#')[0];
+      if (cleanRaw && cleanRaw !== activeSrc) {
+        setRetryStage(1);
+        setActiveSrc(cleanRaw);
+        return;
+      }
+    }
+
+    // Stage 2: If WebP failed on /uploads/, attempt JPG companion
+    if (retryStage <= 1 && activeSrc.includes('/uploads/') && activeSrc.endsWith('.webp')) {
+      setRetryStage(2);
+      setActiveSrc(activeSrc.replace(/\.webp$/i, '.jpg'));
+      return;
+    }
+
+    // Stage 3: If JPG failed, attempt PNG companion
+    if (retryStage <= 2 && activeSrc.includes('/uploads/') && activeSrc.endsWith('.jpg')) {
+      setRetryStage(3);
+      setActiveSrc(activeSrc.replace(/\.jpg$/i, '.png'));
+      return;
+    }
+
+    // Stage 4: Try explicit fallbackSrc if different from activeSrc
+    if (retryStage <= 3 && fallbackSrc && typeof fallbackSrc === 'string' && fallbackSrc.trim() && fallbackSrc.trim() !== activeSrc) {
+      setRetryStage(4);
+      setActiveSrc(fallbackSrc.trim());
+      return;
+    }
+
     setHasError(true);
     if (onError) onError(e);
   };
 
-  // Compute optimized single src and responsive srcset
-  const optimizedSrc = hasValidSrc
-    ? getOptimizedImageUrl(rawSrc, {
-        width: targetWidth || (typeof width === 'number' ? width : 600),
-      })
-    : '';
-
   const computedSrcSet =
     explicitSrcSet ||
-    (hasValidSrc && !rawSrc.startsWith('data:') ? generateSrcSet(rawSrc) : undefined);
+    (hasValidSrc && retryStage === 0 && !activeSrc.startsWith('data:') ? generateSrcSet(activeSrc) : undefined);
   const computedSizes = explicitSizes || getResponsiveSizes(responsiveType);
 
-  const effectiveLoading = priority ? 'eager' : loading || 'lazy';
-  const effectiveFetchPriority = priority ? 'high' : 'auto';
+  const effectiveLoading = 'eager';
+  const effectiveFetchPriority = 'high';
 
   const containerStyle: React.CSSProperties = {
     ...(aspectRatio ? { aspectRatio } : {}),
@@ -87,7 +129,7 @@ export const LazyImage: React.FC<LazyImageProps> = ({
       {/* Smooth Skeleton / Blur-up background placeholder to prevent CLS */}
       {!isLoaded && !hasError && hasValidSrc && (
         <div
-          className={`absolute inset-0 z-0 animate-pulse ${placeholderColor} flex items-center justify-center`}
+          className={`absolute inset-0 z-0 animate-pulse pointer-events-none ${placeholderColor} flex items-center justify-center`}
         >
           <div className="w-full h-full bg-slate-200/80 dark:bg-slate-800/80" />
         </div>
@@ -103,7 +145,7 @@ export const LazyImage: React.FC<LazyImageProps> = ({
         </div>
       ) : (
         <img
-          src={optimizedSrc}
+          src={activeSrc || rawSrc}
           srcSet={computedSrcSet}
           sizes={computedSizes}
           alt={alt || 'Product image'}
@@ -114,12 +156,12 @@ export const LazyImage: React.FC<LazyImageProps> = ({
           fetchPriority={effectiveFetchPriority}
           onLoad={handleLoad}
           onError={handleError}
-          className={`transition-all duration-300 ease-out ${
+          className={`relative z-1 transition-all duration-300 ease-out ${
             className.includes('object-') ? '' : 'object-cover'
           } object-center ${
             isLoaded
               ? 'blur-0 scale-100 opacity-100'
-              : 'blur-xs scale-[1.02] opacity-0'
+              : 'scale-[1.01] opacity-90'
           } ${className}`}
           referrerPolicy="no-referrer"
           {...props}

@@ -1,4 +1,5 @@
 import axios, { AxiosInstance, InternalAxiosRequestConfig, AxiosResponse, AxiosError } from 'axios';
+import { getCategoryType, dedupeUrls } from '../utils/productUtils';
 
 // Retrieve API Base URL from environment variable or default to relative /api endpoint on current server
 const getApiBaseUrl = (): string => {
@@ -14,7 +15,7 @@ const API_BASE_URL = getApiBaseUrl();
 // Create configured Axios instance with HttpOnly cookie credentials & CSRF protection
 const api: AxiosInstance = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 15000,
+  timeout: 30000,
   withCredentials: true,
   xsrfCookieName: 'csrftoken',
   xsrfHeaderName: 'X-CSRFToken',
@@ -201,11 +202,7 @@ export const mapBackendProductToFrontend = (item: any): any => {
   }
 
   const primaryImg = item.image_url || item.imageUrl || parsedImages[0] || 'https://images.unsplash.com/photo-1513694203232-719a280e022f?auto=format&fit=crop&q=80&w=600';
-  if (parsedImages.length === 0 && primaryImg) {
-    parsedImages = [primaryImg];
-  } else if (parsedImages.length > 0 && !parsedImages.includes(primaryImg)) {
-    parsedImages = [primaryImg, ...parsedImages];
-  }
+  parsedImages = dedupeUrls([primaryImg, ...parsedImages]);
 
   const parseJsonArray = (val: any) => {
     if (Array.isArray(val)) return val;
@@ -233,11 +230,36 @@ export const mapBackendProductToFrontend = (item: any): any => {
     return {};
   };
 
-  const parsedOpts = parseJsonArray(item.options);
+  const catType = getCategoryType(item.category || '');
+  const isFoodOrBeverage = catType === 'food' || String(item.name || '').toLowerCase().includes('pepero');
+
+  let parsedOpts = parseJsonArray(item.options);
   const parsedColorImgs = parseJsonObject(item.colorImages || item.color_images);
   const parsedVariations = parseJsonArray(item.variations);
   const parsedMatrix = parseJsonArray(item.variantMatrix || item.variant_matrix || item.variants);
   const parsedVars = parseJsonArray(item.variants || item.variantMatrix || item.variant_matrix);
+  let parsedAvailableSizes = parseJsonArray(item.availableSizes || item.available_sizes);
+  let parsedColorOptions = parseJsonArray(item.colorOptions || item.color_options);
+
+  if (isFoodOrBeverage) {
+    parsedAvailableSizes = [];
+    parsedColorOptions = [];
+  }
+
+  if (parsedOpts.length === 0 && parsedVariations.length > 0 && (!isFoodOrBeverage || parsedMatrix.length > 0)) {
+    parsedOpts = parsedVariations
+      .filter((v: any) => v && v.name && Array.isArray(v.options) && v.options.length > 0)
+      .map((v: any, idx: number) => ({
+        id: `opt-${idx}`,
+        name: v.name,
+        position: idx,
+        values: v.options.map((val: any, vIdx: number) => ({
+          id: `val-${idx}-${vIdx}`,
+          name: typeof val === 'string' ? val : String(val.name || val),
+          position: vIdx,
+        })),
+      }));
+  }
 
   const explicitFalse = Boolean(
     item.has_variants === false ||
@@ -248,14 +270,31 @@ export const mapBackendProductToFrontend = (item: any): any => {
     item.hasVariants === 'false'
   );
 
-  const hasVarComputed = !explicitFalse && Boolean(
-    item.has_variants === true ||
-    item.hasVariants === true ||
-    item.has_variants === 1 ||
-    item.hasVariants === 1 ||
-    item.has_variants === 'true' ||
-    item.hasVariants === 'true'
-  );
+  const hasRealMatrix = parsedMatrix.length > 0 && parsedMatrix.some((v: any) => v && v.attributes && Object.keys(v.attributes).length > 0);
+
+  let hasVarComputed = false;
+  if (explicitFalse) {
+    hasVarComputed = hasRealMatrix;
+  } else if (isFoodOrBeverage) {
+    hasVarComputed = hasRealMatrix;
+  } else {
+    hasVarComputed = Boolean(
+      hasRealMatrix ||
+      parsedOpts.length > 0 ||
+      parsedVars.length > 0 ||
+      parsedVariations.some((v: any) => v && Array.isArray(v.options) && v.options.length > 0) ||
+      item.has_variants === true ||
+      item.hasVariants === true ||
+      item.has_variants === 1 ||
+      item.hasVariants === 1 ||
+      item.has_variants === 'true' ||
+      item.hasVariants === 'true'
+    );
+  }
+
+  if (!hasVarComputed) {
+    parsedOpts = [];
+  }
 
   return {
     ...item,
@@ -332,13 +371,66 @@ export const mapBackendProductToFrontend = (item: any): any => {
     status: item.status || 'Active',
     hasVariants: hasVarComputed,
     has_variants: hasVarComputed,
-    options: hasVarComputed ? parsedOpts : [],
-    colorImages: hasVarComputed ? parsedColorImgs : {},
-    color_images: hasVarComputed ? parsedColorImgs : {},
-    variations: hasVarComputed ? parsedVariations : [],
-    variantMatrix: hasVarComputed ? parsedMatrix : [],
-    variant_matrix: hasVarComputed ? parsedMatrix : [],
-    variants: hasVarComputed ? parsedVars : [],
+    hasSizeGuide: (() => {
+      if (isFoodOrBeverage) return false;
+      const explicitFalse =
+        item.hasSizeGuide === false ||
+        item.has_size_guide === false ||
+        item.hasSizeGuide === 0 ||
+        item.has_size_guide === 0 ||
+        item.hasSizeGuide === 'false' ||
+        item.has_size_guide === 'false' ||
+        item.hasSizeGuide === '0' ||
+        item.has_size_guide === '0';
+      if (explicitFalse) return false;
+      return Boolean(
+        item.hasSizeGuide === true ||
+        item.has_size_guide === true ||
+        item.hasSizeGuide === 1 ||
+        item.has_size_guide === 1 ||
+        item.hasSizeGuide === '1' ||
+        item.has_size_guide === '1'
+      );
+    })(),
+    has_size_guide: (() => {
+      if (isFoodOrBeverage) return false;
+      const explicitFalse =
+        item.hasSizeGuide === false ||
+        item.has_size_guide === false ||
+        item.hasSizeGuide === 0 ||
+        item.has_size_guide === 0 ||
+        item.hasSizeGuide === 'false' ||
+        item.has_size_guide === 'false' ||
+        item.hasSizeGuide === '0' ||
+        item.has_size_guide === '0';
+      if (explicitFalse) return false;
+      return Boolean(
+        item.hasSizeGuide === true ||
+        item.has_size_guide === true ||
+        item.hasSizeGuide === 1 ||
+        item.has_size_guide === 1 ||
+        item.hasSizeGuide === '1' ||
+        item.has_size_guide === '1'
+      );
+    })(),
+    sizeGuideType: isFoodOrBeverage ? undefined : (item.sizeGuideType || item.size_guide_type || 'custom_women'),
+    size_guide_type: isFoodOrBeverage ? undefined : (item.sizeGuideType || item.size_guide_type || 'custom_women'),
+    sizeGuide: isFoodOrBeverage ? '' : (item.sizeGuide || item.size_guide || ''),
+    size_guide: isFoodOrBeverage ? '' : (item.sizeGuide || item.size_guide || ''),
+    material: item.material || '',
+    careInstructions: item.careInstructions || item.care_instructions || '',
+    care_instructions: item.careInstructions || item.care_instructions || '',
+    options: parsedOpts,
+    colorImages: parsedColorImgs,
+    color_images: parsedColorImgs,
+    variations: parsedVariations,
+    variantMatrix: parsedMatrix,
+    variant_matrix: parsedMatrix,
+    variants: parsedVars,
+    availableSizes: parsedAvailableSizes,
+    available_sizes: parsedAvailableSizes,
+    colorOptions: parsedColorOptions,
+    color_options: parsedColorOptions,
     unitMeasurement: item.unit_measurement || item.unitMeasurement || '',
     unitValue: item.unit_value !== undefined ? item.unit_value : item.unitValue,
     weight: item.weight || '',
@@ -467,6 +559,7 @@ export const productService = {
       : (productData.imageUrl || productData.image_url ? [productData.imageUrl || productData.image_url] : []);
 
     const primaryImg = productData.imageUrl || productData.image_url || rawImagesList[0] || '';
+    const finalImagesList = dedupeUrls([primaryImg, ...rawImagesList]);
 
     const payload = {
       id: productData.id,
@@ -491,8 +584,8 @@ export const productService = {
       status: productData.status || 'Active',
       image_url: primaryImg,
       imageUrl: primaryImg,
-      images: rawImagesList,
-      gallery_images: rawImagesList,
+      images: finalImagesList,
+      gallery_images: finalImagesList,
       stock: productData.stock !== undefined ? productData.stock : 10,
       low_stock_threshold: productData.lowStockThreshold || productData.low_stock_threshold || 5,
       tags: Array.isArray(productData.tags) ? productData.tags.join(', ') : (productData.tags || ''),
@@ -534,12 +627,13 @@ export const productService = {
       : undefined;
 
     const primaryImg = productData.imageUrl || productData.image_url || (imagesVal && imagesVal[0]);
+    const finalImagesVal = imagesVal !== undefined ? dedupeUrls([primaryImg, ...imagesVal]) : undefined;
 
     const payload = {
       ...productData,
       ...(costVal !== undefined ? { cost_price: costVal, costPrice: costVal } : {}),
       ...(originalPriceVal !== undefined ? { original_price: originalPriceVal, previousPrice: originalPriceVal } : {}),
-      ...(imagesVal !== undefined ? { images: imagesVal, gallery_images: imagesVal } : {}),
+      ...(finalImagesVal !== undefined ? { images: finalImagesVal, gallery_images: finalImagesVal } : {}),
       ...(primaryImg !== undefined ? { image_url: primaryImg, imageUrl: primaryImg } : {}),
       options: productData.options !== undefined ? productData.options : undefined,
       color_images: productData.colorImages || productData.color_images || undefined,
@@ -666,6 +760,8 @@ export const categoriesApi = {
   bulkAction: async (payload: {
     category_ids?: string[];
     ids?: string[];
+    category_names?: string[];
+    category_slugs?: string[];
     action: string;
     status?: string;
     target_parent_id?: string | null;

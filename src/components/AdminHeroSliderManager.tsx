@@ -31,9 +31,19 @@ import {
   MousePointerClick
 } from 'lucide-react';
 import { HeroBanner, Category } from '../types';
-import { HeroBannerSlider, DEFAULT_HERO_SLIDES } from './HeroBannerSlider';
+import {
+  HeroBannerSlider,
+  DEFAULT_HERO_SLIDES,
+  readStoredHeroSlidesSync,
+  readStoredHeroSlidesAsync,
+  mergeServerAndLocalHeroSlides,
+  sanitizeHeroSlideSeparation,
+  isLightColor,
+  isGradientLight,
+} from './HeroBannerSlider';
 import { loadCategoriesFromStorage, fetchCategoriesFromBackend } from '../utils/categoryUtils';
 import { safeLocalStorageSetItem } from '../lib/storage';
+import { getAuthHeaders } from '../utils/authTokens';
 
 // ==========================================
 // Curated One-Click Template Presets
@@ -50,6 +60,73 @@ export interface HeroTemplatePreset {
 }
 
 export const HERO_TEMPLATE_PRESETS: HeroTemplatePreset[] = [
+  {
+    id: 'pure-white-minimalism',
+    name: 'Pure White & Studio Light',
+    category: 'Haute Editorial',
+    description: 'Crisp white aesthetic with razor-sharp dark typography and gallery-grade presentation.',
+    badge: 'EDITORIAL',
+    accentColor: '#18181b',
+    previewBg: '#ffffff',
+    banner: {
+      title: 'Monochrome Architectural Form',
+      subtitle: 'Pure Silhouette & Timeless Materials',
+      description: 'Handcrafted garments and refined sculptural forms tailored in immaculate alabaster and raw silk.',
+      badge_text: 'ATELIER EDITION',
+      badgeText: 'ATELIER EDITION',
+      primary_button_text: 'View Collection',
+      primaryButtonText: 'View Collection',
+      primary_button_url: 'store',
+      primaryButtonUrl: 'store',
+      secondary_button_text: 'Atelier Story',
+      secondaryButtonText: 'Atelier Story',
+      secondary_button_url: 'about',
+      secondaryButtonUrl: 'about',
+      hero_image_url: 'https://images.unsplash.com/photo-1515886657613-9f3515b0c78f?auto=format&fit=crop&q=80&w=1200',
+      background_type: 'color',
+      background_color: '#ffffff',
+      background_image_url: '',
+      overlay_enabled: false,
+      overlay_color: '#ffffff',
+      overlay_opacity: 0,
+      text_color: '#0f172a',
+      is_active: true
+    }
+  },
+  {
+    id: 'pearl-mist-gradient',
+    name: 'Pearl Mist & Soft Gradient',
+    category: 'Haute Editorial',
+    description: 'Subtle ivory-to-slate gradient with elegant contrast and studio depth.',
+    badge: 'NEW SEASON',
+    accentColor: '#475569',
+    previewBg: '#f1f5f9',
+    banner: {
+      title: 'Modern Nuance & Soft Reflections',
+      subtitle: 'Subtle Tonal Gradients for Curated Spaces',
+      description: 'Engineered for those who appreciate nuanced gradients, effortless transitions, and tactile design.',
+      badge_text: 'NEW ARRIVALS',
+      badgeText: 'NEW ARRIVALS',
+      primary_button_text: 'Discover Nuance',
+      primaryButtonText: 'Discover Nuance',
+      primary_button_url: 'store',
+      primaryButtonUrl: 'store',
+      secondary_button_text: 'Lookbook',
+      secondaryButtonText: 'Lookbook',
+      secondary_button_url: 'blog',
+      secondaryButtonUrl: 'blog',
+      hero_image_url: 'https://images.unsplash.com/photo-1490481651871-ab68de25d43d?auto=format&fit=crop&q=80&w=1400',
+      background_type: 'gradient',
+      background_gradient: 'linear-gradient(135deg, #ffffff 0%, #e2e8f0 100%)',
+      background_color: '#ffffff',
+      background_image_url: '',
+      overlay_enabled: false,
+      overlay_color: '#000000',
+      overlay_opacity: 0,
+      text_color: '#0f172a',
+      is_active: true
+    }
+  },
   {
     id: 'dark-luxury',
     name: 'Dark Luxury & Precision',
@@ -237,7 +314,7 @@ export const HERO_TEMPLATE_PRESETS: HeroTemplatePreset[] = [
       secondaryButtonText: 'Affiliate Program',
       secondary_button_url: 'affiliate',
       secondaryButtonUrl: 'affiliate',
-      hero_image_url: 'https://images.unsplash.com/photo-1518455027359-f3f8164ba6bd?auto=format&fit=crop&q=80&w=1600',
+      hero_image_url: '',
       background_type: 'image',
       background_image_url: 'https://images.unsplash.com/photo-1518455027359-f3f8164ba6bd?auto=format&fit=crop&q=80&w=1600',
       background_position: 'center',
@@ -252,6 +329,9 @@ export const HERO_TEMPLATE_PRESETS: HeroTemplatePreset[] = [
 
 // Preset Solid Color Palettes
 const PRESET_SOLID_PALETTES = [
+  { name: 'Pure White', bgColor: '#ffffff', textColor: '#0f172a' },
+  { name: 'Warm Off-White', bgColor: '#fafaf9', textColor: '#1c1917' },
+  { name: 'Soft Alabaster', bgColor: '#f4f4f5', textColor: '#18181b' },
   { name: 'Deep Slate', bgColor: '#0f172a', textColor: '#ffffff' },
   { name: 'Zinc Charcoal', bgColor: '#18181b', textColor: '#ffffff' },
   { name: 'Midnight Indigo', bgColor: '#1e1b4b', textColor: '#ffffff' },
@@ -261,6 +341,73 @@ const PRESET_SOLID_PALETTES = [
   { name: 'Crimson Velvet', bgColor: '#450a0a', textColor: '#ffffff' },
   { name: 'Nordic Navy', bgColor: '#082f49', textColor: '#ffffff' }
 ];
+
+// Preset Gradients
+export const PRESET_GRADIENTS = [
+  {
+    name: 'Pure White & Mist',
+    gradient: 'linear-gradient(135deg, #ffffff 0%, #f1f5f9 100%)',
+    textColor: '#0f172a',
+    isLight: true,
+  },
+  {
+    name: 'Warm Cream Pearl',
+    gradient: 'linear-gradient(135deg, #fafaf9 0%, #e7e5e4 100%)',
+    textColor: '#1c1917',
+    isLight: true,
+  },
+  {
+    name: 'Silver Silk',
+    gradient: 'linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%)',
+    textColor: '#0f172a',
+    isLight: true,
+  },
+  {
+    name: 'Obsidian Noir',
+    gradient: 'linear-gradient(135deg, #09090b 0%, #1e293b 100%)',
+    textColor: '#ffffff',
+    isLight: false,
+  },
+  {
+    name: 'Midnight Aurora',
+    gradient: 'linear-gradient(135deg, #0f172a 0%, #312e81 100%)',
+    textColor: '#ffffff',
+    isLight: false,
+  },
+  {
+    name: 'Forest Emerald',
+    gradient: 'linear-gradient(135deg, #022c22 0%, #064e3b 100%)',
+    textColor: '#ffffff',
+    isLight: false,
+  },
+  {
+    name: 'Burgundy Velvet',
+    gradient: 'linear-gradient(135deg, #450a0a 0%, #1e1b4b 100%)',
+    textColor: '#ffffff',
+    isLight: false,
+  },
+  {
+    name: 'Amber Horizon',
+    gradient: 'linear-gradient(135deg, #1c1917 0%, #7c2d12 100%)',
+    textColor: '#ffffff',
+    isLight: false,
+  },
+];
+
+export function parseGradientColors(gradStr?: string): { startColor: string; endColor: string; direction: string } {
+  const fallback = { startColor: '#ffffff', endColor: '#f1f5f9', direction: '135deg' };
+  if (!gradStr) return fallback;
+  const hexes = gradStr.match(/#[0-9a-fA-F]{3,6}/g) || [];
+  const startColor = hexes[0] || '#ffffff';
+  const endColor = hexes[1] || '#f1f5f9';
+  let direction = '135deg';
+  if (gradStr.includes('to right')) direction = 'to right';
+  else if (gradStr.includes('to bottom')) direction = 'to bottom';
+  else if (gradStr.includes('to top right')) direction = 'to top right';
+  else if (gradStr.includes('circle') || gradStr.includes('radial')) direction = 'circle at center';
+  else if (gradStr.includes('135deg')) direction = '135deg';
+  return { startColor, endColor, direction };
+}
 
 // Preset Stock Product Images
 const PRESET_PRODUCT_IMAGES = [
@@ -383,11 +530,16 @@ function compressImage(file: File, maxWidth = 1200, maxHeight = 1200, quality = 
           return;
         }
         ctx.drawImage(img, 0, 0, width, height);
+        const isTransparent = file.type === 'image/png' || file.type === 'image/webp' || /\.(png|webp)$/i.test(file.name || '');
         try {
           const compressed = canvas.toDataURL('image/webp', quality);
-          resolve(compressed);
+          if (isTransparent && !compressed.startsWith('data:image/webp')) {
+            resolve(canvas.toDataURL('image/png'));
+          } else {
+            resolve(compressed);
+          }
         } catch {
-          const fallback = canvas.toDataURL('image/jpeg', quality);
+          const fallback = isTransparent ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', quality);
           resolve(fallback);
         }
       };
@@ -571,7 +723,11 @@ function MediaDropzone({
           <input
             type="text"
             value={urlInput}
-            onChange={(e) => setUrlInput(e.target.value)}
+            onChange={(e) => {
+              const val = e.target.value;
+              setUrlInput(val);
+              onChange(val.trim());
+            }}
             placeholder={placeholder}
             className="flex-1 px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-white font-mono focus:ring-2 focus:ring-indigo-500"
           />
@@ -769,42 +925,54 @@ export function AdminHeroSliderManager() {
   // Query all hero banners including inactive ones for admin view
   const { data: serverBanners } = useQuery<HeroBanner[]>({
     queryKey: ['admin-hero-banners'],
+    staleTime: 0,
+    initialData: () => readStoredHeroSlidesSync() || DEFAULT_HERO_SLIDES,
+    initialDataUpdatedAt: 0,
     queryFn: async () => {
+      const localList = await readStoredHeroSlidesAsync();
       try {
-        const res = await fetch('/api/hero-banners/?all=true');
+        const res = await fetch('/api/hero-banners/?all=true', {
+          headers: getAuthHeaders(),
+          credentials: 'include',
+        });
         if (res.ok) {
           const json = await res.json();
           if (Array.isArray(json)) {
-            safeLocalStorageSetItem('veloce_hero_slides', JSON.stringify(json));
-            return json;
+            const merged = mergeServerAndLocalHeroSlides(json, localList);
+            safeLocalStorageSetItem('veloce_hero_slides', JSON.stringify(merged));
+
+            // If local had unsynced changes, push them to the backend automatically
+            if (typeof window !== 'undefined' && localStorage.getItem('veloce_hero_slides_updated_at')) {
+              fetch('/api/hero-banners/', {
+                method: 'POST',
+                headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+                credentials: 'include',
+                body: JSON.stringify({ _allSlides: merged }),
+              })
+                .then((syncRes) => {
+                  if (syncRes.ok) {
+                    localStorage.removeItem('veloce_hero_slides_updated_at');
+                  }
+                })
+                .catch(() => {});
+            }
+
+            return merged;
           }
         }
       } catch (err) {
         console.warn('Failed to fetch hero banners from API, checking local storage:', err);
       }
-      // fallback
-      try {
-        const saved = localStorage.getItem('veloce_hero_slides');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) return parsed;
-        }
-      } catch {
-        // ignore
+
+      if (localList && localList.length > 0) {
+        return localList;
       }
       return DEFAULT_HERO_SLIDES;
-    }
+    },
   });
 
   const [slides, setSlides] = useState<HeroBanner[]>(() => {
-    try {
-      const saved = localStorage.getItem('veloce_hero_slides');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return DEFAULT_HERO_SLIDES;
+    return readStoredHeroSlidesSync() || DEFAULT_HERO_SLIDES;
   });
 
   const [activeTab, setActiveTab] = useState<'manager' | 'designer'>('manager');
@@ -869,6 +1037,31 @@ export function AdminHeroSliderManager() {
     return false;
   });
 
+  // Query hero slider settings from backend
+  const { data: serverSliderSettings } = useQuery<{ disableOnMobile?: boolean; enabled?: boolean }>({
+    queryKey: ['hero-slider-settings'],
+    staleTime: 0,
+    queryFn: async () => {
+      try {
+        const res = await fetch('/api/hero-banners/settings');
+        if (res.ok) {
+          const json = await res.json();
+          return json;
+        }
+      } catch (err) {
+        console.warn('Failed to fetch hero slider settings:', err);
+      }
+      return { disableOnMobile: false, enabled: true };
+    },
+  });
+
+  useEffect(() => {
+    if (serverSliderSettings && typeof serverSliderSettings.disableOnMobile === 'boolean') {
+      setDisableOnMobile(serverSliderSettings.disableOnMobile);
+      safeLocalStorageSetItem('veloce_hero_slider_settings', JSON.stringify(serverSliderSettings));
+    }
+  }, [serverSliderSettings]);
+
   useEffect(() => {
     if (serverBanners !== undefined && Array.isArray(serverBanners)) {
       setSlides(serverBanners);
@@ -878,27 +1071,40 @@ export function AdminHeroSliderManager() {
   const notifyChange = (newSlides: HeroBanner[], msg = 'Hero banners updated successfully!') => {
     setSlides(newSlides);
     try {
+      localStorage.setItem('veloce_hero_slides_updated_at', String(Date.now()));
       safeLocalStorageSetItem('veloce_hero_slides', JSON.stringify(newSlides));
     } catch (storageErr) {
       console.warn('[AdminHeroSliderManager] Storage write fallback:', storageErr);
     }
+    queryClient.setQueryData(['admin-hero-banners'], newSlides);
+    queryClient.setQueryData(['hero-banners'], newSlides);
     window.dispatchEvent(new Event('hero_slides_updated'));
-    queryClient.invalidateQueries({ queryKey: ['hero-banners'] });
-    queryClient.invalidateQueries({ queryKey: ['admin-hero-banners'] });
     setSaveSuccessMsg(msg);
     setTimeout(() => setSaveSuccessMsg(''), 3500);
   };
 
-  const handleToggleMobileDisable = (val: boolean) => {
+  const handleToggleMobileDisable = async (val: boolean) => {
     setDisableOnMobile(val);
     try {
       safeLocalStorageSetItem('veloce_hero_slider_settings', JSON.stringify({ disableOnMobile: val }));
     } catch (storageErr) {
       console.warn('[AdminHeroSliderManager] Storage write fallback:', storageErr);
     }
+    queryClient.setQueryData(['hero-slider-settings'], { disableOnMobile: val });
     window.dispatchEvent(new Event('hero_slider_settings_updated'));
     setSaveSuccessMsg(val ? 'Hero banner hidden on mobile screens' : 'Hero banner visible on mobile screens');
     setTimeout(() => setSaveSuccessMsg(''), 3000);
+
+    try {
+      await fetch('/api/hero-banners/settings', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        credentials: 'include',
+        body: JSON.stringify({ disableOnMobile: val }),
+      });
+    } catch (apiErr) {
+      console.warn('[AdminHeroSliderManager] Failed to persist mobile toggle to backend:', apiErr);
+    }
   };
 
   const handleToggleActive = async (id: string) => {
@@ -909,21 +1115,26 @@ export function AdminHeroSliderManager() {
 
     const updated = slides.map((s) => (s.id === id ? { ...s, is_active: newActive, active: newActive } : s));
     setSlides(updated);
+    localStorage.setItem('veloce_hero_slides_updated_at', String(Date.now()));
     safeLocalStorageSetItem('veloce_hero_slides', JSON.stringify(updated));
+    queryClient.setQueryData(['admin-hero-banners'], updated);
+    queryClient.setQueryData(['hero-banners'], updated);
     window.dispatchEvent(new Event('hero_slides_updated'));
 
     try {
-      await fetch(`/api/hero-banners/${id}/`, {
+      const res = await fetch(`/api/hero-banners/${id}/`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ is_active: newActive })
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        credentials: 'include',
+        body: JSON.stringify({ is_active: newActive, active: newActive, _allSlides: updated }),
       });
+      if (res.ok) {
+        localStorage.removeItem('veloce_hero_slides_updated_at');
+      }
     } catch (err) {
       console.warn('API toggle fallback:', err);
     }
 
-    queryClient.invalidateQueries({ queryKey: ['hero-banners'] });
-    queryClient.invalidateQueries({ queryKey: ['admin-hero-banners'] });
     setSaveSuccessMsg(`Banner ${newActive ? 'activated' : 'deactivated'}`);
     setTimeout(() => setSaveSuccessMsg(''), 3000);
   };
@@ -934,17 +1145,25 @@ export function AdminHeroSliderManager() {
     
     // Optimistically update UI state & local storage
     setSlides(updated);
+    localStorage.setItem('veloce_hero_slides_updated_at', String(Date.now()));
     safeLocalStorageSetItem('veloce_hero_slides', JSON.stringify(updated));
+    queryClient.setQueryData(['admin-hero-banners'], updated);
+    queryClient.setQueryData(['hero-banners'], updated);
     window.dispatchEvent(new Event('hero_slides_updated'));
 
     try {
-      await fetch(`/api/hero-banners/${id}/`, { method: 'DELETE' });
+      const res = await fetch(`/api/hero-banners/${id}/`, {
+        method: 'DELETE',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      if (res.ok) {
+        localStorage.removeItem('veloce_hero_slides_updated_at');
+      }
     } catch (err) {
       console.warn('API delete network fallback:', err);
     }
 
-    queryClient.invalidateQueries({ queryKey: ['hero-banners'] });
-    queryClient.invalidateQueries({ queryKey: ['admin-hero-banners'] });
     setSaveSuccessMsg('Hero banner deleted successfully');
     setTimeout(() => setSaveSuccessMsg(''), 3500);
   };
@@ -966,9 +1185,14 @@ export function AdminHeroSliderManager() {
     // Also persist duplicated banner
     fetch('/api/hero-banners/', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(copy)
-    }).catch((err) => console.warn('Duplicate banner API error:', err));
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      credentials: 'include',
+      body: JSON.stringify({ ...copy, _allSlides: updated }),
+    })
+      .then((res) => {
+        if (res.ok) localStorage.removeItem('veloce_hero_slides_updated_at');
+      })
+      .catch((err) => console.warn('Duplicate banner API error:', err));
   };
 
   const handleMoveOrder = async (index: number, direction: 'up' | 'down') => {
@@ -982,27 +1206,32 @@ export function AdminHeroSliderManager() {
     // Update display orders
     const reordered = copy.map((s, idx) => ({ ...s, display_order: idx + 1, displayOrder: idx + 1 }));
     setSlides(reordered);
+    localStorage.setItem('veloce_hero_slides_updated_at', String(Date.now()));
     safeLocalStorageSetItem('veloce_hero_slides', JSON.stringify(reordered));
+    queryClient.setQueryData(['admin-hero-banners'], reordered);
+    queryClient.setQueryData(['hero-banners'], reordered);
     window.dispatchEvent(new Event('hero_slides_updated'));
 
     try {
-      await fetch('/api/hero-banners/reorder/', {
+      const res = await fetch('/api/hero-banners/reorder/', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ order: reordered.map((s) => s.id) })
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        credentials: 'include',
+        body: JSON.stringify({ order: reordered.map((s) => s.id) }),
       });
+      if (res.ok) {
+        localStorage.removeItem('veloce_hero_slides_updated_at');
+      }
     } catch (err) {
       console.warn('API reorder fallback:', err);
     }
 
-    queryClient.invalidateQueries({ queryKey: ['hero-banners'] });
-    queryClient.invalidateQueries({ queryKey: ['admin-hero-banners'] });
     setSaveSuccessMsg('Banner order updated');
     setTimeout(() => setSaveSuccessMsg(''), 3000);
   };
 
   const handleStartEdit = (slide: HeroBanner) => {
-    setEditingSlide({ ...slide });
+    setEditingSlide(sanitizeHeroSlideSeparation({ ...slide }));
     setActiveTab('designer');
   };
 
@@ -1016,9 +1245,15 @@ export function AdminHeroSliderManager() {
       badge_text: 'NEW ARRIVAL',
       primary_button_text: 'Shop Collection',
       primary_button_url: 'store',
+      primary_button_style: 'fill',
+      primary_button_color: '#4f46e5',
+      primary_button_text_color: '#ffffff',
       secondary_button_text: 'Learn More',
       secondary_button_url: 'services',
-      hero_image_url: 'https://images.unsplash.com/photo-1587829741301-dc798b83add3?auto=format&fit=crop&q=80&w=1200',
+      secondary_button_style: 'outline',
+      secondary_button_color: '#ffffff',
+      secondary_button_text_color: '#ffffff',
+      hero_image_url: '',
       background_type: 'color',
       background_color: '#0f172a',
       background_image_url: '',
@@ -1095,43 +1330,93 @@ export function AdminHeroSliderManager() {
       return;
     }
 
-    const exists = slides.some((s) => s.id === editingSlide.id);
+    const resolvedBgImg = (
+      editingSlide.background_image_url ||
+      editingSlide.backgroundImage ||
+      (editingSlide as any).bgImageUrl ||
+      editingSlide.background_image ||
+      ''
+    ).trim();
+    const rawResolvedHeroImg = (
+      editingSlide.hero_image_url ||
+      editingSlide.heroImage ||
+      editingSlide.hero_image ||
+      ''
+    ).trim();
+    const resolvedHeroImg =
+      resolvedBgImg && rawResolvedHeroImg === resolvedBgImg ? '' : rawResolvedHeroImg;
+    const resolvedBgType =
+      editingSlide.background_type ||
+      editingSlide.backgroundType ||
+      (resolvedBgImg ? 'image' : 'color');
+    const resolvedGradient = (
+      editingSlide.background_gradient ||
+      editingSlide.backgroundGradient ||
+      ''
+    ).trim();
+
+    const normalizedSlide: HeroBanner = {
+      ...editingSlide,
+      background_type: resolvedBgType,
+      backgroundType: resolvedBgType,
+      background_gradient: resolvedGradient,
+      backgroundGradient: resolvedGradient,
+      background_image_url: resolvedBgImg,
+      backgroundImage: resolvedBgImg,
+      bgImageUrl: resolvedBgImg,
+      hero_image_url: resolvedHeroImg,
+      heroImage: resolvedHeroImg,
+      hero_image: resolvedHeroImg || null,
+      imageUrl: resolvedHeroImg,
+    };
+
+    const exists = slides.some((s) => s.id === normalizedSlide.id);
     let updatedSlides: HeroBanner[];
     if (exists) {
-      updatedSlides = slides.map((s) => (s.id === editingSlide.id ? editingSlide : s));
+      updatedSlides = slides.map((s) => (s.id === normalizedSlide.id ? normalizedSlide : s));
     } else {
-      updatedSlides = [...slides, editingSlide];
+      updatedSlides = [...slides, normalizedSlide];
     }
 
-    // 1. Optimistic update in UI state & localStorage
+    // 1. Optimistic update in UI state, localStorage, IndexedDB & React Query cache
     setSlides(updatedSlides);
+    localStorage.setItem('veloce_hero_slides_updated_at', String(Date.now()));
     safeLocalStorageSetItem('veloce_hero_slides', JSON.stringify(updatedSlides));
+    queryClient.setQueryData(['admin-hero-banners'], updatedSlides);
+    queryClient.setQueryData(['hero-banners'], updatedSlides);
     window.dispatchEvent(new Event('hero_slides_updated'));
 
-    // 2. Persist to API
+    // 2. Persist to API with full auth headers and _allSlides sync
     try {
       const method = exists ? 'PUT' : 'POST';
-      const endpoint = exists ? `/api/hero-banners/${editingSlide.id}/` : '/api/hero-banners/';
+      const endpoint = exists ? `/api/hero-banners/${normalizedSlide.id}/` : '/api/hero-banners/';
       const res = await fetch(endpoint, {
         method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(editingSlide)
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        credentials: 'include',
+        body: JSON.stringify({ ...normalizedSlide, _allSlides: updatedSlides }),
       });
       if (res.ok) {
+        localStorage.removeItem('veloce_hero_slides_updated_at');
         const savedItem = await res.json();
         if (savedItem && savedItem.id) {
-          const syncedSlides = updatedSlides.map(s => (s.id === editingSlide.id ? savedItem : s));
+          const mergedSaved: HeroBanner = sanitizeHeroSlideSeparation({
+            ...savedItem,
+            ...normalizedSlide,
+            id: savedItem.id || normalizedSlide.id,
+          });
+          const syncedSlides = updatedSlides.map((s) => (s.id === normalizedSlide.id ? mergedSaved : s));
           setSlides(syncedSlides);
           safeLocalStorageSetItem('veloce_hero_slides', JSON.stringify(syncedSlides));
+          queryClient.setQueryData(['admin-hero-banners'], syncedSlides);
+          queryClient.setQueryData(['hero-banners'], syncedSlides);
+          window.dispatchEvent(new Event('hero_slides_updated'));
         }
       }
     } catch (err) {
       console.warn('API save fallback:', err);
     }
 
-    // 3. Invalidate React Query caches
-    queryClient.invalidateQueries({ queryKey: ['hero-banners'] });
-    queryClient.invalidateQueries({ queryKey: ['admin-hero-banners'] });
     setSaveSuccessMsg('Hero banner saved successfully!');
     setTimeout(() => setSaveSuccessMsg(''), 3500);
 
@@ -1306,7 +1591,7 @@ export function AdminHeroSliderManager() {
             <div className="flex items-center justify-between lg:justify-end gap-3 pl-0 lg:pl-3 border-t lg:border-t-0 lg:border-l border-zinc-200 dark:border-zinc-800 pt-2 lg:pt-0 shrink-0">
               <div className="flex items-center gap-1.5">
                 <Smartphone className="w-4 h-4 text-zinc-500" />
-                <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
                   Mobile Display
                 </span>
               </div>
@@ -1331,7 +1616,9 @@ export function AdminHeroSliderManager() {
               filteredSlides.map((slide, index) => {
                 const isActive = slide.is_active !== undefined ? slide.is_active : slide.active !== false;
                 const bgCol = slide.background_color || slide.backgroundColor || slide.bgColor || '#0f172a';
+                const bgImg = slide.background_image_url || slide.backgroundImage || (slide as any).bgImageUrl || slide.background_image || '';
                 const heroImg = slide.hero_image_url || slide.hero_image || slide.heroImage || slide.imageUrl || '';
+                const previewImg = slide.background_type === 'image' && bgImg ? bgImg : heroImg || bgImg;
                 const lifecycle = getBannerLifecycleStatus(slide);
 
                 return (
@@ -1345,16 +1632,26 @@ export function AdminHeroSliderManager() {
                       {/* Banner Visual Thumbnail */}
                       <div
                         className="w-24 h-16 rounded-xl flex items-center justify-center relative overflow-hidden shrink-0 border border-zinc-200 dark:border-zinc-700 shadow-2xs"
-                        style={{ backgroundColor: bgCol }}
+                        style={{
+                          backgroundColor: bgCol,
+                          backgroundImage:
+                            slide.background_type === 'gradient'
+                              ? (slide.background_gradient || slide.backgroundGradient || 'linear-gradient(135deg, #ffffff 0%, #f1f5f9 100%)')
+                              : (slide.background_type === 'image' && bgImg ? `url(${bgImg})` : undefined),
+                          backgroundSize: 'cover',
+                          backgroundPosition: 'center',
+                        }}
                       >
-                        {heroImg ? (
+                        {previewImg ? (
                           <img
-                            src={heroImg}
+                            src={previewImg}
                             alt={slide.title}
-                            className="w-full h-full object-contain p-1 group-hover:scale-105 transition-transform"
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                           />
                         ) : (
-                          <span className="text-[10px] font-bold text-white/70 uppercase">Solid Color</span>
+                          <span className={`text-[10px] font-bold uppercase ${isLightColor(bgCol) ? 'text-zinc-600' : 'text-white/70'}`}>
+                            {slide.background_type === 'gradient' ? 'Gradient' : 'Solid Color'}
+                          </span>
                         )}
                         {slide.badge_text && (
                           <span className="absolute top-1 left-1 px-1.5 py-0.2 bg-indigo-600 text-white text-[8px] font-extrabold rounded shadow-2xs">
@@ -1380,7 +1677,7 @@ export function AdminHeroSliderManager() {
                           </span>
 
                           <span className="text-[10px] font-semibold text-zinc-400 uppercase tracking-wider bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded">
-                            {slide.background_type === 'image' ? 'Image BG' : 'Solid Color'}
+                            {slide.background_type === 'image' ? 'Image BG' : slide.background_type === 'gradient' ? 'Gradient' : 'Solid Color'}
                           </span>
                         </div>
 
@@ -1390,11 +1687,11 @@ export function AdminHeroSliderManager() {
 
                         <div className="flex items-center gap-3 text-[11px] text-zinc-400 flex-wrap">
                           <span>
-                            Primary CTA: <strong className="text-zinc-700 dark:text-zinc-200">{slide.primary_button_text || 'Shop Now'}</strong> ({slide.primary_button_url || 'store'})
+                            Primary CTA: <span className="font-medium text-zinc-700 dark:text-zinc-200">{slide.primary_button_text || 'Shop Now'}</span> ({slide.primary_button_style === 'outline' ? 'Outline' : 'Fill'})
                           </span>
                           {slide.secondary_button_text && (
                             <span>
-                              Secondary: <strong className="text-zinc-700 dark:text-zinc-200">{slide.secondary_button_text}</strong> ({slide.secondary_button_url || 'services'})
+                              Secondary: <span className="font-medium text-zinc-700 dark:text-zinc-200">{slide.secondary_button_text}</span> ({slide.secondary_button_style === 'fill' ? 'Fill' : 'Outline'})
                             </span>
                           )}
                         </div>
@@ -1666,6 +1963,129 @@ export function AdminHeroSliderManager() {
                 placeholderText="e.g. Shop Collection"
               />
 
+              {/* Primary Button Styling Controls */}
+              <div className="p-3 bg-zinc-50 dark:bg-zinc-800/60 rounded-xl border border-zinc-200/80 dark:border-zinc-700/80 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    Primary Button Style
+                  </span>
+                  <div className="flex items-center gap-1 bg-zinc-200/80 dark:bg-zinc-700 p-0.5 rounded-lg text-xs">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingSlide({
+                          ...editingSlide,
+                          primary_button_style: 'fill',
+                          primaryButtonStyle: 'fill',
+                        })
+                      }
+                      className={`px-2.5 py-1 rounded cursor-pointer transition-colors ${
+                        (editingSlide.primary_button_style || editingSlide.primaryButtonStyle || 'fill') === 'fill'
+                          ? 'bg-white dark:bg-zinc-800 text-indigo-600 dark:text-indigo-400 font-medium shadow-2xs'
+                          : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Fill Color
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingSlide({
+                          ...editingSlide,
+                          primary_button_style: 'outline',
+                          primaryButtonStyle: 'outline',
+                        })
+                      }
+                      className={`px-2.5 py-1 rounded cursor-pointer transition-colors ${
+                        (editingSlide.primary_button_style || editingSlide.primaryButtonStyle) === 'outline'
+                          ? 'bg-white dark:bg-zinc-800 text-indigo-600 dark:text-indigo-400 font-medium shadow-2xs'
+                          : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Outline Only
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                      {(editingSlide.primary_button_style || editingSlide.primaryButtonStyle) === 'outline'
+                        ? 'Border Color'
+                        : 'Button Color'}
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="color"
+                        value={editingSlide.primary_button_color || editingSlide.primaryButtonColor || '#4f46e5'}
+                        onChange={(e) =>
+                          setEditingSlide({
+                            ...editingSlide,
+                            primary_button_color: e.target.value,
+                            primaryButtonColor: e.target.value,
+                          })
+                        }
+                        className="w-8 h-8 rounded cursor-pointer border border-zinc-300 dark:border-zinc-700 shrink-0"
+                      />
+                      <input
+                        type="text"
+                        placeholder="#4f46e5"
+                        value={editingSlide.primary_button_color || editingSlide.primaryButtonColor || ''}
+                        onChange={(e) =>
+                          setEditingSlide({
+                            ...editingSlide,
+                            primary_button_color: e.target.value,
+                            primaryButtonColor: e.target.value,
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                      Font / Text Color
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="color"
+                        value={
+                          editingSlide.primary_button_text_color ||
+                          editingSlide.primaryButtonTextColor ||
+                          ((editingSlide.primary_button_style || editingSlide.primaryButtonStyle) === 'outline' ? '#4f46e5' : '#ffffff')
+                        }
+                        onChange={(e) =>
+                          setEditingSlide({
+                            ...editingSlide,
+                            primary_button_text_color: e.target.value,
+                            primaryButtonTextColor: e.target.value,
+                          })
+                        }
+                        className="w-8 h-8 rounded cursor-pointer border border-zinc-300 dark:border-zinc-700 shrink-0"
+                      />
+                      <input
+                        type="text"
+                        placeholder={
+                          (editingSlide.primary_button_style || editingSlide.primaryButtonStyle) === 'outline'
+                            ? '#4f46e5'
+                            : '#ffffff'
+                        }
+                        value={editingSlide.primary_button_text_color || editingSlide.primaryButtonTextColor || ''}
+                        onChange={(e) =>
+                          setEditingSlide({
+                            ...editingSlide,
+                            primary_button_text_color: e.target.value,
+                            primaryButtonTextColor: e.target.value,
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
               {/* Secondary Smart CTA Selector */}
               <SmartCtaSelector
                 label="Secondary Action Button (Optional)"
@@ -1689,9 +2109,128 @@ export function AdminHeroSliderManager() {
                 placeholderText="e.g. Custom Services"
               />
 
+              {/* Secondary Button Styling Controls */}
+              <div className="p-3 bg-zinc-50 dark:bg-zinc-800/60 rounded-xl border border-zinc-200/80 dark:border-zinc-700/80 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    Secondary Button Style
+                  </span>
+                  <div className="flex items-center gap-1 bg-zinc-200/80 dark:bg-zinc-700 p-0.5 rounded-lg text-xs">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingSlide({
+                          ...editingSlide,
+                          secondary_button_style: 'fill',
+                          secondaryButtonStyle: 'fill',
+                        })
+                      }
+                      className={`px-2.5 py-1 rounded cursor-pointer transition-colors ${
+                        (editingSlide.secondary_button_style || editingSlide.secondaryButtonStyle) === 'fill'
+                          ? 'bg-white dark:bg-zinc-800 text-indigo-600 dark:text-indigo-400 font-medium shadow-2xs'
+                          : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Fill Color
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingSlide({
+                          ...editingSlide,
+                          secondary_button_style: 'outline',
+                          secondaryButtonStyle: 'outline',
+                        })
+                      }
+                      className={`px-2.5 py-1 rounded cursor-pointer transition-colors ${
+                        (editingSlide.secondary_button_style || editingSlide.secondaryButtonStyle || 'outline') === 'outline'
+                          ? 'bg-white dark:bg-zinc-800 text-indigo-600 dark:text-indigo-400 font-medium shadow-2xs'
+                          : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Outline Only
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                      {(editingSlide.secondary_button_style || editingSlide.secondaryButtonStyle) === 'fill'
+                        ? 'Button Color'
+                        : 'Border Color'}
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="color"
+                        value={editingSlide.secondary_button_color || editingSlide.secondaryButtonColor || '#ffffff'}
+                        onChange={(e) =>
+                          setEditingSlide({
+                            ...editingSlide,
+                            secondary_button_color: e.target.value,
+                            secondaryButtonColor: e.target.value,
+                          })
+                        }
+                        className="w-8 h-8 rounded cursor-pointer border border-zinc-300 dark:border-zinc-700 shrink-0"
+                      />
+                      <input
+                        type="text"
+                        placeholder="#ffffff"
+                        value={editingSlide.secondary_button_color || editingSlide.secondaryButtonColor || ''}
+                        onChange={(e) =>
+                          setEditingSlide({
+                            ...editingSlide,
+                            secondary_button_color: e.target.value,
+                            secondaryButtonColor: e.target.value,
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                      Font / Text Color
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="color"
+                        value={
+                          editingSlide.secondary_button_text_color ||
+                          editingSlide.secondaryButtonTextColor ||
+                          '#ffffff'
+                        }
+                        onChange={(e) =>
+                          setEditingSlide({
+                            ...editingSlide,
+                            secondary_button_text_color: e.target.value,
+                            secondaryButtonTextColor: e.target.value,
+                          })
+                        }
+                        className="w-8 h-8 rounded cursor-pointer border border-zinc-300 dark:border-zinc-700 shrink-0"
+                      />
+                      <input
+                        type="text"
+                        placeholder="#ffffff"
+                        value={editingSlide.secondary_button_text_color || editingSlide.secondaryButtonTextColor || ''}
+                        onChange={(e) =>
+                          setEditingSlide({
+                            ...editingSlide,
+                            secondary_button_text_color: e.target.value,
+                            secondaryButtonTextColor: e.target.value,
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
               {/* Text Color Picker */}
               <div>
-                <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                   Primary Text & Headline Color
                 </label>
                 <div className="flex items-center gap-3">
@@ -1737,13 +2276,13 @@ export function AdminHeroSliderManager() {
               {/* Right Column Product/Hero Cutout Image Dropzone */}
               <MediaDropzone
                 label="Product / Hero Cutout Image"
-                value={editingSlide.hero_image_url || editingSlide.hero_image || editingSlide.heroImage || editingSlide.imageUrl || ''}
+                value={editingSlide.hero_image_url ?? editingSlide.heroImage ?? editingSlide.hero_image ?? ''}
                 onChange={(val) =>
                   setEditingSlide({
                     ...editingSlide,
                     hero_image_url: val,
                     heroImage: val,
-                    imageUrl: val
+                    hero_image: val || null,
                   })
                 }
                 presetImages={PRESET_PRODUCT_IMAGES}
@@ -1755,16 +2294,22 @@ export function AdminHeroSliderManager() {
                 <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-2">
                   Background Style
                 </label>
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-3 gap-2.5">
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      const curBg = editingSlide.background_color || editingSlide.backgroundColor || editingSlide.bgColor || '#ffffff';
+                      const isLight = isLightColor(curBg);
                       setEditingSlide({
                         ...editingSlide,
                         background_type: 'color',
-                        backgroundType: 'color'
-                      })
-                    }
+                        backgroundType: 'color',
+                        overlay_enabled: false,
+                        overlayEnabled: false,
+                        text_color: isLight ? '#0f172a' : '#ffffff',
+                        textColor: isLight ? '#0f172a' : '#ffffff',
+                      });
+                    }}
                     className={`p-3 rounded-xl border text-left cursor-pointer transition-all ${
                       editingSlide.background_type === 'color' || !editingSlide.background_type
                         ? 'border-indigo-600 bg-indigo-50/60 dark:bg-indigo-950/40 shadow-xs'
@@ -1781,11 +2326,42 @@ export function AdminHeroSliderManager() {
 
                   <button
                     type="button"
+                    onClick={() => {
+                      const curGrad = editingSlide.background_gradient || editingSlide.backgroundGradient || 'linear-gradient(135deg, #ffffff 0%, #f1f5f9 100%)';
+                      const isLight = isGradientLight(curGrad);
+                      setEditingSlide({
+                        ...editingSlide,
+                        background_type: 'gradient',
+                        backgroundType: 'gradient',
+                        background_gradient: curGrad,
+                        backgroundGradient: curGrad,
+                        overlay_enabled: false,
+                        overlayEnabled: false,
+                        text_color: isLight ? '#0f172a' : '#ffffff',
+                        textColor: isLight ? '#0f172a' : '#ffffff',
+                      });
+                    }}
+                    className={`p-3 rounded-xl border text-left cursor-pointer transition-all ${
+                      editingSlide.background_type === 'gradient'
+                        ? 'border-indigo-600 bg-indigo-50/60 dark:bg-indigo-950/40 shadow-xs'
+                        : 'border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800/50'
+                    }`}
+                  >
+                    <div className="font-bold text-xs text-zinc-900 dark:text-white">
+                      Gradient
+                    </div>
+                    <div className="text-[11px] text-zinc-500 mt-0.5">
+                      Smooth multi-color blend
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() =>
                       setEditingSlide({
                         ...editingSlide,
                         background_type: 'image',
-                        backgroundType: 'image'
+                        backgroundType: 'image',
                       })
                     }
                     className={`p-3 rounded-xl border text-left cursor-pointer transition-all ${
@@ -1805,63 +2381,268 @@ export function AdminHeroSliderManager() {
               </div>
 
               {/* Solid Color Settings */}
-              {editingSlide.background_type !== 'image' && (
-                <div className="space-y-2">
-                  <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                    Background Color & Presets
-                  </label>
+              {(!editingSlide.background_type || editingSlide.background_type === 'color') && (
+                <div className="space-y-3 p-4 rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                      Solid Background Color
+                    </label>
+                    <span className="text-[11px] text-zinc-500">
+                      {isLightColor(editingSlide.background_color || editingSlide.backgroundColor || editingSlide.bgColor || '#ffffff')
+                        ? '☀️ Light Background (Dark text)'
+                        : '🌙 Dark Background (Light text)'}
+                    </span>
+                  </div>
                   <div className="flex items-center gap-3">
                     <input
                       type="color"
-                      value={editingSlide.background_color || editingSlide.backgroundColor || editingSlide.bgColor || '#0f172a'}
-                      onChange={(e) =>
+                      value={editingSlide.background_color || editingSlide.backgroundColor || editingSlide.bgColor || '#ffffff'}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const isLight = isLightColor(val);
                         setEditingSlide({
                           ...editingSlide,
-                          background_color: e.target.value,
-                          backgroundColor: e.target.value,
-                          bgColor: e.target.value
-                        })
-                      }
+                          background_color: val,
+                          backgroundColor: val,
+                          bgColor: val,
+                          text_color: isLight ? '#0f172a' : '#ffffff',
+                          textColor: isLight ? '#0f172a' : '#ffffff',
+                          overlay_enabled: false,
+                          overlayEnabled: false,
+                        });
+                      }}
                       className="w-9 h-9 rounded cursor-pointer border border-zinc-300 dark:border-zinc-700 shrink-0"
                     />
                     <input
                       type="text"
-                      value={editingSlide.background_color || editingSlide.backgroundColor || editingSlide.bgColor || '#0f172a'}
-                      onChange={(e) =>
+                      value={editingSlide.background_color || editingSlide.backgroundColor || editingSlide.bgColor || '#ffffff'}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const isLight = isLightColor(val);
                         setEditingSlide({
                           ...editingSlide,
-                          background_color: e.target.value,
-                          backgroundColor: e.target.value,
-                          bgColor: e.target.value
+                          background_color: val,
+                          backgroundColor: val,
+                          bgColor: val,
+                          text_color: isLight ? '#0f172a' : '#ffffff',
+                          textColor: isLight ? '#0f172a' : '#ffffff',
+                          overlay_enabled: false,
+                          overlayEnabled: false,
+                        });
+                      }}
+                      placeholder="#ffffff"
+                      className="w-28 px-3 py-1.5 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingSlide({
+                          ...editingSlide,
+                          background_color: '#ffffff',
+                          backgroundColor: '#ffffff',
+                          bgColor: '#ffffff',
+                          text_color: '#0f172a',
+                          textColor: '#0f172a',
+                          overlay_enabled: false,
+                          overlayEnabled: false,
                         })
                       }
-                      className="w-28 px-3 py-1.5 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-white"
-                    />
+                      className="px-2.5 py-1 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 cursor-pointer shadow-2xs"
+                    >
+                      Set Pure White (#ffffff)
+                    </button>
                   </div>
 
                   {/* Preset Swatches */}
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {PRESET_SOLID_PALETTES.map((palette) => (
-                      <button
-                        key={palette.name}
-                        type="button"
-                        onClick={() =>
-                          setEditingSlide({
-                            ...editingSlide,
-                            background_color: palette.bgColor,
-                            backgroundColor: palette.bgColor,
-                            bgColor: palette.bgColor,
-                            text_color: palette.textColor,
-                            textColor: palette.textColor
-                          })
-                        }
-                        className="px-2 py-1 rounded text-[11px] font-medium border border-zinc-200 dark:border-zinc-700 hover:opacity-80 flex items-center gap-1.5 cursor-pointer shadow-2xs"
-                        style={{ backgroundColor: palette.bgColor, color: palette.textColor }}
-                      >
-                        {palette.name}
-                      </button>
-                    ))}
+                  <div className="space-y-1.5 pt-1">
+                    <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-400">Curated Palettes</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {PRESET_SOLID_PALETTES.map((palette) => (
+                        <button
+                          key={palette.name}
+                          type="button"
+                          onClick={() =>
+                            setEditingSlide({
+                              ...editingSlide,
+                              background_type: 'color',
+                              backgroundType: 'color',
+                              background_color: palette.bgColor,
+                              backgroundColor: palette.bgColor,
+                              bgColor: palette.bgColor,
+                              text_color: palette.textColor,
+                              textColor: palette.textColor,
+                              overlay_enabled: false,
+                              overlayEnabled: false,
+                            })
+                          }
+                          className="px-2.5 py-1 rounded-md text-[11px] font-medium border border-zinc-200 dark:border-zinc-700 hover:opacity-85 flex items-center gap-1.5 cursor-pointer shadow-2xs transition-all"
+                          style={{ backgroundColor: palette.bgColor, color: palette.textColor }}
+                        >
+                          {palette.name}
+                        </button>
+                      ))}
+                    </div>
                   </div>
+                </div>
+              )}
+
+              {/* Gradient Settings */}
+              {editingSlide.background_type === 'gradient' && (
+                <div className="space-y-3.5 p-4 rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                      Gradient Background Customizer
+                    </label>
+                    <span className="text-[11px] text-zinc-500">
+                      {isGradientLight(editingSlide.background_gradient || editingSlide.backgroundGradient)
+                        ? '☀️ Light Gradient (Dark text)'
+                        : '🌙 Dark Gradient (Light text)'}
+                    </span>
+                  </div>
+
+                  {/* Curated Gradient Presets */}
+                  <div className="space-y-1.5">
+                    <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-400">Curated Gradient Presets</span>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {PRESET_GRADIENTS.map((p) => (
+                        <button
+                          key={p.name}
+                          type="button"
+                          onClick={() =>
+                            setEditingSlide({
+                              ...editingSlide,
+                              background_type: 'gradient',
+                              backgroundType: 'gradient',
+                              background_gradient: p.gradient,
+                              backgroundGradient: p.gradient,
+                              text_color: p.textColor,
+                              textColor: p.textColor,
+                              overlay_enabled: false,
+                              overlayEnabled: false,
+                            })
+                          }
+                          className="h-10 rounded-lg border border-zinc-200 dark:border-zinc-700 p-2 text-left cursor-pointer transition-all hover:scale-[1.02] shadow-2xs flex items-center justify-between overflow-hidden"
+                          style={{ background: p.gradient }}
+                        >
+                          <span
+                            className="text-[11px] font-medium truncate drop-shadow-xs"
+                            style={{ color: p.textColor }}
+                          >
+                            {p.name}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Gradient Builder: Start / End / Direction */}
+                  {(() => {
+                    const curGrad = editingSlide.background_gradient || editingSlide.backgroundGradient || 'linear-gradient(135deg, #ffffff 0%, #f1f5f9 100%)';
+                    const { startColor, endColor, direction } = parseGradientColors(curGrad);
+
+                    const updateGrad = (s: string, e: string, d: string) => {
+                      const newGrad = d.includes('circle')
+                        ? `radial-gradient(${d}, ${s} 0%, ${e} 100%)`
+                        : `linear-gradient(${d}, ${s} 0%, ${e} 100%)`;
+                      const isLight = isGradientLight(newGrad);
+                      setEditingSlide({
+                        ...editingSlide,
+                        background_type: 'gradient',
+                        backgroundType: 'gradient',
+                        background_gradient: newGrad,
+                        backgroundGradient: newGrad,
+                        text_color: isLight ? '#0f172a' : '#ffffff',
+                        textColor: isLight ? '#0f172a' : '#ffffff',
+                        overlay_enabled: false,
+                        overlayEnabled: false,
+                      });
+                    };
+
+                    return (
+                      <div className="space-y-3 pt-2 border-t border-zinc-200 dark:border-zinc-700">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          {/* Start Color */}
+                          <div>
+                            <label className="block text-[11px] text-zinc-500 mb-1">Start Color</label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="color"
+                                value={startColor}
+                                onChange={(e) => updateGrad(e.target.value, endColor, direction)}
+                                className="w-8 h-8 rounded cursor-pointer border border-zinc-300 dark:border-zinc-700 shrink-0"
+                              />
+                              <input
+                                type="text"
+                                value={startColor}
+                                onChange={(e) => updateGrad(e.target.value, endColor, direction)}
+                                className="w-full px-2.5 py-1 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white"
+                              />
+                            </div>
+                          </div>
+
+                          {/* End Color */}
+                          <div>
+                            <label className="block text-[11px] text-zinc-500 mb-1">End Color</label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="color"
+                                value={endColor}
+                                onChange={(e) => updateGrad(startColor, e.target.value, direction)}
+                                className="w-8 h-8 rounded cursor-pointer border border-zinc-300 dark:border-zinc-700 shrink-0"
+                              />
+                              <input
+                                type="text"
+                                value={endColor}
+                                onChange={(e) => updateGrad(startColor, e.target.value, direction)}
+                                className="w-full px-2.5 py-1 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white"
+                              />
+                            </div>
+                          </div>
+
+                          {/* Direction */}
+                          <div>
+                            <label className="block text-[11px] text-zinc-500 mb-1">Angle / Flow</label>
+                            <select
+                              value={direction}
+                              onChange={(e) => updateGrad(startColor, endColor, e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white cursor-pointer"
+                            >
+                              <option value="135deg">Diagonal (135°)</option>
+                              <option value="to right">Left to Right</option>
+                              <option value="to bottom">Top to Bottom</option>
+                              <option value="to top right">Bottom-Left to Top-Right</option>
+                              <option value="circle at center">Radial Glow</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Raw CSS Gradient String */}
+                        <div>
+                          <label className="block text-[11px] text-zinc-500 mb-1">Custom CSS Gradient Code</label>
+                          <input
+                            type="text"
+                            value={curGrad}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              const isLight = isGradientLight(val);
+                              setEditingSlide({
+                                ...editingSlide,
+                                background_type: 'gradient',
+                                backgroundType: 'gradient',
+                                background_gradient: val,
+                                backgroundGradient: val,
+                                text_color: isLight ? '#0f172a' : '#ffffff',
+                                textColor: isLight ? '#0f172a' : '#ffffff',
+                                overlay_enabled: false,
+                                overlayEnabled: false,
+                              });
+                            }}
+                            className="w-full px-3 py-1.5 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 
@@ -1870,14 +2651,22 @@ export function AdminHeroSliderManager() {
                 <MediaDropzone
                   label="Scenery Background Image"
                   value={editingSlide.background_image_url || editingSlide.backgroundImage || editingSlide.bgImageUrl || ''}
-                  onChange={(val) =>
+                  onChange={(val) => {
+                    const prevBg = editingSlide.background_image_url || editingSlide.backgroundImage || editingSlide.bgImageUrl || '';
+                    const curHero = editingSlide.hero_image_url || editingSlide.heroImage || editingSlide.hero_image || '';
+                    const shouldClearHero = Boolean(curHero && (curHero === val || (prevBg && curHero === prevBg)));
                     setEditingSlide({
                       ...editingSlide,
+                      background_type: 'image',
+                      backgroundType: 'image',
                       background_image_url: val,
                       backgroundImage: val,
-                      bgImageUrl: val
-                    })
-                  }
+                      bgImageUrl: val,
+                      ...(shouldClearHero
+                        ? { hero_image_url: '', heroImage: '', hero_image: null, imageUrl: '' }
+                        : {}),
+                    });
+                  }}
                   presetImages={PRESET_BG_IMAGES}
                   placeholder="https://images.unsplash.com/..."
                   helperText="High resolution scenery or architectural photo."

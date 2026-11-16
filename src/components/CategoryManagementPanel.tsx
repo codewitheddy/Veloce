@@ -222,7 +222,26 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
           const ctx = canvas.getContext('2d');
           if (ctx) {
             ctx.drawImage(img, 0, 0, w, h);
-            const optimizedData = canvas.toDataURL('image/jpeg', 0.85);
+            const isTransparentCandidate =
+              file.type === 'image/png' ||
+              file.type === 'image/webp' ||
+              file.type === 'image/gif' ||
+              file.type === 'image/svg+xml' ||
+              /\.(png|webp|gif|svg)$/i.test(file.name || '');
+
+            let optimizedData = '';
+            if (isTransparentCandidate) {
+              try {
+                optimizedData = canvas.toDataURL('image/webp', 0.85);
+                if (!optimizedData.startsWith('data:image/webp')) {
+                  optimizedData = canvas.toDataURL('image/png');
+                }
+              } catch {
+                optimizedData = canvas.toDataURL('image/png');
+              }
+            } else {
+              optimizedData = canvas.toDataURL('image/jpeg', 0.85);
+            }
             setFormImageUrl(optimizedData);
           } else {
             setFormImageUrl(rawData);
@@ -336,12 +355,13 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
     const trimmedSlug = (formSlug || generateSlug(trimmedName)).trim();
     const parentIdVal = formParentId ? formParentId : null;
 
-    // 1. Validation: Uniqueness check at parent level
+    // 1. Validation: Uniqueness check for name and URL slug
     const validation = validateCategoryUniqueness(
       categories,
       trimmedName,
       parentIdVal,
-      editingCategory?.id
+      editingCategory?.id,
+      trimmedSlug
     );
     if (!validation.isValid) {
       setFormError(validation.errorMessage || 'Invalid category name.');
@@ -489,8 +509,20 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
   };
 
   const performDirectDeletion = (catId: string, catName: string) => {
-    const updatedList = categories.filter((c) => c.id !== catId);
+    const descendantIds = [catId, ...getAllDescendantCategoryIds(categories, catId)];
+    const toDeleteCats = categories.filter((c) => descendantIds.includes(c.id));
+    const toDeleteNames = toDeleteCats.map((c) => c.name);
+    const toDeleteSlugs = toDeleteCats.map((c) => c.slug).filter(Boolean);
+
+    const updatedList = categories.filter((c) => !descendantIds.includes(c.id));
     updateCategoriesAndPersist(updatedList);
+    categoriesApi.bulkAction({
+      category_ids: descendantIds,
+      category_names: toDeleteNames,
+      category_slugs: toDeleteSlugs,
+      action: 'delete',
+      resolution_mode: 'cascade',
+    }).catch(() => {});
     categoriesApi.deleteCategory(catId).catch((err) => {
       console.warn('[CategoryManagementPanel] Backend delete failed:', err);
     });
@@ -537,6 +569,8 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
         updatedCategories = updatedCategories.filter((c) => c.id !== category.id);
         categoriesApi.bulkAction({
           category_ids: [category.id],
+          category_names: [category.name],
+          category_slugs: category.slug ? [category.slug] : [],
           action: 'delete',
           resolution_mode: 'reassign',
           target_parent_id: targetParentId || null,
@@ -556,6 +590,8 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
         );
         categoriesApi.bulkAction({
           category_ids: [category.id],
+          category_names: [category.name],
+          category_slugs: category.slug ? [category.slug] : [],
           action: 'status_inactive',
           status: 'Inactive',
         }).catch(() => {});
@@ -572,6 +608,9 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
       updateCategoriesAndPersist(updatedCategories);
     } else if (resolutionMode === 'cascade') {
       const descendantIds = [category.id, ...getAllDescendantCategoryIds(categories, category.id)];
+      const toDeleteCats = categories.filter((c) => descendantIds.includes(c.id));
+      const toDeleteNames = toDeleteCats.map((c) => c.name);
+      const toDeleteSlugs = toDeleteCats.map((c) => c.slug).filter(Boolean);
 
       if (actionType === 'delete') {
         const updatedCategories = categories.filter((c) => !descendantIds.includes(c.id));
@@ -581,7 +620,9 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
           });
         }
         categoriesApi.bulkAction({
-          category_ids: [category.id],
+          category_ids: descendantIds,
+          category_names: toDeleteNames,
+          category_slugs: toDeleteSlugs,
           action: 'delete',
           resolution_mode: 'cascade',
         }).catch(() => {});
@@ -712,7 +753,7 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
   // Open Bulk Delete Modal with Cascade Warning analysis
   const handleOpenBulkDeleteModal = () => {
     if (selectedIds.length === 0) return;
-    setBulkDeleteResolutionMode('reassign');
+    setBulkDeleteResolutionMode('cascade');
     setBulkDeleteTargetParentId('');
     setIsBulkDeleteModalOpen(true);
   };
@@ -724,6 +765,7 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
     const targetIds = [...selectedIds];
     const selectedCategories = categories.filter((c) => targetIds.includes(c.id));
     const selectedNames = selectedCategories.map((c) => c.name);
+    const selectedSlugs = selectedCategories.map((c) => c.slug).filter(Boolean);
 
     if (bulkDeleteResolutionMode === 'reassign') {
       const targetCat = categories.find((c) => c.id === bulkDeleteTargetParentId);
@@ -755,6 +797,8 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
 
       categoriesApi.bulkAction({
         category_ids: targetIds,
+        category_names: selectedNames,
+        category_slugs: selectedSlugs,
         action: 'delete',
         resolution_mode: 'reassign',
         target_parent_id: targetParentVal,
@@ -782,6 +826,7 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
       const toDeleteArray = Array.from(allToDeleteIds);
       const toDeleteCategoryObjects = categories.filter((c) => toDeleteArray.includes(c.id));
       const toDeleteNames = toDeleteCategoryObjects.map((c) => c.name);
+      const toDeleteSlugs = toDeleteCategoryObjects.map((c) => c.slug).filter(Boolean);
 
       const updatedCategories = categories.filter((c) => !allToDeleteIds.has(c.id));
 
@@ -794,7 +839,9 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
       }
 
       categoriesApi.bulkAction({
-        category_ids: targetIds,
+        category_ids: toDeleteArray,
+        category_names: toDeleteNames,
+        category_slugs: toDeleteSlugs,
         action: 'delete',
         resolution_mode: 'cascade',
       }).catch((err) => {
@@ -1144,35 +1191,35 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
           {/* Bulk Actions Banner */}
           {selectedIds.length > 0 && (
             <div className="px-6 py-3 bg-indigo-50/90 border-b border-indigo-100 flex flex-wrap items-center justify-between gap-3 animate-in fade-in duration-150">
-              <span className="text-xs font-bold text-indigo-900 font-mono">
+              <span className="text-xs font-medium text-indigo-900 font-mono">
                 ⚡ {selectedIds.length} category(ies) selected
               </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => handleBulkStatusChange('Active')}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer shadow-2xs"
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-xs cursor-pointer shadow-2xs"
                 >
                   Mark Active
                 </button>
                 <button
                   type="button"
                   onClick={() => handleBulkStatusChange('Inactive')}
-                  className="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-800 text-white font-bold text-xs cursor-pointer shadow-2xs"
+                  className="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-800 text-white font-medium text-xs cursor-pointer shadow-2xs"
                 >
                   Mark Inactive
                 </button>
                 <button
                   type="button"
                   onClick={() => setIsBulkReparentOpen(true)}
-                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs cursor-pointer shadow-2xs"
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs cursor-pointer shadow-2xs"
                 >
                   Move Parent
                 </button>
                 <button
                   type="button"
                   onClick={handleOpenBulkDeleteModal}
-                  className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs cursor-pointer shadow-2xs"
+                  className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-medium text-xs cursor-pointer shadow-2xs"
                 >
                   Delete Selected
                 </button>
@@ -1997,18 +2044,18 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
                   <ShieldAlert className="h-6 w-6" />
                 </div>
                 <div>
-                  <h3 className="font-display font-bold text-base text-slate-900 dark:text-white">
+                  <h3 className="font-display font-medium text-base text-slate-900 dark:text-white">
                     Bulk Category Deletion & Cascade Warning
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-                    You are about to delete <strong className="text-rose-700 dark:text-rose-300 font-bold">{selectedIds.length} selected category(ies)</strong>.
+                    You are about to delete <strong className="text-rose-700 dark:text-rose-300 font-medium">{selectedIds.length} selected category(ies)</strong>.
                   </p>
                 </div>
               </div>
 
               {/* Cascade Impact Assessment Card */}
               <div className="p-4 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 space-y-2">
-                <div className="flex items-center justify-between font-bold">
+                <div className="flex items-center justify-between font-medium">
                   <span>⚠️ Dependency Impact Analysis:</span>
                   <span className="font-mono text-[10.5px] bg-amber-200/70 dark:bg-amber-900/60 px-2 py-0.5 rounded text-amber-950 dark:text-amber-200">
                     {selectedIds.length} Root Items
@@ -2016,11 +2063,11 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
                 </div>
                 <div className="grid grid-cols-2 gap-2 pt-1 font-mono text-[11px]">
                   <div className="p-2 rounded bg-white/80 dark:bg-slate-800/80 border border-amber-200/80 dark:border-amber-800/80">
-                    <span className="block text-slate-500 dark:text-slate-400 text-[10px] uppercase font-bold">Unselected Child Subcategories</span>
+                    <span className="block text-slate-500 dark:text-slate-400 text-[10px] uppercase font-medium">Unselected Child Subcategories</span>
                     <strong className="text-amber-900 dark:text-amber-200 text-sm">{unselectedDescendantIds.size}</strong> affected
                   </div>
                   <div className="p-2 rounded bg-white/80 dark:bg-slate-800/80 border border-amber-200/80 dark:border-amber-800/80">
-                    <span className="block text-slate-500 dark:text-slate-400 text-[10px] uppercase font-bold">Assigned Products</span>
+                    <span className="block text-slate-500 dark:text-slate-400 text-[10px] uppercase font-medium">Assigned Products</span>
                     <strong className="text-amber-900 dark:text-amber-200 text-sm">{affectedProducts.length}</strong> products
                   </div>
                 </div>
@@ -2028,7 +2075,7 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
 
               {/* Resolution Options */}
               <div className="space-y-3 text-xs">
-                <label className="block font-bold text-slate-800 dark:text-slate-200 uppercase font-mono">
+                <label className="block font-medium text-slate-800 dark:text-slate-200 uppercase font-mono">
                   Select Resolution Action:
                 </label>
 
@@ -2048,15 +2095,15 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
                     className="mt-0.5 text-indigo-600 focus:ring-indigo-500"
                   />
                   <div className="space-y-1 flex-1">
-                    <span className="font-bold text-slate-900 dark:text-white block">Reassign Subcategories & Products</span>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    <span className="font-medium text-slate-900 dark:text-white block">Reassign Subcategories & Products</span>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 font-normal">
                       Preserve child subcategories and move assigned products to a destination category.
                     </p>
                     {bulkDeleteResolutionMode === 'reassign' && (
                       <select
                         value={bulkDeleteTargetParentId}
                         onChange={(e) => setBulkDeleteTargetParentId(e.target.value)}
-                        className="mt-2 w-full h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold bg-white dark:bg-slate-800 text-slate-900 dark:text-white cursor-pointer"
+                        className="mt-2 w-full h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium bg-white dark:bg-slate-800 text-slate-900 dark:text-white cursor-pointer"
                       >
                         <option value="">-- Reassign to Root / Uncategorized --</option>
                         {categories
@@ -2087,10 +2134,10 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
                     className="mt-0.5 text-rose-600 focus:ring-rose-500"
                   />
                   <div>
-                    <span className="font-bold text-slate-900 dark:text-white block">
+                    <span className="font-medium text-slate-900 dark:text-white block">
                       Cascade Delete All Subcategories
                     </span>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 font-normal">
                       Permanently delete selected categories AND all {unselectedDescendantIds.size} child subcategories. Products will be unassigned to "Uncategorized".
                     </p>
                   </div>
@@ -2101,14 +2148,14 @@ export const CategoryManagementPanel: React.FC<CategoryManagementPanelProps> = (
                 <button
                   type="button"
                   onClick={() => setIsBulkDeleteModalOpen(false)}
-                  className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
                   onClick={handleConfirmBulkDelete}
-                  className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer shadow-2xs"
+                  className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-medium cursor-pointer shadow-2xs"
                 >
                   Confirm Bulk Deletion
                 </button>
