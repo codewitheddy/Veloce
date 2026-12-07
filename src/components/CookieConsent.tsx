@@ -5,6 +5,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { Shield, Settings, X, Check, Eye, Lock, Sliders, AlertTriangle } from 'lucide-react';
+import { applyTrackingConsent } from '../lib/analytics';
 
 export interface CookiePreferences {
   essential: boolean;
@@ -35,12 +36,14 @@ export default function CookieConsent({ forceOpen = false, onCloseForceOpen }: C
       try {
         const parsed = JSON.parse(savedConsent);
         if (parsed && typeof parsed.preferences === 'object') {
-          setPrefs({
+          const loadedPrefs = {
             essential: true,
             analytics: !!parsed.preferences.analytics,
             marketing: !!parsed.preferences.marketing,
             personalization: !!parsed.preferences.personalization,
-          });
+          };
+          setPrefs(loadedPrefs);
+          applyTrackingConsent(loadedPrefs);
           setShowBanner(false);
           return;
         }
@@ -79,6 +82,7 @@ export default function CookieConsent({ forceOpen = false, onCloseForceOpen }: C
       // ignore
     }
     setPrefs(updatedPrefs);
+    applyTrackingConsent(updatedPrefs);
     setShowBanner(false);
     setShowModal(false);
     if (onCloseForceOpen) onCloseForceOpen();

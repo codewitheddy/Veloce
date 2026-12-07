@@ -1,645 +1,333 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
+ * 
+ * Primary Products Router
  */
 
-import { Router, Request, Response } from 'express';
+import crypto from 'crypto';
+import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import {
-  getAllSqliteCategories,
-  saveSqliteCategories,
-  syncSqliteCategories,
-  pullSyncDataSqlite,
-  pushSyncDataSqlite,
-  getSqliteDb,
-  saveSqliteDb,
-  getSqliteInventoryAuditLogs,
-  addSqliteInventoryAuditLog,
-  getSqliteReviewsByProduct,
-  deleteSqliteProduct,
-  deleteSqliteProductsBulk,
-  deleteSqliteCategory,
-  deleteSqliteCategoriesBulk,
-  updateSqliteCategoriesBulk,
   getMysqlProducts,
+  getMysqlProductById,
   saveMysqlProduct,
+  deleteMysqlProduct,
+  getMysqlCategories,
   getMysqlReviewsByProduct,
   getMysqlProductReviewsSummary,
-  normalizeImageUrl,
-  dedupeUrls,
+  getDbPool,
 } from '../../src/lib/mysql-db';
-import { requireAdmin } from '../middleware/auth';
+import { requireAdmin, optionalAuth } from '../middleware/auth';
 import { cartStreamManager } from '../services/cartStream';
+
+// Domain types & utility imports
+import type { Product, ProductOption, ProductVariant, PublicProduct } from '../types/product';
+import {
+  parseBool,
+  parseJsonArray,
+  parseJsonObject,
+  pickFirst,
+  dedupeUrls,
+  isValidImageUrl,
+  sanitizeRichText,
+  sanitizeCategorySlug,
+  hasParentCycle,
+  detectTreeCycle,
+  toPublicProduct,
+} from '../utils/product-utils';
+import {
+  loadProductsCache,
+  normalizeProduct,
+  normalizeProductVariants,
+  getCachedProduct,
+  getAllCachedProducts,
+  setCachedProduct,
+  deleteCachedProduct,
+  invalidateProductCache,
+  persistProductsCache,
+} from '../services/productCache';
+import { invalidateSeoCache } from '../services/seoCache';
+
+// Subrouters
+import categoriesRouter from './categories';
+import inventoryRouter from './inventory';
+
+// Re-export helpers, cache, and types for backwards-compatibility with existing tests and scripts
+export type {
+  Product,
+  ProductOption,
+  ProductVariant,
+  PublicProduct,
+};
+export {
+  parseBool,
+  parseJsonArray,
+  parseJsonObject,
+  pickFirst,
+  dedupeUrls,
+  isValidImageUrl,
+  sanitizeRichText,
+  sanitizeCategorySlug,
+  hasParentCycle,
+  detectTreeCycle,
+  toPublicProduct,
+  loadProductsCache,
+  normalizeProduct,
+  normalizeProductVariants,
+  getCachedProduct,
+  getAllCachedProducts,
+  setCachedProduct,
+  deleteCachedProduct,
+  invalidateProductCache,
+  persistProductsCache,
+};
 
 const router = Router();
 
-// In-Memory cache for low-latency storefront queries, synchronized with MySQL
-let productsCache: any[] = [];
-let isCacheLoaded = false;
+// ==========================================
+// Async Handler & Error Handling
+// ==========================================
+type AsyncRequestHandler = (req: Request, res: Response, next: NextFunction) => Promise<unknown>;
 
-export async function loadProductsCache(force: boolean = false): Promise<any[]> {
-  if (isCacheLoaded && !force && productsCache.length > 0) {
-    return productsCache;
-  }
-  try {
-    const products = await getMysqlProducts();
-    if (products && Array.isArray(products)) {
-      productsCache = products;
-      isCacheLoaded = true;
-
-      // Auto-repair any accidental leading character cutoff in descriptions or phantom apparel options on food/pepero
-      for (const p of productsCache) {
-        let modified = false;
-
-        const pCat = String(p.category || '').toLowerCase();
-        const pName = String(p.name || '').toLowerCase();
-        const isFoodOrBeverage = pCat.includes('food') || pCat.includes('beverage') || pCat.includes('drink') || pCat.includes('snack') || pCat.includes('grocery') || pName.includes('pepero');
-
-        const matrix = Array.isArray(p.variantMatrix || p.variant_matrix) ? (p.variantMatrix || p.variant_matrix) : [];
-        const hasRealMatrix = matrix.length > 0 && matrix.some((v: any) => v && v.attributes && Object.keys(v.attributes).length > 0);
-
-        if (isFoodOrBeverage && !hasRealMatrix) {
-          if (p.hasVariants || p.has_variants || (Array.isArray(p.options) && p.options.length > 0) || (Array.isArray(p.variations) && p.variations.length > 0) || (Array.isArray(p.availableSizes) && p.availableSizes.length > 0) || (Array.isArray(p.colorOptions) && p.colorOptions.length > 0) || p.hasSizeGuide || p.sizeGuide) {
-            p.hasVariants = false;
-            p.has_variants = false;
-            p.options = [];
-            p.variations = [];
-            p.variantMatrix = [];
-            p.variant_matrix = [];
-            p.variants = [];
-            p.availableSizes = [];
-            p.available_sizes = [];
-            p.colorOptions = [];
-            p.color_options = [];
-            p.colorImages = {};
-            p.color_images = {};
-            p.hasSizeGuide = false;
-            p.has_size_guide = false;
-            p.sizeGuide = '';
-            p.sizeGuideType = undefined;
-            modified = true;
-          }
-        } else if (p.hasVariants === false || p.has_variants === false || p.hasVariants === 0 || p.has_variants === 0) {
-          if (!hasRealMatrix && ((Array.isArray(p.options) && p.options.length > 0) || (Array.isArray(p.variations) && p.variations.length > 0))) {
-            p.options = [];
-            p.variations = [];
-            modified = true;
-          }
-        }
-
-        if (typeof p.detailedDescription === 'string' && p.detailedDescription.includes('amper your skin')) {
-          p.detailedDescription = p.detailedDescription.replace(/\bamper your skin\b/gi, 'Pamper your skin');
-          modified = true;
-        }
-        if (typeof p.description === 'string' && p.description.includes('amper your skin')) {
-          p.description = p.description.replace(/\bamper your skin\b/gi, 'Pamper your skin');
-          modified = true;
-        }
-
-        // Auto-deduplicate product images so single-image items never duplicate on storefront
-        if (Array.isArray(p.images) || p.imageUrl || p.image_url) {
-          const rawImgs = Array.isArray(p.images)
-            ? p.images
-            : (typeof p.images === 'string' && p.images.trim().startsWith('[')
-                ? (() => { try { return JSON.parse(p.images); } catch { return []; } })()
-                : []);
-          const primary = p.imageUrl || p.image_url || rawImgs[0] || '';
-          const cleaned = dedupeUrls([primary, ...rawImgs]);
-          if (!Array.isArray(p.images) || cleaned.length !== p.images.length || cleaned.some((u, i) => u !== p.images[i])) {
-            p.images = cleaned;
-            p.gallery_images = cleaned;
-            if (primary) {
-              p.imageUrl = primary;
-              p.image_url = primary;
-            }
-            modified = true;
-          }
-        }
-        if (modified && p.id) {
-          saveMysqlProduct(p).catch((err: any) => console.warn('[Products Router] Error auto-updating product:', err));
-        }
-      }
-    }
-  } catch (err) {
-    console.warn('[Products Router] Error loading products from MySQL:', err);
-  }
-  return productsCache;
-}
-
-export async function persistProductsCache(): Promise<void> {
-  try {
-    for (const p of productsCache) {
-      if (p.id) {
-        await saveMysqlProduct(p);
-      }
-    }
-  } catch (err) {
-    console.error('[Products Router] Failed to persist products cache:', err);
-  }
-}
-
-export function normalizeProductVariants(p: any): any {
-  if (!p) return p;
-  const pCat = String(p.category || '').toLowerCase();
-  const pName = String(p.name || '').toLowerCase();
-  const isFoodOrBeverage = pCat.includes('food') || pCat.includes('beverage') || pCat.includes('drink') || pCat.includes('snack') || pCat.includes('grocery') || pName.includes('pepero');
-
-  let opts = Array.isArray(p.options)
-    ? p.options
-    : typeof p.options === 'string' && p.options.trim().startsWith('[')
-      ? (() => { try { return JSON.parse(p.options); } catch { return []; } })()
-      : [];
-  const matrix = Array.isArray(p.variantMatrix || p.variant_matrix)
-    ? p.variantMatrix || p.variant_matrix
-    : typeof (p.variantMatrix || p.variant_matrix) === 'string' && (p.variantMatrix || p.variant_matrix).trim().startsWith('[')
-      ? (() => { try { return JSON.parse(p.variantMatrix || p.variant_matrix); } catch { return []; } })()
-      : [];
-  const vars = Array.isArray(p.variants)
-    ? p.variants
-    : typeof p.variants === 'string' && p.variants.trim().startsWith('[')
-      ? (() => { try { return JSON.parse(p.variants); } catch { return []; } })()
-      : [];
-  const variations = Array.isArray(p.variations)
-    ? p.variations
-    : typeof p.variations === 'string' && p.variations.trim().startsWith('[')
-      ? (() => { try { return JSON.parse(p.variations); } catch { return []; } })()
-      : [];
-  let availSizes = Array.isArray(p.availableSizes || p.available_sizes)
-    ? p.availableSizes || p.available_sizes
-    : typeof (p.availableSizes || p.available_sizes) === 'string' && (p.availableSizes || p.available_sizes).trim().startsWith('[')
-      ? (() => { try { return JSON.parse(p.availableSizes || p.available_sizes); } catch { return []; } })()
-      : [];
-  let colorOpts = Array.isArray(p.colorOptions || p.color_options)
-    ? p.colorOptions || p.color_options
-    : typeof (p.colorOptions || p.color_options) === 'string' && (p.colorOptions || p.color_options).trim().startsWith('[')
-      ? (() => { try { return JSON.parse(p.colorOptions || p.color_options); } catch { return []; } })()
-      : [];
-  const colorImgs = (p.colorImages || p.color_images) && typeof (p.colorImages || p.color_images) === 'object'
-    ? p.colorImages || p.color_images
-    : typeof (p.colorImages || p.color_images) === 'string' && (p.colorImages || p.color_images).trim().startsWith('{')
-      ? (() => { try { return JSON.parse(p.colorImages || p.color_images); } catch { return {}; } })()
-      : {};
-
-  if (isFoodOrBeverage) {
-    availSizes = [];
-    colorOpts = [];
-  }
-
-  const hasRealMatrix = matrix.length > 0 && matrix.some((v: any) => v && v.attributes && Object.keys(v.attributes).length > 0);
-
-  if (opts.length === 0 && variations.length > 0 && (!isFoodOrBeverage || hasRealMatrix)) {
-    opts = variations
-      .filter((v: any) => v && v.name && Array.isArray(v.options) && v.options.length > 0)
-      .map((v: any, idx: number) => ({
-        id: `opt-${idx}`,
-        name: v.name,
-        position: idx,
-        values: v.options.map((val: any, vIdx: number) => ({
-          id: `val-${idx}-${vIdx}`,
-          name: typeof val === 'string' ? val : String(val.name || val),
-          position: vIdx,
-        })),
-      }));
-  }
-
-  const explicitFalse = Boolean(
-    p.hasVariants === false ||
-    p.has_variants === false ||
-    p.hasVariants === 0 ||
-    p.has_variants === 0 ||
-    p.hasVariants === 'false' ||
-    p.has_variants === 'false'
-  );
-
-  let hasVar = false;
-  if (explicitFalse) {
-    hasVar = hasRealMatrix;
-  } else if (isFoodOrBeverage) {
-    hasVar = hasRealMatrix;
-  } else {
-    hasVar = Boolean(
-      hasRealMatrix ||
-      opts.length > 0 ||
-      matrix.length > 0 ||
-      vars.length > 0 ||
-      variations.some((v: any) => v && Array.isArray(v.options) && v.options.length > 0) ||
-      p.hasVariants === true ||
-      p.has_variants === true ||
-      p.hasVariants === 1 ||
-      p.has_variants === 1 ||
-      p.hasVariants === 'true' ||
-      p.has_variants === 'true'
-    );
-  }
-
-  if (!hasVar) {
-    opts = [];
-  }
-
-  const rawImages = Array.isArray(p.images)
-    ? p.images
-    : typeof p.images === 'string' && p.images.trim().startsWith('[')
-      ? (() => { try { return JSON.parse(p.images); } catch { return []; } })()
-      : typeof p.images === 'string' && p.images.trim()
-        ? [p.images.trim()]
-        : [];
-  const primaryImg = p.imageUrl || p.image_url || rawImages[0] || '';
-  const cleanImages = dedupeUrls([primaryImg, ...rawImages]);
-
-  return {
-    ...p,
-    imageUrl: primaryImg || cleanImages[0] || '',
-    image_url: primaryImg || cleanImages[0] || '',
-    images: cleanImages,
-    gallery_images: cleanImages,
-    hasVariants: hasVar,
-    has_variants: hasVar,
-    hasSizeGuide: (() => {
-      if (isFoodOrBeverage) return false;
-      const explicitFalse =
-        p.hasSizeGuide === false ||
-        p.has_size_guide === false ||
-        p.hasSizeGuide === 0 ||
-        p.has_size_guide === 0 ||
-        p.hasSizeGuide === 'false' ||
-        p.has_size_guide === 'false' ||
-        p.hasSizeGuide === '0' ||
-        p.has_size_guide === '0';
-      if (explicitFalse) return false;
-      return Boolean(
-        p.hasSizeGuide === true ||
-        p.has_size_guide === true ||
-        p.hasSizeGuide === 1 ||
-        p.has_size_guide === 1 ||
-        p.hasSizeGuide === '1' ||
-        p.has_size_guide === '1'
-      );
-    })(),
-    has_size_guide: (() => {
-      if (isFoodOrBeverage) return false;
-      const explicitFalse =
-        p.hasSizeGuide === false ||
-        p.has_size_guide === false ||
-        p.hasSizeGuide === 0 ||
-        p.has_size_guide === 0 ||
-        p.hasSizeGuide === 'false' ||
-        p.has_size_guide === 'false' ||
-        p.hasSizeGuide === '0' ||
-        p.has_size_guide === '0';
-      if (explicitFalse) return false;
-      return Boolean(
-        p.hasSizeGuide === true ||
-        p.has_size_guide === true ||
-        p.hasSizeGuide === 1 ||
-        p.has_size_guide === 1 ||
-        p.hasSizeGuide === '1' ||
-        p.has_size_guide === '1'
-      );
-    })(),
-    sizeGuideType: isFoodOrBeverage ? undefined : (p.sizeGuideType || p.size_guide_type || 'custom_women'),
-    size_guide_type: isFoodOrBeverage ? undefined : (p.sizeGuideType || p.size_guide_type || 'custom_women'),
-    sizeGuide: isFoodOrBeverage ? '' : (p.sizeGuide || p.size_guide || ''),
-    size_guide: isFoodOrBeverage ? '' : (p.sizeGuide || p.size_guide || ''),
-    material: p.material || '',
-    careInstructions: p.careInstructions || p.care_instructions || '',
-    care_instructions: p.careInstructions || p.care_instructions || '',
-    options: opts,
-    variantMatrix: matrix,
-    variant_matrix: matrix,
-    variants: vars,
-    variations: variations,
-    availableSizes: availSizes,
-    available_sizes: availSizes,
-    colorOptions: colorOpts,
-    color_options: colorOpts,
-    colorImages: colorImgs,
-    color_images: colorImgs,
+export const asyncHandler = (fn: AsyncRequestHandler) => {
+  return (req: Request, res: Response, next: NextFunction) => {
+    Promise.resolve(fn(req, res, next)).catch(next);
   };
-}
+};
 
 // ==========================================
-// Category Endpoints
+// Zod Schemas for Product Validation
 // ==========================================
-router.get(['/categories', '/categories/'], async (_req: Request, res: Response) => {
-  try {
-    const cats = await getAllSqliteCategories();
-    res.json(cats);
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to fetch categories.';
-    res.status(500).json({ success: false, error: message });
-  }
+const productStatusEnum = z.enum(['Active', 'Inactive', 'Draft', 'Archived', 'Out of Stock']);
+
+export const createProductSchema = z.object({
+  name: z.string().trim().min(1, 'Product name is required').max(255),
+  sku: z.string().trim().max(100).optional().nullable(),
+  brand: z.string().trim().max(100).optional().nullable(),
+  countryOfOrigin: z.string().trim().max(100).optional().nullable(),
+  country_of_origin: z.string().trim().max(100).optional().nullable(),
+  description: z.string().optional().nullable(),
+  shortDescription: z.string().optional().nullable(),
+  short_description: z.string().optional().nullable(),
+  detailedDescription: z.string().optional().nullable(),
+  detailed_description: z.string().optional().nullable(),
+  features: z.union([z.array(z.string()), z.string()]).optional().nullable(),
+  specifications: z.union([z.array(z.any()), z.string()]).optional().nullable(),
+  specs: z.union([z.array(z.any()), z.string()]).optional().nullable(),
+  whatsInTheBox: z.string().optional().nullable(),
+  price: z.coerce.number({ message: 'Price must be a valid number' }).finite('Price must be finite').min(0, 'Price must be non-negative'),
+  basePrice: z.coerce.number().finite().min(0).optional().nullable(),
+  originalPrice: z.coerce.number().finite().min(0).optional().nullable(),
+  original_price: z.coerce.number().finite().min(0).optional().nullable(),
+  compareAtPrice: z.coerce.number().finite().min(0).optional().nullable(),
+  compare_at_price: z.coerce.number().finite().min(0).optional().nullable(),
+  previousPrice: z.coerce.number().finite().min(0).optional().nullable(),
+  costPrice: z.coerce.number().finite().min(0).optional().nullable(),
+  cost_price: z.coerce.number().finite().min(0).optional().nullable(),
+  category: z.string().trim().max(100).optional().nullable(),
+  subcategoryId: z.string().trim().max(100).optional().nullable(),
+  type: z.string().trim().max(50).optional().nullable(),
+  status: productStatusEnum.optional().default('Active'),
+  imageUrl: z.string().max(2048).optional().nullable(),
+  image_url: z.string().max(2048).optional().nullable(),
+  images: z.union([z.array(z.string().max(2048)).max(50, 'Cannot exceed 50 images'), z.string()]).optional().nullable(),
+  gallery_images: z.union([z.array(z.string().max(2048)).max(50, 'Cannot exceed 50 images'), z.string()]).optional().nullable(),
+  stock: z.coerce.number().int('Stock must be an integer').finite().min(0, 'Stock cannot be negative').optional().default(10),
+  lowStockThreshold: z.coerce.number().int().finite().min(0).optional().nullable(),
+  low_stock_threshold: z.coerce.number().int().finite().min(0).optional().nullable(),
+  track_stock: z.union([z.boolean(), z.coerce.number(), z.string()]).optional().nullable(),
+  is_featured: z.union([z.boolean(), z.coerce.number(), z.string()]).optional().nullable(),
+  isFeatured: z.union([z.boolean(), z.coerce.number(), z.string()]).optional().nullable(),
+  tags: z.union([z.string(), z.array(z.string())]).optional().nullable(),
+  has_size_guide: z.union([z.boolean(), z.coerce.number(), z.string()]).optional().nullable(),
+  hasSizeGuide: z.union([z.boolean(), z.coerce.number(), z.string()]).optional().nullable(),
+  size_guide_type: z.string().trim().max(100).optional().nullable(),
+  sizeGuideType: z.string().trim().max(100).optional().nullable(),
+  size_guide: z.string().optional().nullable(),
+  sizeGuide: z.string().optional().nullable(),
+  available_sizes: z.array(z.string()).optional().nullable(),
+  availableSizes: z.array(z.string()).optional().nullable(),
+  color_options: z.array(z.any()).optional().nullable(),
+  colorOptions: z.array(z.any()).optional().nullable(),
+  material: z.string().trim().max(100).optional().nullable(),
+  care_instructions: z.string().optional().nullable(),
+  careInstructions: z.string().optional().nullable(),
+  has_variants: z.union([z.boolean(), z.coerce.number(), z.string()]).optional().nullable(),
+  hasVariants: z.union([z.boolean(), z.coerce.number(), z.string()]).optional().nullable(),
+  options: z.array(z.any()).optional().nullable(),
+  color_images: z.union([z.record(z.string(), z.any()), z.string()]).optional().nullable(),
+  colorImages: z.union([z.record(z.string(), z.any()), z.string()]).optional().nullable(),
+  variations: z.array(z.any()).optional().nullable(),
+  variant_matrix: z.array(z.any()).optional().nullable(),
+  variantMatrix: z.array(z.any()).optional().nullable(),
+  variants: z.array(z.any()).optional().nullable(),
+  unit_measurement: z.string().trim().max(50).optional().nullable(),
+  unitMeasurement: z.string().trim().max(50).optional().nullable(),
+  unit_value: z.union([z.number(), z.string()]).optional().nullable(),
+  unitValue: z.union([z.number(), z.string()]).optional().nullable(),
+  weight: z.union([z.number(), z.string()]).optional().nullable(),
+  length: z.union([z.number(), z.string()]).optional().nullable(),
+}).strip();
+
+export const updateProductSchema = createProductSchema.partial();
+
+export const bulkActionSchema = z.object({
+  product_ids: z.array(z.string().trim().min(1, 'Product ID cannot be empty'))
+    .min(1, 'product_ids array required and cannot be empty')
+    .max(500, 'Cannot exceed 500 product IDs in a single bulk action'),
+  action: z.enum(['archive', 'delete', 'update_status'], {
+    message: "Action must be one of: 'archive', 'delete', 'update_status'",
+  }),
+  status: productStatusEnum.optional(),
 });
 
-router.post(['/categories/bulk_sync', '/categories/bulk_sync/'], requireAdmin, async (req: Request, res: Response) => {
-  try {
-    const categoriesData = req.body;
-    if (!Array.isArray(categoriesData)) {
-      return res.status(400).json({ success: false, error: 'Expected an array of categories.' });
-    }
+// ==========================================
+// Zod Schemas for Options and Variants
+// ==========================================
+export const productOptionValueSchema = z.union([
+  z.string().trim().min(1, 'Option value cannot be empty'),
+  z.object({
+    id: z.string().optional(),
+    name: z.string().trim().min(1, 'Option value cannot be empty'),
+    position: z.number().optional(),
+  }),
+]);
 
-    if (categoriesData.length === 0) {
-      await syncSqliteCategories([]);
-      return res.json({ success: true, message: 'All categories cleared successfully.', categories: [] });
-    }
-
-    // Deduplicate incoming categories by name and slug (preserving first occurrence)
-    const seenNames = new Set<string>();
-    const seenSlugs = new Set<string>();
-    const deduplicatedData = categoriesData.filter((item: any) => {
-      const nameKey = String(item.name || '').trim().toLowerCase();
-      const slugKey = String(item.slug || '').trim().toLowerCase();
-      if (!nameKey) return false;
-      if (seenNames.has(nameKey) || (slugKey && seenSlugs.has(slugKey))) {
-        return false;
-      }
-      seenNames.add(nameKey);
-      if (slugKey) seenSlugs.add(slugKey);
-      return true;
-    });
-
-    const fresh = await syncSqliteCategories(deduplicatedData);
-    res.json({ success: true, message: `Synchronized ${fresh.length} categories successfully.`, categories: fresh });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to sync categories.';
-    res.status(500).json({ success: false, error: message });
-  }
+export const productOptionItemSchema = z.object({
+  id: z.string().optional(),
+  name: z.string().trim().min(1, 'Option name is required'),
+  position: z.number().optional(),
+  values: z.array(productOptionValueSchema).min(1, 'Each option must have at least one value'),
 });
 
-router.post(['/categories/bulk_action', '/categories/bulk_action/'], requireAdmin, async (req: Request, res: Response) => {
-  try {
-    const { category_ids, ids, category_names, category_slugs, action, status: newStatus, target_parent_id, resolution_mode } = req.body || {};
-    const catIds: string[] = (Array.isArray(category_ids) ? category_ids : Array.isArray(ids) ? ids : []).map(id => String(id).trim()).filter(Boolean);
-    const catNames: string[] = (Array.isArray(category_names) ? category_names : []).map(n => String(n).trim()).filter(Boolean);
-    const catSlugs: string[] = (Array.isArray(category_slugs) ? category_slugs : []).map(s => String(s).trim()).filter(Boolean);
-
-    if (catIds.length === 0 && catNames.length === 0 && catSlugs.length === 0) {
-      return res.status(400).json({ success: false, error: 'category_ids or category_names array is required.' });
-    }
-
-    let currentCats = await getAllSqliteCategories();
-    let affectedCount = 0;
-
-    // Helper to test if a category matches the targets by ID, name, or slug
-    const isTarget = (c: any) => {
-      const cId = String(c.id).trim();
-      const cName = String(c.name || '').trim().toLowerCase();
-      const cSlug = String(c.slug || '').trim().toLowerCase();
-      return (
-        catIds.includes(cId) ||
-        catNames.some(n => n.toLowerCase() === cName) ||
-        (cSlug && catSlugs.some(s => s.toLowerCase() === cSlug))
-      );
-    };
-
-    if (action === 'delete') {
-      if (resolution_mode === 'cascade') {
-        const toDeleteIds = new Set<string>();
-        const toDeleteNames = new Set<string>();
-        const toDeleteSlugs = new Set<string>();
-
-        // Seed initial targets
-        for (const c of currentCats) {
-          if (isTarget(c)) {
-            toDeleteIds.add(String(c.id));
-            if (c.name) toDeleteNames.add(String(c.name).trim().toLowerCase());
-            if (c.slug) toDeleteSlugs.add(String(c.slug).trim().toLowerCase());
-          }
-        }
-        for (const id of catIds) toDeleteIds.add(id);
-        for (const n of catNames) toDeleteNames.add(n.toLowerCase());
-        for (const s of catSlugs) toDeleteSlugs.add(s.toLowerCase());
-
-        // Recursively add all descendant categories
-        let addedNew = true;
-        while (addedNew) {
-          addedNew = false;
-          for (const c of currentCats) {
-            const pId = c.parentId ? String(c.parentId) : null;
-            if (pId && (toDeleteIds.has(pId) || toDeleteNames.has(pId.toLowerCase()) || toDeleteSlugs.has(pId.toLowerCase()))) {
-              if (!toDeleteIds.has(String(c.id))) {
-                toDeleteIds.add(String(c.id));
-                if (c.name) toDeleteNames.add(String(c.name).trim().toLowerCase());
-                if (c.slug) toDeleteSlugs.add(String(c.slug).trim().toLowerCase());
-                addedNew = true;
-              }
-            }
-          }
-        }
-
-        const allIdentifiers = Array.from(new Set([...toDeleteIds, ...toDeleteNames, ...toDeleteSlugs]));
-        await deleteSqliteCategoriesBulk(allIdentifiers);
-        currentCats = await getAllSqliteCategories();
-        affectedCount = toDeleteIds.size;
-      } else {
-        const targetParentVal = target_parent_id || null;
-        const targetIds = currentCats.filter(isTarget).map(c => String(c.id));
-        const allTargetIds = Array.from(new Set([...catIds, ...targetIds]));
-
-        // Reparent child subcategories
-        for (const c of currentCats) {
-          if (c.parentId && allTargetIds.includes(String(c.parentId)) && !allTargetIds.includes(String(c.id))) {
-            await saveSqliteCategories([{ ...c, parentId: targetParentVal }]);
-          }
-        }
-
-        const allIdentifiers = Array.from(new Set([...catIds, ...catNames, ...catSlugs, ...targetIds]));
-        await deleteSqliteCategoriesBulk(allIdentifiers);
-        currentCats = await getAllSqliteCategories();
-        affectedCount = allTargetIds.length;
-      }
-    } else if (action === 'status_active' || (action === 'update_status' && newStatus === 'Active')) {
-      const toUpdate = currentCats.filter(isTarget);
-      for (const c of toUpdate) {
-        await saveSqliteCategories([{ ...c, status: 'Active', is_active: 1, updatedAt: new Date().toISOString() }]);
-      }
-      currentCats = await getAllSqliteCategories();
-      affectedCount = toUpdate.length;
-    } else if (action === 'status_inactive' || (action === 'update_status' && newStatus === 'Inactive')) {
-      const toUpdate = currentCats.filter(isTarget);
-      for (const c of toUpdate) {
-        await saveSqliteCategories([{ ...c, status: 'Inactive', is_active: 0, updatedAt: new Date().toISOString() }]);
-      }
-      currentCats = await getAllSqliteCategories();
-      affectedCount = toUpdate.length;
-    } else if (action === 'reparent') {
-      const parentVal = target_parent_id || null;
-      const toUpdate = currentCats.filter(isTarget);
-      for (const c of toUpdate) {
-        await saveSqliteCategories([{ ...c, parentId: parentVal, updatedAt: new Date().toISOString() }]);
-      }
-      currentCats = await getAllSqliteCategories();
-      affectedCount = toUpdate.length;
-    }
-
-    res.json({
-      success: true,
-      message: `Category bulk action '${action}' completed successfully for ${affectedCount} categories.`,
-      affected_count: affectedCount,
-      categories: currentCats,
-    });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to execute category bulk action.';
-    res.status(500).json({ success: false, error: message });
-  }
-});
-
-router.post(['/categories', '/categories/'], requireAdmin, async (req: Request, res: Response) => {
-  try {
-    const cat = req.body || {};
-    if (!cat.name || !String(cat.name).trim()) {
-      return res.status(400).json({ success: false, error: 'Category name is required.' });
-    }
-
-    const trimmedName = String(cat.name).trim();
-    const trimmedSlug = (cat.slug ? String(cat.slug) : trimmedName.toLowerCase().replace(/\s+/g, '-')).trim().toLowerCase();
-
-    const current = await getAllSqliteCategories();
-
-    const duplicateByName = current.find(
-      (c) => c.name && c.name.trim().toLowerCase() === trimmedName.toLowerCase()
-    );
-    if (duplicateByName) {
-      return res.status(400).json({
-        success: false,
-        error: `A category named "${trimmedName}" already exists. Duplicate categories are not allowed.`,
-        existingCategory: duplicateByName,
+export const updateOptionsSchema = z.object({
+  options: z.array(productOptionItemSchema).superRefine((options, ctx) => {
+    const names = options.map(o => o.name.trim().toLowerCase());
+    const uniqueNames = new Set(names);
+    if (uniqueNames.size !== names.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Option names must be unique.',
       });
     }
 
-    const duplicateBySlug = current.find(
-      (c) => c.slug && c.slug.trim().toLowerCase() === trimmedSlug.toLowerCase()
-    );
-    if (duplicateBySlug) {
-      return res.status(400).json({
-        success: false,
-        error: `A category with URL slug "${trimmedSlug}" already exists (category: "${duplicateBySlug.name}"). Duplicate categories are not allowed.`,
-        existingCategory: duplicateBySlug,
+    for (const opt of options) {
+      const valNames = opt.values.map(v => (typeof v === 'string' ? v.trim() : String(v.name || '').trim()).toLowerCase());
+      const uniqueVals = new Set(valNames);
+      if (uniqueVals.size !== valNames.length) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate values found in option "${opt.name}".`,
+        });
+      }
+    }
+  }),
+  hasVariants: z.union([z.boolean(), z.coerce.number(), z.string()]).optional(),
+  has_variants: z.union([z.boolean(), z.coerce.number(), z.string()]).optional(),
+});
+
+export const productVariantItemSchema = z.object({
+  id: z.string().optional(),
+  sku: z.string().trim().min(1, 'All variants must have a valid SKU code.'),
+  attributes: z.record(z.string(), z.string()).optional().default({}),
+  price: z.coerce.number({ message: 'Price must be a valid number' }).min(0, 'Variant price cannot be negative.').finite().optional().nullable(),
+  priceOverride: z.coerce.number().min(0).finite().optional().nullable(),
+  compareAtPrice: z.coerce.number().min(0).finite().optional().nullable(),
+  stockQty: z.coerce.number().int('Variant stock must be an integer').min(0, 'Variant stock quantity cannot be negative.').optional().default(10),
+  active: z.boolean().optional().default(true),
+  costPrice: z.coerce.number().min(0).finite().optional().nullable(),
+  cost_price: z.coerce.number().min(0).finite().optional().nullable(),
+});
+
+export const updateVariantsSchema = z.object({
+  variants: z.array(productVariantItemSchema).superRefine((variants, ctx) => {
+    const skus = variants.map(v => v.sku.trim().toLowerCase());
+    const uniqueSkus = new Set(skus);
+    if (uniqueSkus.size !== skus.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Duplicate SKUs found among variants.',
       });
     }
 
-    cat.name = trimmedName;
-    cat.slug = trimmedSlug;
-    if (!cat.id) {
-      cat.id = `cat-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    if (variants.length > 0 && !variants.some(v => v.active !== false)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'At least one variant must be active.',
+      });
     }
-    const updated = [...current.filter(c => String(c.id) !== String(cat.id)), cat];
-    const saved = await saveSqliteCategories(updated);
-    const createdCat = (Array.isArray(saved) ? saved.find(c => String(c.id) === String(cat.id)) : null) || cat;
-    res.status(201).json({ success: true, message: 'Category created successfully.', category: createdCat });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to create category.';
-    res.status(500).json({ success: false, error: message });
-  }
-});
-
-router.put(['/categories/:id', '/categories/:id/'], requireAdmin, async (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    const cat = req.body || {};
-    cat.id = id;
-    const current = await getAllSqliteCategories();
-
-    if (cat.name && String(cat.name).trim()) {
-      const trimmedName = String(cat.name).trim();
-      const duplicateByName = current.find(
-        (c) => String(c.id) !== String(id) && c.name && c.name.trim().toLowerCase() === trimmedName.toLowerCase()
-      );
-      if (duplicateByName) {
-        return res.status(400).json({
-          success: false,
-          error: `Another category named "${trimmedName}" already exists. Duplicate categories are not allowed.`,
-          existingCategory: duplicateByName,
-        });
-      }
-      cat.name = trimmedName;
-    }
-
-    if (cat.slug && String(cat.slug).trim()) {
-      const trimmedSlug = String(cat.slug).trim().toLowerCase();
-      const duplicateBySlug = current.find(
-        (c) => String(c.id) !== String(id) && c.slug && c.slug.trim().toLowerCase() === trimmedSlug.toLowerCase()
-      );
-      if (duplicateBySlug) {
-        return res.status(400).json({
-          success: false,
-          error: `Another category with URL slug "${trimmedSlug}" already exists (category: "${duplicateBySlug.name}").`,
-          existingCategory: duplicateBySlug,
-        });
-      }
-      cat.slug = trimmedSlug;
-    }
-
-    const updated = current.map(c => String(c.id) === String(id) ? { ...c, ...cat, updatedAt: new Date().toISOString() } : c);
-    const saved = await saveSqliteCategories(updated);
-    const updatedCat = (Array.isArray(saved) ? saved.find(c => String(c.id) === String(id)) : null) || cat;
-    res.json({ success: true, message: 'Category updated successfully.', category: updatedCat });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to update category.';
-    res.status(500).json({ success: false, error: message });
-  }
-});
-
-router.delete(['/categories/:id', '/categories/:id/'], requireAdmin, async (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    await deleteSqliteCategory(id);
-    const current = await getAllSqliteCategories();
-    const updated = current.filter(c => String(c.id) !== String(id) && c.name?.toLowerCase() !== id.toLowerCase() && c.slug?.toLowerCase() !== id.toLowerCase());
-    await syncSqliteCategories(updated);
-    res.json({ success: true, message: 'Category deleted successfully.' });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to delete category.';
-    res.status(500).json({ success: false, error: message });
-  }
+  }),
+  hasVariants: z.union([z.boolean(), z.coerce.number(), z.string()]).optional(),
+  has_variants: z.union([z.boolean(), z.coerce.number(), z.string()]).optional(),
 });
 
 // ==========================================
-// Bulk Products Actions
+// STATIC ROUTES (DEFINED BEFORE /:id ROUTES)
 // ==========================================
-router.post(['/bulk_action', '/bulk_action/'], requireAdmin, async (req: Request, res: Response) => {
-  const { product_ids, action, status: newStatus } = req.body || {};
-  if (!Array.isArray(product_ids)) {
-    return res.status(400).json({ success: false, error: 'product_ids array required.' });
+
+// 1. Mount Categories Subrouter
+router.use('/categories', categoriesRouter);
+
+// 2. Mount Inventory Subrouter
+router.use('/inventory', inventoryRouter);
+
+// 3. POST Bulk Action for Products
+router.post(['/bulk_action', '/bulk_action/'], requireAdmin, asyncHandler(async (req: Request, res: Response) => {
+  const parseResult = bulkActionSchema.safeParse(req.body);
+  if (!parseResult.success) {
+    return res.status(400).json({
+      success: false,
+      error: parseResult.error.issues[0]?.message || 'Invalid bulk action payload.',
+      details: parseResult.error.issues,
+    });
   }
 
+  const { product_ids, action, status: newStatus } = parseResult.data;
   await loadProductsCache();
+  const pool = await getDbPool();
   let affectedCount = 0;
+  const now = new Date().toISOString();
 
-  if (action === 'archive') {
-    productsCache = productsCache.map(p => {
-      if (product_ids.includes(p.id)) {
-        affectedCount++;
-        return { ...p, status: 'Archived' };
+  try {
+    if (action === 'archive') {
+      const [res]: any = await pool.query(
+        'UPDATE products SET status = ?, updated_at = ? WHERE id IN (?)',
+        ['Archived', now, product_ids]
+      );
+      affectedCount = res.affectedRows || 0;
+      for (const pid of product_ids) {
+        const p = getCachedProduct(pid);
+        if (p) setCachedProduct({ ...p, status: 'Archived', updated_at: now });
       }
-      return p;
-    });
-  } else if (action === 'delete') {
-    const initialLen = productsCache.length;
-    const pidsSet = new Set(product_ids.map((id: any) => String(id)));
-    productsCache = productsCache.filter(p => !pidsSet.has(String(p.id)));
-    affectedCount = initialLen - productsCache.length;
-
-    // Explicitly delete from SQLite table directly too
-    try {
-      await deleteSqliteProductsBulk(product_ids.map(id => String(id)));
-    } catch (dbErr) {
-      console.warn('[Products API] Bulk delete SQLite table notice:', dbErr);
+    } else if (action === 'delete') {
+      const [res]: any = await pool.query(
+        'DELETE FROM products WHERE id IN (?)',
+        [product_ids]
+      );
+      affectedCount = res.affectedRows || 0;
+      for (const pid of product_ids) {
+        deleteCachedProduct(pid);
+      }
+    } else if (action === 'update_status' && newStatus) {
+      const [res]: any = await pool.query(
+        'UPDATE products SET status = ?, updated_at = ? WHERE id IN (?)',
+        [newStatus, now, product_ids]
+      );
+      affectedCount = res.affectedRows || 0;
+      for (const pid of product_ids) {
+        const p = getCachedProduct(pid);
+        if (p) setCachedProduct({ ...p, status: newStatus, updated_at: now });
+      }
     }
-  } else if (action === 'update_status' && newStatus) {
-    productsCache = productsCache.map(p => {
-      if (product_ids.includes(p.id)) {
-        affectedCount++;
-        return { ...p, status: newStatus };
-      }
-      return p;
-    });
+  } catch (dbErr: unknown) {
+    console.error('[Products API] Bulk action failed in MySQL:', dbErr);
+    return res.status(500).json({ success: false, error: 'Failed to execute bulk action in database.' });
   }
 
-  await persistProductsCache();
-
-  // Broadcast real-time changes to active cart streams
+  // Broadcast real-time changes to active cart streams only after DB update succeeds
   for (const pid of product_ids) {
-    const updatedProd = productsCache.find(p => p.id === pid);
+    const updatedProd = getCachedProduct(pid);
     if (updatedProd) {
       cartStreamManager.broadcastProductChange(pid, {
         status: updatedProd.status,
@@ -655,258 +343,76 @@ router.post(['/bulk_action', '/bulk_action/'], requireAdmin, async (req: Request
   }
 
   res.json({ success: true, message: `Bulk action '${action}' completed.`, affected_count: affectedCount });
-});
+}));
 
-// ==========================================
-// Product Variants Endpoints
-// ==========================================
-router.get(['/:id/variants', '/:id/variants/'], async (req: Request, res: Response) => {
-  await loadProductsCache();
-  const pid = String(req.params.id);
-  const product = productsCache.find(p => String(p.id) === pid);
-  if (!product) {
-    return res.status(404).json({ success: false, error: 'Product not found' });
-  }
-
-  res.json({
-    productId: product.id,
-    hasVariants: product.hasVariants || product.has_variants || false,
-    options: product.options || [],
-    colorImages: product.colorImages || product.color_images || {},
-    variants: product.variants || product.variantMatrix || product.variant_matrix || [],
-  });
-});
-
-router.put(['/:id/options', '/:id/options/'], requireAdmin, async (req: Request, res: Response) => {
-  await loadProductsCache();
-  const pid = String(req.params.id);
-  const idx = productsCache.findIndex(p => String(p.id) === pid);
-  if (idx === -1) {
-    return res.status(404).json({ success: false, error: 'Product not found' });
-  }
-
-  const options = req.body.options || [];
-  const explicitDisabledOptions = Boolean(
-    req.body.hasVariants === false ||
-    req.body.has_variants === false ||
-    req.body.hasVariants === 0 ||
-    req.body.has_variants === 0 ||
-    req.body.hasVariants === 'false' ||
-    req.body.has_variants === 'false'
-  );
-  const hasVariants = !explicitDisabledOptions && (
-    req.body.hasVariants !== undefined
-      ? Boolean(req.body.hasVariants)
-      : (req.body.has_variants !== undefined
-        ? Boolean(req.body.has_variants)
-        : Boolean(productsCache[idx].hasVariants || productsCache[idx].has_variants))
-  );
-
-  const optionNames = options.map((opt: any) => (opt.name || '').trim().toLowerCase()).filter(Boolean);
-  const uniqueNames = new Set(optionNames);
-  if (uniqueNames.size !== optionNames.length) {
-    return res.status(400).json({ success: false, error: 'Option names must be unique.' });
-  }
-
-  for (const opt of options) {
-    const valNames = (opt.values || []).map((v: any) => (typeof v === 'string' ? v : v.name || '').trim().toLowerCase()).filter(Boolean);
-    const uniqueVals = new Set(valNames);
-    if (uniqueVals.size !== valNames.length) {
-      return res.status(400).json({ success: false, error: `Duplicate values found in option "${opt.name}".` });
-    }
-  }
-
-  productsCache[idx].options = options;
-  productsCache[idx].hasVariants = hasVariants;
-  productsCache[idx].has_variants = hasVariants;
-  productsCache[idx].updated_at = new Date().toISOString();
-
-  await persistProductsCache();
-  cartStreamManager.broadcastProductChange(productsCache[idx].id, {
-    options,
-    hasVariants,
-  });
-  res.json({ success: true, message: 'Options updated successfully.', options, hasVariants });
-});
-
-router.post(['/:id/variants/generate', '/:id/variants/generate/'], requireAdmin, async (req: Request, res: Response) => {
-  await loadProductsCache();
-  const pid = String(req.params.id);
-  const product = productsCache.find(p => String(p.id) === pid);
-  if (!product) {
-    return res.status(404).json({ success: false, error: 'Product not found' });
-  }
-
-  const options: any[] = req.body.options || product.options || [];
-  const validOptions = options.filter(o => o.name && o.values && o.values.length > 0);
-
-  if (validOptions.length === 0) {
-    return res.status(400).json({ success: false, error: 'Cannot generate variant matrix without defined options and values.' });
-  }
-
-  const optionValueArrays = validOptions.map(opt =>
-    opt.values.map((v: any) => ({
-      optionKey: opt.name.toLowerCase().trim().replace(/\s+/g, '_'),
-      valueName: typeof v === 'string' ? v.trim() : (v.name || '').trim(),
-    }))
-  );
-
-  const cartesian = (arrays: any[][]): any[][] => {
-    return arrays.reduce((acc, curr) =>
-      acc.flatMap(d => curr.map(e => [...d, e])),
-      [[]] as any[][]
-    );
-  };
-
-  const combinations = cartesian(optionValueArrays);
-  const existingVariants = product.variants || product.variantMatrix || product.variant_matrix || [];
-  const basePrice = Number(req.body.basePrice || product.price || 0);
-  const baseSku = (req.body.baseSku || product.sku || 'SKU').toUpperCase();
-
-  const newVariants = combinations.map(combo => {
-    const attributes: Record<string, string> = {};
-    combo.forEach(c => {
-      attributes[c.optionKey] = c.valueName;
-    });
-
-    const existing = existingVariants.find((v: any) => {
-      const keysA = Object.keys(v.attributes || {});
-      const keysB = Object.keys(attributes);
-      if (keysA.length !== keysB.length) return false;
-      return keysB.every(k => (v.attributes[k] || '').toLowerCase() === (attributes[k] || '').toLowerCase());
-    });
-
-    if (existing) {
-      return {
-        ...existing,
-        attributes,
-      };
-    }
-
-    const skuSuffix = Object.values(attributes)
-      .map(val => val.replace(/[^a-zA-Z0-9]/g, '').substring(0, 3).toUpperCase())
-      .join('-');
-
-    return {
-      id: `var-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      sku: `${baseSku}-${skuSuffix || 'DEF'}`,
-      attributes,
-      price: basePrice,
-      priceOverride: null,
-      compareAtPrice: null,
-      stockQty: 10,
-      active: true,
-    };
-  });
-
-  res.json({ success: true, variants: newVariants });
-});
-
-router.put(['/:id/variants', '/:id/variants/'], requireAdmin, async (req: Request, res: Response) => {
-  await loadProductsCache();
-  const pid = String(req.params.id);
-  const idx = productsCache.findIndex(p => String(p.id) === pid);
-  if (idx === -1) {
-    return res.status(404).json({ success: false, error: 'Product not found' });
-  }
-
-  const variants: any[] = req.body.variants || [];
-  const explicitDisabledVariants = Boolean(
-    req.body.hasVariants === false ||
-    req.body.has_variants === false ||
-    req.body.hasVariants === 0 ||
-    req.body.has_variants === 0 ||
-    req.body.hasVariants === 'false' ||
-    req.body.has_variants === 'false'
-  );
-  const hasVariants = !explicitDisabledVariants && (
-    req.body.hasVariants !== undefined
-      ? Boolean(req.body.hasVariants)
-      : (req.body.has_variants !== undefined
-        ? Boolean(req.body.has_variants)
-        : Boolean(productsCache[idx].hasVariants || productsCache[idx].has_variants))
-  );
-
-  if (hasVariants && variants.length === 0) {
-    return res.status(400).json({ success: false, error: 'At least one variant must be created when variants are enabled.' });
-  }
-
-  const skus = variants.map(v => (v.sku || '').trim());
-  if (skus.some(s => !s)) {
-    return res.status(400).json({ success: false, error: 'All variants must have a valid SKU code.' });
-  }
-
-  const uniqueSkus = new Set(skus);
-  if (uniqueSkus.size !== skus.length) {
-    return res.status(400).json({ success: false, error: 'Duplicate SKUs found among variants.' });
-  }
-
-  for (const v of variants) {
-    if (v.price !== null && v.price !== undefined && Number(v.price) < 0) {
-      return res.status(400).json({ success: false, error: `Variant "${v.sku}" has a negative price.` });
-    }
-    if (v.stockQty !== undefined && Number(v.stockQty) < 0) {
-      return res.status(400).json({ success: false, error: `Variant "${v.sku}" has a negative stock quantity.` });
-    }
-  }
-
-  if (hasVariants && !variants.some(v => v.active !== false)) {
-    return res.status(400).json({ success: false, error: 'At least one variant must be active.' });
-  }
-
-  productsCache[idx].hasVariants = hasVariants;
-  productsCache[idx].has_variants = hasVariants;
-  productsCache[idx].variant_matrix = variants;
-  productsCache[idx].variantMatrix = variants;
-  productsCache[idx].variants = variants;
-  productsCache[idx].updated_at = new Date().toISOString();
-
-  await persistProductsCache();
-  cartStreamManager.broadcastProductChange(productsCache[idx].id, {
-    variants,
-    variant_matrix: variants,
-    hasVariants,
-  });
-  res.json({ success: true, message: 'Variants updated successfully.', variants, hasVariants });
-});
-
-// ==========================================
-// Primary Products CRUD Endpoints
-// ==========================================
-router.get(['/', ''], async (req: Request, res: Response) => {
+// 4. GET / (Catalog List with recursive category filtering & standardized pagination)
+router.get(['/', ''], optionalAuth, asyncHandler(async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=120');
   await loadProductsCache();
-  let result = productsCache.map(normalizeProductVariants);
+  const isAdmin = Boolean(req.user && (req.user.role === 'admin' || req.user.is_staff || req.user.is_superuser));
+
+  // The cache ALREADY stores pre-normalized Product objects! No need to re-normalize 2,000+ products.
+  let result = getAllCachedProducts();
   const { status: statusFilter, category, search, type, on_sale, onSale } = req.query;
 
-  if (statusFilter && typeof statusFilter === 'string') {
+  // Non-admins can only see Active products on public endpoints
+  if (!isAdmin) {
+    result = result.filter(p => (p.status || 'Active').toLowerCase() === 'active');
+  } else if (statusFilter && typeof statusFilter === 'string') {
     result = result.filter(p => p.status?.toLowerCase() === statusFilter.toLowerCase());
   }
 
   if (category && typeof category === 'string' && category.toLowerCase() !== 'all') {
     try {
-      const allCats = await getAllSqliteCategories();
+      const allCats = await getMysqlCategories();
+      const catQuery = category.trim().toLowerCase();
       const matchedCat = allCats.find(c =>
-        c.name.toLowerCase() === category.toLowerCase() ||
-        c.slug.toLowerCase() === category.toLowerCase() ||
-        c.id === category
+        (c.name && c.name.toLowerCase() === catQuery) ||
+        (c.slug && c.slug.toLowerCase() === catQuery) ||
+        String(c.id).toLowerCase() === catQuery
       );
       if (matchedCat) {
-        const subCats = allCats.filter(c => c.parentId === matchedCat.id);
-        const validNames = new Set([matchedCat.name.toLowerCase(), ...subCats.map(s => s.name.toLowerCase())]);
-        const validSlugs = new Set([matchedCat.slug.toLowerCase(), ...subCats.map(s => s.slug.toLowerCase())]);
-        const validIds = new Set([matchedCat.id, ...subCats.map(s => s.id)]);
+        // Recursively find all descendant category IDs
+        const descendantIds = new Set<string>();
+        const queue: string[] = [String(matchedCat.id).trim()];
+        while (queue.length > 0) {
+          const curr = queue.shift()!;
+          for (const c of allCats) {
+            if (c.parentId && String(c.parentId).trim() === curr) {
+              const childId = String(c.id).trim();
+              if (!descendantIds.has(childId)) {
+                descendantIds.add(childId);
+                queue.push(childId);
+              }
+            }
+          }
+        }
+
+        const targetCats = [matchedCat, ...allCats.filter(c => descendantIds.has(String(c.id).trim()))];
+        const validNames = new Set(targetCats.map(c => (c.name || '').trim().toLowerCase()).filter(Boolean));
+        const validSlugs = new Set(targetCats.map(c => (c.slug || '').trim().toLowerCase()).filter(Boolean));
+        const validIds = new Set(targetCats.map(c => String(c.id).trim()).filter(Boolean));
 
         result = result.filter(p => {
-          const pCat = (p.category || '').toLowerCase();
-          const pSub = (p.subcategoryId || '').toLowerCase();
-          return validNames.has(pCat) || validSlugs.has(pCat) || validIds.has(p.category) || validIds.has(p.subcategoryId) || validNames.has(pSub);
+          const pCat = String(p.category || '').trim().toLowerCase();
+          const pSub = String(p.subcategoryId || p.subcategory_id || '').trim().toLowerCase();
+          const pCatId = String(p.category || '').trim();
+          const pSubId = String(p.subcategoryId || p.subcategory_id || '').trim();
+
+          return (
+            validNames.has(pCat) ||
+            validSlugs.has(pCat) ||
+            validIds.has(pCatId) ||
+            validNames.has(pSub) ||
+            validSlugs.has(pSub) ||
+            validIds.has(pSubId)
+          );
         });
       } else {
-        result = result.filter(p => p.category?.toLowerCase() === category.toLowerCase());
+        result = result.filter(p => (p.category || '').toLowerCase() === catQuery);
       }
     } catch {
-      result = result.filter(p => p.category?.toLowerCase() === category.toLowerCase());
+      result = result.filter(p => (p.category || '').toLowerCase() === category.toLowerCase());
     }
   }
 
@@ -925,15 +431,16 @@ router.get(['/', ''], async (req: Request, res: Response) => {
 
   if (search && typeof search === 'string') {
     const s = search.toLowerCase();
-    result = result.filter(p =>
-      p.name?.toLowerCase().includes(s) ||
-      p.sku?.toLowerCase().includes(s) ||
-      p.description?.toLowerCase().includes(s) ||
-      p.tags?.toLowerCase().includes(s)
-    );
+    result = result.filter(p => {
+      const name = String(p.name ?? '').toLowerCase();
+      const sku = String(p.sku ?? '').toLowerCase();
+      const desc = String(p.description ?? '').toLowerCase();
+      const tags = String(Array.isArray(p.tags) ? p.tags.join(',') : (p.tags ?? '')).toLowerCase();
+      return name.includes(s) || sku.includes(s) || desc.includes(s) || tags.includes(s);
+    });
   }
 
-  // Ensure categories and catalog always return latest/newest products first by default
+  // Ensure catalog always returns latest/newest products first by default
   const sortParam = (req.query.sort as string) || (req.query.sortBy as string) || 'latest';
   if (sortParam === 'price-asc') {
     result.sort((a, b) => Number(a.price || 0) - Number(b.price || 0));
@@ -956,34 +463,402 @@ router.get(['/', ''], async (req: Request, res: Response) => {
     });
   }
 
-  // Support pagination parameters (page, limit) for large catalogs (2,000+ items)
-  const page = parseInt(req.query.page as string, 10);
-  const limit = parseInt(req.query.limit as string, 10);
-  if (!isNaN(page) && !isNaN(limit) && page > 0 && limit > 0) {
-    const startIndex = (page - 1) * limit;
-    const paginatedItems = result.slice(startIndex, startIndex + limit);
-    return res.json({
-      results: paginatedItems,
-      total: result.length,
-      page,
-      limit,
-      totalPages: Math.ceil(result.length / limit),
+  // Strip cost price & sensitive supplier data for public unauthenticated visitors
+  const finalResults = isAdmin ? result : result.map(toPublicProduct);
+
+  // Support format=bare or all=true for callers that explicitly request the unpaginated list
+  const isBare = req.query.format === 'bare' || req.query.all === 'true';
+  if (isBare) {
+    return res.json(finalResults);
+  }
+
+  // Standardized pagination: default limit 50, capped at 100, min 1
+  const rawPage = parseInt((req.query.page as string) || '1', 10);
+  const page = !isNaN(rawPage) && rawPage > 0 ? rawPage : 1;
+
+  const rawLimit = parseInt((req.query.limit as string) || (req.query.page_size as string) || '50', 10);
+  const limit = !isNaN(rawLimit) && rawLimit > 0 ? Math.min(Math.max(rawLimit, 1), 100) : 50;
+
+  const total = finalResults.length;
+  const totalPages = Math.ceil(total / limit) || 1;
+  const startIndex = (page - 1) * limit;
+  const paginatedItems = finalResults.slice(startIndex, startIndex + limit);
+
+  return res.json({
+    results: paginatedItems,
+    total,
+    count: total,
+    page,
+    limit,
+    totalPages,
+  });
+}));
+
+// 5. POST / (Create Product)
+router.post(['/', ''], requireAdmin, asyncHandler(async (req: Request, res: Response) => {
+  const parseResult = createProductSchema.safeParse(req.body);
+  if (!parseResult.success) {
+    return res.status(400).json({
+      success: false,
+      error: parseResult.error.issues[0]?.message || 'Product validation failed.',
+      details: parseResult.error.issues,
+    });
+  }
+  const data = parseResult.data;
+  await loadProductsCache();
+
+  const reqSku = data.sku ? String(data.sku).trim() : null;
+  if (reqSku && getCachedProduct(reqSku)) {
+    return res.status(409).json({ success: false, error: `Product with SKU '${reqSku}' already exists.`, code: 'DUPLICATE_ENTRY' });
+  }
+
+  const rawImages = data.images || data.gallery_images;
+  const parsedImages = parseJsonArray<string>(rawImages).filter(isValidImageUrl);
+  const primaryImg = (data.image_url && isValidImageUrl(data.image_url))
+    ? data.image_url.trim()
+    : (data.imageUrl && isValidImageUrl(data.imageUrl))
+      ? data.imageUrl.trim()
+      : (parsedImages[0] || '');
+  const cleanImages = dedupeUrls([primaryImg, ...parsedImages].filter(isValidImageUrl)).slice(0, 50);
+
+  const rawOpts = parseJsonArray<any>(data.options);
+  const rawMatrix = parseJsonArray<any>(data.variant_matrix || data.variantMatrix || data.variants);
+  const rawVars = parseJsonArray<any>(data.variants || data.variantMatrix || data.variant_matrix);
+  const rawVariations = parseJsonArray<any>(data.variations);
+  const rawColorImgs = parseJsonObject<Record<string, string>>(data.color_images || data.colorImages);
+
+  const hasVariants = parseBool(pickFirst(data.hasVariants, data.has_variants), false);
+
+  const newId = `prod-${crypto.randomUUID()}`;
+  const now = new Date().toISOString();
+
+  const safePrice = Number(data.price || 0);
+  const safeCostPrice = data.costPrice !== undefined && data.costPrice !== null
+    ? Number(data.costPrice)
+    : (data.cost_price !== undefined && data.cost_price !== null ? Number(data.cost_price) : null);
+
+  if (safeCostPrice !== null && safePrice < safeCostPrice) {
+    return res.status(400).json({
+      success: false,
+      error: `Selling price (${safePrice}) cannot be lower than cost price (${safeCostPrice}).`,
     });
   }
 
-  res.json(result);
-});
+  const newProduct: Record<string, any> = {
+    id: newId,
+    name: data.name,
+    sku: reqSku || `SKU-${Date.now()}`,
+    price: safePrice,
+    basePrice: data.basePrice !== undefined && data.basePrice !== null ? Number(data.basePrice) : safePrice,
+    originalPrice: data.originalPrice !== undefined && data.originalPrice !== null ? Number(data.originalPrice) : (data.previousPrice !== undefined && data.previousPrice !== null ? Number(data.previousPrice) : null),
+    original_price: data.original_price !== undefined && data.original_price !== null ? Number(data.original_price) : null,
+    compareAtPrice: data.compareAtPrice !== undefined && data.compareAtPrice !== null ? Number(data.compareAtPrice) : null,
+    compare_at_price: data.compare_at_price !== undefined && data.compare_at_price !== null ? Number(data.compare_at_price) : null,
+    costPrice: safeCostPrice,
+    cost_price: safeCostPrice,
+    category: data.category || 'Uncategorized',
+    subcategoryId: data.subcategoryId || null,
+    type: data.type || 'physical',
+    status: data.status || 'Active',
+    stock: data.stock !== undefined ? Number(data.stock) : 10,
+    lowStockThreshold: data.lowStockThreshold !== undefined && data.lowStockThreshold !== null ? Number(data.lowStockThreshold) : 5,
+    low_stock_threshold: data.low_stock_threshold !== undefined && data.low_stock_threshold !== null ? Number(data.low_stock_threshold) : 5,
+    track_stock: parseBool(data.track_stock, true),
+    is_featured: parseBool(data.isFeatured !== undefined ? data.isFeatured : data.is_featured, false),
+    isFeatured: parseBool(data.isFeatured !== undefined ? data.isFeatured : data.is_featured, false),
+    description: sanitizeRichText(data.description || ''),
+    shortDescription: data.shortDescription ? String(data.shortDescription).trim() : null,
+    short_description: data.short_description ? String(data.short_description).trim() : (data.shortDescription ? String(data.shortDescription).trim() : null),
+    detailedDescription: data.detailedDescription ? sanitizeRichText(data.detailedDescription) : null,
+    detailed_description: data.detailed_description ? sanitizeRichText(data.detailed_description) : (data.detailedDescription ? sanitizeRichText(data.detailedDescription) : null),
+    features: parseJsonArray<string>(data.features),
+    specifications: parseJsonArray<any>(data.specifications || data.specs),
+    specs: parseJsonArray<any>(data.specs || data.specifications),
+    whatsInTheBox: data.whatsInTheBox ? String(data.whatsInTheBox).trim() : null,
+    imageUrl: primaryImg || cleanImages[0] || '',
+    image_url: primaryImg || cleanImages[0] || '',
+    images: cleanImages,
+    gallery_images: cleanImages,
+    tags: Array.isArray(data.tags) ? data.tags : (typeof data.tags === 'string' ? data.tags.split(',').map((t: string) => t.trim()).filter(Boolean) : []),
+    hasVariants,
+    has_variants: hasVariants,
+    options: rawOpts,
+    variantMatrix: rawMatrix,
+    variant_matrix: rawMatrix,
+    variants: rawVars,
+    variations: rawVariations,
+    availableSizes: parseJsonArray<string>(data.availableSizes || data.available_sizes),
+    available_sizes: parseJsonArray<string>(data.available_sizes || data.availableSizes),
+    colorOptions: parseJsonArray<string>(data.colorOptions || data.color_options),
+    color_options: parseJsonArray<string>(data.color_options || data.colorOptions),
+    colorImages: rawColorImgs,
+    color_images: rawColorImgs,
+    hasSizeGuide: parseBool(pickFirst(data.hasSizeGuide, data.has_size_guide), false),
+    has_size_guide: parseBool(pickFirst(data.has_size_guide, data.hasSizeGuide), false),
+    sizeGuideType: data.sizeGuideType || data.size_guide_type || null,
+    size_guide_type: data.size_guide_type || data.sizeGuideType || null,
+    sizeGuide: data.sizeGuide || data.size_guide || '',
+    size_guide: data.size_guide || data.sizeGuide || '',
+    material: data.material ? String(data.material).trim() : '',
+    careInstructions: data.careInstructions || data.care_instructions || '',
+    care_instructions: data.care_instructions || data.careInstructions || '',
+    brand: data.brand ? String(data.brand).trim() : null,
+    countryOfOrigin: data.countryOfOrigin || data.country_of_origin || null,
+    country_of_origin: data.country_of_origin || data.countryOfOrigin || null,
+    unit_measurement: data.unit_measurement || data.unitMeasurement || 'item',
+    unitMeasurement: data.unitMeasurement || data.unit_measurement || 'item',
+    unit_value: data.unit_value !== undefined ? data.unit_value : (data.unitValue !== undefined ? data.unitValue : 1),
+    unitValue: data.unitValue !== undefined ? data.unitValue : (data.unit_value !== undefined ? data.unit_value : 1),
+    weight: data.weight !== undefined && data.weight !== null ? Number(data.weight) : null,
+    length: data.length !== undefined && data.length !== null ? Number(data.length) : null,
+    created_at: now,
+    createdAt: now,
+    updated_at: now,
+    updatedAt: now,
+  };
+
+  let savedProduct: Product;
+  try {
+    const saved = await saveMysqlProduct(newProduct);
+    savedProduct = setCachedProduct(saved || newProduct);
+  } catch (dbErr: any) {
+    if (dbErr?.code === 'ER_DUP_ENTRY' || dbErr?.errno === 1062) {
+      return res.status(409).json({ success: false, error: 'A product with this ID or SKU already exists in database.', code: 'DUPLICATE_ENTRY' });
+    }
+    console.error('[Products API] Failed to save product to MySQL:', dbErr);
+    return res.status(500).json({ success: false, error: 'Failed to create product in database.' });
+  }
+
+  cartStreamManager.broadcastProductChange(newId, {
+    status: savedProduct.status,
+    stock: savedProduct.stock,
+  });
+
+  res.status(201).json({ success: true, message: 'Product created successfully.', product: savedProduct });
+  invalidateSeoCache();
+}));
 
 // ==========================================
-// Public Product Reviews Endpoints
+// DYNAMIC ROUTES (/:id)
 // ==========================================
 
-// Public: Summary of reviews for a product (single aggregate SQL query)
-router.get(['/:id/reviews/summary', '/:id/reviews/summary/'], async (req: Request, res: Response) => {
+// 6. GET /:id/variants
+router.get(['/:id/variants', '/:id/variants/'], asyncHandler(async (req: Request, res: Response) => {
+  await loadProductsCache();
+  const pid = String(req.params.id);
+  const product = getCachedProduct(pid);
+  if (!product) {
+    return res.status(404).json({ success: false, error: 'Product not found' });
+  }
+
+  res.json({
+    productId: product.id,
+    hasVariants: product.hasVariants || product.has_variants || false,
+    options: product.options || [],
+    colorImages: product.colorImages || product.color_images || {},
+    variants: product.variants || product.variantMatrix || product.variant_matrix || [],
+  });
+}));
+
+// 7. PUT /:id/options
+router.put(['/:id/options', '/:id/options/'], requireAdmin, asyncHandler(async (req: Request, res: Response) => {
+  const parseResult = updateOptionsSchema.safeParse(req.body);
+  if (!parseResult.success) {
+    return res.status(400).json({
+      success: false,
+      error: parseResult.error.issues[0]?.message || 'Invalid product options payload.',
+      details: parseResult.error.format(),
+    });
+  }
+
+  await loadProductsCache();
+  const pid = String(req.params.id);
+  const product = getCachedProduct(pid);
+  if (!product) {
+    return res.status(404).json({ success: false, error: 'Product not found' });
+  }
+
+  const { options } = parseResult.data;
+  const hasVariants = parseBool(pickFirst(req.body.hasVariants, req.body.has_variants, product.hasVariants), false);
+
+  const updatedProduct = {
+    ...product,
+    options,
+    hasVariants,
+    has_variants: hasVariants,
+    updated_at: new Date().toISOString(),
+  };
+
+  try {
+    const saved = await saveMysqlProduct(updatedProduct);
+    setCachedProduct(saved || updatedProduct);
+  } catch (dbErr: unknown) {
+    console.error('[Products API] Failed to update options in MySQL:', dbErr);
+    return res.status(500).json({ success: false, error: 'Failed to save product options to database.' });
+  }
+
+  cartStreamManager.broadcastProductChange(product.id, {
+    options,
+    hasVariants,
+  });
+  res.json({ success: true, message: 'Options updated successfully.', options, hasVariants });
+}));
+
+// 8. POST /:id/variants/generate
+router.post(['/:id/variants/generate', '/:id/variants/generate/'], requireAdmin, asyncHandler(async (req: Request, res: Response) => {
+  await loadProductsCache();
+  const pid = String(req.params.id);
+  const product = getCachedProduct(pid);
+  if (!product) {
+    return res.status(404).json({ success: false, error: 'Product not found' });
+  }
+
+  const options: any[] = req.body.options || product.options || [];
+  const validOptions = options.filter(o => o.name && o.values && o.values.length > 0);
+
+  if (validOptions.length === 0) {
+    return res.status(400).json({ success: false, error: 'Cannot generate variant matrix without defined options and values.' });
+  }
+
+  const totalCombinations = validOptions.reduce((acc, opt) => acc * opt.values.length, 1);
+  if (totalCombinations > 250) {
+    return res.status(400).json({
+      success: false,
+      error: `Combination count (${totalCombinations}) exceeds maximum allowed limit of 250. Please reduce options or option values.`,
+    });
+  }
+
+  const optionValueArrays = validOptions.map(opt =>
+    opt.values.map((v: any) => ({
+      optionKey: String(opt.name || '').toLowerCase().trim().replace(/[\s-]+/g, '_'),
+      valueName: typeof v === 'string' ? v.trim() : String(v.name || '').trim(),
+    }))
+  );
+
+  const cartesian = (arrays: any[][]): any[][] => {
+    return arrays.reduce((acc, curr) =>
+      acc.flatMap(d => curr.map(e => [...d, e])),
+      [[]] as any[][]
+    );
+  };
+
+  const combinations = cartesian(optionValueArrays);
+  const existingVariants = product.variants || product.variantMatrix || product.variant_matrix || [];
+  const basePrice = Number(req.body.basePrice || product.price || 0);
+  const baseSku = String(req.body.baseSku || product.sku || 'SKU').toUpperCase().trim();
+
+  // Track all used SKUs to guarantee collision-free generation
+  const seenSkus = new Set<string>();
+  for (const ev of existingVariants) {
+    if (ev.sku) seenSkus.add(String(ev.sku).trim().toUpperCase());
+  }
+
+  const newVariants = combinations.map(combo => {
+    const attributes: Record<string, string> = {};
+    combo.forEach(c => {
+      attributes[c.optionKey] = c.valueName;
+    });
+
+    const existing = existingVariants.find((v: any) => {
+      const keysA = Object.keys(v.attributes || {});
+      const keysB = Object.keys(attributes);
+      if (keysA.length !== keysB.length) return false;
+      return keysB.every(k => String(v.attributes[k] ?? '').toLowerCase() === String(attributes[k] ?? '').toLowerCase());
+    });
+
+    if (existing) {
+      if (existing.sku) seenSkus.add(String(existing.sku).trim().toUpperCase());
+      return {
+        ...existing,
+        attributes,
+      };
+    }
+
+    const skuSuffix = Object.values(attributes)
+      .map(val => String(val ?? '').replace(/[^a-zA-Z0-9]/g, '').substring(0, 3).toUpperCase())
+      .filter(Boolean)
+      .join('-');
+
+    const baseCandidate = `${baseSku}-${skuSuffix || 'DEF'}`;
+    let candidate = baseCandidate;
+    let counter = 1;
+    while (seenSkus.has(candidate.toUpperCase())) {
+      counter++;
+      candidate = `${baseCandidate}-${counter}`;
+    }
+    seenSkus.add(candidate.toUpperCase());
+
+    return {
+      id: `var-${crypto.randomUUID()}`,
+      sku: candidate,
+      attributes,
+      price: basePrice,
+      priceOverride: null,
+      compareAtPrice: null,
+      stockQty: 10,
+      active: true,
+    };
+  });
+
+  res.json({ success: true, variants: newVariants });
+}));
+
+// 9. PUT /:id/variants
+router.put(['/:id/variants', '/:id/variants/'], requireAdmin, asyncHandler(async (req: Request, res: Response) => {
+  const parseResult = updateVariantsSchema.safeParse(req.body);
+  if (!parseResult.success) {
+    return res.status(400).json({
+      success: false,
+      error: parseResult.error.issues[0]?.message || 'Invalid product variants payload.',
+      details: parseResult.error.format(),
+    });
+  }
+
+  await loadProductsCache();
+  const pid = String(req.params.id);
+  const product = getCachedProduct(pid);
+  if (!product) {
+    return res.status(404).json({ success: false, error: 'Product not found' });
+  }
+
+  const { variants } = parseResult.data;
+  const hasVariants = parseBool(pickFirst(req.body.hasVariants, req.body.has_variants, product.hasVariants), false);
+
+  if (hasVariants && variants.length === 0) {
+    return res.status(400).json({ success: false, error: 'At least one variant must be created when variants are enabled.' });
+  }
+
+  const updatedProduct = {
+    ...product,
+    hasVariants,
+    has_variants: hasVariants,
+    variant_matrix: variants,
+    variantMatrix: variants,
+    variants,
+    updated_at: new Date().toISOString(),
+  };
+
+  try {
+    const saved = await saveMysqlProduct(updatedProduct);
+    setCachedProduct(saved || updatedProduct);
+  } catch (dbErr: unknown) {
+    console.error('[Products API] Failed to update variants in MySQL:', dbErr);
+    return res.status(500).json({ success: false, error: 'Failed to save variants to database.' });
+  }
+
+  cartStreamManager.broadcastProductChange(product.id, {
+    variants,
+    variant_matrix: variants,
+    hasVariants,
+  });
+  res.json({ success: true, message: 'Variants updated successfully.', variants, hasVariants });
+}));
+
+// 10. Reviews Endpoints
+router.get(['/:id/reviews/summary', '/:id/reviews/summary/'], asyncHandler(async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const summary = await getMysqlProductReviewsSummary(id);
-
     res.json({
       success: true,
       ...summary,
@@ -992,10 +867,9 @@ router.get(['/:id/reviews/summary', '/:id/reviews/summary/'], async (req: Reques
     const message = err instanceof Error ? err.message : 'Failed to retrieve review summary';
     res.status(500).json({ success: false, error: message });
   }
-});
+}));
 
-// Public: Reviews for a product (paginated, sorted, newest first)
-router.get(['/:id/reviews', '/:id/reviews/'], async (req: Request, res: Response) => {
+router.get(['/:id/reviews', '/:id/reviews/'], asyncHandler(async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { rating, sort, page, limit } = req.query;
@@ -1020,611 +894,267 @@ router.get(['/:id/reviews', '/:id/reviews/'], async (req: Request, res: Response
     const message = err instanceof Error ? err.message : 'Failed to retrieve reviews';
     res.status(500).json({ success: false, error: message });
   }
-});
+}));
 
-router.get(['/:id', '/:id/'], async (req: Request, res: Response) => {
+// 11. GET /:id (Single Product Details)
+router.get(['/:id', '/:id/'], optionalAuth, asyncHandler(async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=120');
   await loadProductsCache();
-  const pid = String(req.params.id);
-  let item = productsCache.find(p => String(p.id) === pid || p.slug === pid || p.sku === pid);
+  const isAdmin = Boolean(req.user && (req.user.role === 'admin' || req.user.is_staff || req.user.is_superuser));
+
+  let item = getCachedProduct(req.params.id);
   if (!item) {
     try {
-      const dbProduct = await getMysqlProductById(pid);
-      if (dbProduct) {
-        productsCache.push(dbProduct);
-        item = dbProduct;
+      const mysqlProduct = await getMysqlProductById(req.params.id);
+      if (mysqlProduct) {
+        setCachedProduct(mysqlProduct);
+        item = getCachedProduct(req.params.id);
       }
-    } catch {}
+    } catch (lookupErr) {
+      console.warn('[Products API] Fallback MySQL lookup warning for ID:', req.params.id, lookupErr);
+    }
   }
+
   if (!item) {
     return res.status(404).json({ success: false, error: 'Product not found' });
   }
-  res.json(normalizeProductVariants(item));
-});
 
-router.post(['/', ''], requireAdmin, async (req: Request, res: Response) => {
-  await loadProductsCache();
-  const rawImages = req.body.images || req.body.gallery_images;
-  let parsedImages: string[] = [];
-  if (Array.isArray(rawImages)) {
-    parsedImages = rawImages.filter((img: any) => typeof img === 'string' && img.trim().length > 0);
-  } else if (typeof rawImages === 'string' && rawImages.trim().startsWith('[')) {
-    try {
-      const parsed = JSON.parse(rawImages);
-      if (Array.isArray(parsed)) parsedImages = parsed.filter((img: any) => typeof img === 'string' && img.trim().length > 0);
-    } catch {
-      parsedImages = rawImages.split(',').map((s: string) => s.trim()).filter(Boolean);
-    }
-  } else if (typeof rawImages === 'string' && rawImages.trim()) {
-    parsedImages = [rawImages.trim()];
+  // Non-admins can only see Active products
+  if (!isAdmin && (item.status || 'Active').toLowerCase() !== 'active') {
+    return res.status(404).json({ success: false, error: 'Product not found' });
   }
 
-  const primaryImg = req.body.image_url || req.body.imageUrl || parsedImages[0] || '';
-  parsedImages = dedupeUrls([primaryImg, ...parsedImages]);
+  res.json(isAdmin ? item : toPublicProduct(item));
+}));
 
-  const rawOpts = req.body.options || [];
-  const rawMatrix = req.body.variant_matrix || req.body.variantMatrix || req.body.variants || [];
-  const rawVars = req.body.variants || req.body.variantMatrix || req.body.variant_matrix || [];
-  const rawVariations = req.body.variations || [];
-  const rawColorImgs = req.body.color_images || req.body.colorImages || {};
-
-  const explicitDisabled = Boolean(
-    req.body.has_variants === false ||
-    req.body.hasVariants === false ||
-    req.body.has_variants === 0 ||
-    req.body.hasVariants === 0 ||
-    req.body.has_variants === 'false' ||
-    req.body.hasVariants === 'false'
-  );
-
-  const hasVariantsComputed = !explicitDisabled && Boolean(
-    req.body.has_variants === true ||
-    req.body.hasVariants === true ||
-    req.body.has_variants === 1 ||
-    req.body.hasVariants === 1 ||
-    req.body.has_variants === 'true' ||
-    req.body.hasVariants === 'true' ||
-    (Array.isArray(rawOpts) && rawOpts.length > 0) ||
-    (Array.isArray(rawMatrix) && rawMatrix.length > 0) ||
-    (Array.isArray(rawVars) && rawVars.length > 0) ||
-    (Array.isArray(rawVariations) && rawVariations.some((v: any) => v && Array.isArray(v.options) && v.options.length > 0))
-  );
-
-  const rawFeatures = req.body.features;
-  let parsedFeatures: string[] = [];
-  if (Array.isArray(rawFeatures)) {
-    parsedFeatures = rawFeatures.map((f: any) => String(f).trim()).filter(Boolean);
-  } else if (typeof rawFeatures === 'string' && rawFeatures.trim().startsWith('[')) {
-    try {
-      const parsed = JSON.parse(rawFeatures);
-      if (Array.isArray(parsed)) parsedFeatures = parsed.map((f: any) => String(f).trim()).filter(Boolean);
-    } catch {
-      parsedFeatures = rawFeatures.split('\n').map((s: string) => s.trim()).filter(Boolean);
-    }
-  } else if (typeof rawFeatures === 'string' && rawFeatures.trim()) {
-    parsedFeatures = rawFeatures.split('\n').map((s: string) => s.trim()).filter(Boolean);
-  }
-
-  const submittedPrice = Number(req.body.price || req.body.basePrice || 0);
-  const submittedCost = req.body.cost_price !== undefined && req.body.cost_price !== null && req.body.cost_price !== ''
-    ? Number(req.body.cost_price)
-    : req.body.costPrice !== undefined && req.body.costPrice !== null && req.body.costPrice !== ''
-      ? Number(req.body.costPrice)
-      : null;
-
-  if (submittedCost !== null && submittedCost > 0 && submittedPrice > 0 && submittedPrice < submittedCost) {
+// 12. PUT /:id (Update Product)
+router.put(['/:id', '/:id/'], requireAdmin, asyncHandler(async (req: Request, res: Response) => {
+  const parseResult = updateProductSchema.safeParse(req.body);
+  if (!parseResult.success) {
     return res.status(400).json({
       success: false,
-      error: `Base Selling Price (${submittedPrice}) cannot be lower than Cost Price (${submittedCost}).`,
+      error: parseResult.error.issues[0]?.message || 'Product validation failed.',
+      details: parseResult.error.issues,
     });
   }
+  const data = parseResult.data;
 
-  const newProduct = {
-    ...req.body,
-    id: req.body.id || `prod-${Date.now()}`,
-    sku: req.body.sku || `SKU-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-    name: req.body.name || 'New Product',
-    brand: req.body.brand || '',
-    countryOfOrigin: req.body.countryOfOrigin || req.body.country_of_origin || '',
-    country_of_origin: req.body.country_of_origin || req.body.countryOfOrigin || '',
-    description: req.body.description || '',
-    shortDescription: req.body.shortDescription || req.body.short_description || '',
-    detailedDescription: req.body.detailedDescription || req.body.detailed_description || req.body.description || '',
-    features: parsedFeatures,
-    specifications: Array.isArray(req.body.specifications) ? req.body.specifications : (Array.isArray(req.body.specs) ? req.body.specs.map((s: any) => ({ key: s.label, value: s.value })) : []),
-    whatsInTheBox: req.body.whatsInTheBox || '',
-    price: Number(req.body.price || 0),
-    original_price: (req.body.original_price || req.body.originalPrice || req.body.compareAtPrice || req.body.compare_at_price || req.body.previousPrice)
-      ? Number(req.body.original_price ?? req.body.originalPrice ?? req.body.compareAtPrice ?? req.body.compare_at_price ?? req.body.previousPrice)
-      : null,
-    originalPrice: (req.body.original_price || req.body.originalPrice || req.body.compareAtPrice || req.body.compare_at_price || req.body.previousPrice)
-      ? Number(req.body.original_price ?? req.body.originalPrice ?? req.body.compareAtPrice ?? req.body.compare_at_price ?? req.body.previousPrice)
-      : null,
-    compareAtPrice: (req.body.compareAtPrice || req.body.compare_at_price || req.body.original_price || req.body.originalPrice || req.body.previousPrice)
-      ? Number(req.body.compareAtPrice ?? req.body.compare_at_price ?? req.body.original_price ?? req.body.originalPrice ?? req.body.previousPrice)
-      : null,
-    cost_price: req.body.cost_price !== undefined && req.body.cost_price !== null && req.body.cost_price !== ''
-      ? Number(req.body.cost_price)
-      : req.body.costPrice !== undefined && req.body.costPrice !== null && req.body.costPrice !== ''
-        ? Number(req.body.costPrice)
-        : null,
-    costPrice: req.body.costPrice !== undefined && req.body.costPrice !== null && req.body.costPrice !== ''
-      ? Number(req.body.costPrice)
-      : req.body.cost_price !== undefined && req.body.cost_price !== null && req.body.cost_price !== ''
-        ? Number(req.body.cost_price)
-        : null,
-    category: req.body.category || 'General',
-    type: req.body.type || 'physical',
-    status: req.body.status || 'Active',
-    image_url: primaryImg,
-    imageUrl: primaryImg,
-    images: parsedImages,
-    gallery_images: parsedImages,
-    stock: req.body.stock !== undefined ? Number(req.body.stock) : 10,
-    low_stock_threshold: req.body.low_stock_threshold ? Number(req.body.low_stock_threshold) : 5,
-    track_stock: req.body.track_stock !== false,
-    is_featured: Boolean(req.body.is_featured),
-    tags: typeof req.body.tags === 'string' ? req.body.tags : (Array.isArray(req.body.tags) ? req.body.tags.join(', ') : ''),
-    has_size_guide: (() => {
-      const explicitFalse =
-        req.body.has_size_guide === false ||
-        req.body.hasSizeGuide === false ||
-        req.body.has_size_guide === 0 ||
-        req.body.hasSizeGuide === 0 ||
-        req.body.has_size_guide === 'false' ||
-        req.body.hasSizeGuide === 'false' ||
-        req.body.has_size_guide === '0' ||
-        req.body.hasSizeGuide === '0';
-      if (explicitFalse) return false;
-      const v = req.body.has_size_guide !== undefined ? req.body.has_size_guide : req.body.hasSizeGuide;
-      return Boolean(v === true || v === 1 || v === '1' || v === 'true');
-    })(),
-    hasSizeGuide: (() => {
-      const explicitFalse =
-        req.body.has_size_guide === false ||
-        req.body.hasSizeGuide === false ||
-        req.body.has_size_guide === 0 ||
-        req.body.hasSizeGuide === 0 ||
-        req.body.has_size_guide === 'false' ||
-        req.body.hasSizeGuide === 'false' ||
-        req.body.has_size_guide === '0' ||
-        req.body.hasSizeGuide === '0';
-      if (explicitFalse) return false;
-      const v = req.body.has_size_guide !== undefined ? req.body.has_size_guide : req.body.hasSizeGuide;
-      return Boolean(v === true || v === 1 || v === '1' || v === 'true');
-    })(),
-    size_guide_type: req.body.size_guide_type || req.body.sizeGuideType || 'custom_women',
-    sizeGuideType: req.body.size_guide_type || req.body.sizeGuideType || 'custom_women',
-    size_guide: req.body.size_guide || req.body.sizeGuide || '',
-    sizeGuide: req.body.size_guide || req.body.sizeGuide || '',
-    available_sizes: Array.isArray(req.body.available_sizes || req.body.availableSizes) ? (req.body.available_sizes || req.body.availableSizes) : [],
-    availableSizes: Array.isArray(req.body.available_sizes || req.body.availableSizes) ? (req.body.available_sizes || req.body.availableSizes) : [],
-    color_options: Array.isArray(req.body.color_options || req.body.colorOptions) ? (req.body.color_options || req.body.colorOptions) : [],
-    colorOptions: Array.isArray(req.body.color_options || req.body.colorOptions) ? (req.body.color_options || req.body.colorOptions) : [],
-    material: req.body.material || '',
-    care_instructions: req.body.care_instructions || req.body.careInstructions || '',
-    careInstructions: req.body.care_instructions || req.body.careInstructions || '',
-    has_variants: hasVariantsComputed,
-    hasVariants: hasVariantsComputed,
-    options: hasVariantsComputed ? rawOpts : [],
-    color_images: hasVariantsComputed ? rawColorImgs : {},
-    colorImages: hasVariantsComputed ? rawColorImgs : {},
-    variations: hasVariantsComputed ? rawVariations : [],
-    variant_matrix: hasVariantsComputed ? rawMatrix : [],
-    variantMatrix: hasVariantsComputed ? rawMatrix : [],
-    variants: hasVariantsComputed ? rawVars : [],
-    unit_measurement: req.body.unit_measurement || req.body.unitMeasurement || '',
-    unit_value: req.body.unit_value !== undefined ? req.body.unit_value : req.body.unitValue,
-    weight: req.body.weight || '',
-    length: req.body.length || '',
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  };
-
-  let savedProduct = newProduct;
-  try {
-    const saved = await saveMysqlProduct(newProduct);
-    if (saved) savedProduct = saved;
-  } catch (dbErr: any) {
-    console.error('[Products API] Failed to save product to MySQL database:', dbErr);
-    return res.status(500).json({ success: false, error: dbErr?.message || 'Failed to save product to database' });
-  }
-
-  const existingIdx = productsCache.findIndex(p => p.id === savedProduct.id);
-  if (existingIdx !== -1) {
-    productsCache[existingIdx] = savedProduct;
-  } else {
-    productsCache.unshift(savedProduct);
-  }
-
-  // Record initial inventory audit log
-  if (savedProduct.stock !== undefined && savedProduct.stock !== null) {
-    try {
-      await addSqliteInventoryAuditLog({
-        productId: savedProduct.id,
-        productName: savedProduct.name,
-        productSku: savedProduct.sku,
-        changeQuantity: Number(savedProduct.stock),
-        newStock: Number(savedProduct.stock),
-        reason: 'Initial Stock Creation',
-        details: `Initial stock of ${savedProduct.stock} units recorded upon product creation.`,
-      });
-    } catch (auditErr) {
-      console.warn('[Products API] Failed to record initial inventory audit log:', auditErr);
-    }
-  }
-
-  res.status(201).json({ success: true, message: 'Product created successfully.', product: savedProduct });
-});
-
-router.put(['/:id', '/:id/'], requireAdmin, async (req: Request, res: Response) => {
   await loadProductsCache();
   const pid = String(req.params.id);
-  let idx = productsCache.findIndex(p => String(p.id) === pid || (p.sku && p.sku === pid) || (p.slug && p.slug === pid));
-  if (idx === -1) {
+  let existingProduct = getCachedProduct(pid);
+  if (!existingProduct) {
     try {
       const mysqlProduct = await getMysqlProductById(pid);
       if (mysqlProduct) {
-        productsCache.push(mysqlProduct);
-        idx = productsCache.length - 1;
+        setCachedProduct(mysqlProduct);
+        existingProduct = getCachedProduct(pid);
       }
     } catch (lookupErr) {
       console.warn('[Products API] Fallback MySQL lookup warning for ID:', pid, lookupErr);
     }
   }
 
-  if (idx === -1) {
-    const rawImages = req.body.images || req.body.gallery_images;
-    let parsedImages: string[] = [];
-    if (Array.isArray(rawImages)) {
-      parsedImages = rawImages.filter((img: any) => typeof img === 'string' && img.trim().length > 0);
-    } else if (typeof rawImages === 'string' && rawImages.trim().startsWith('[')) {
-      try {
-        const parsed = JSON.parse(rawImages);
-        if (Array.isArray(parsed)) parsedImages = parsed.filter((img: any) => typeof img === 'string' && img.trim().length > 0);
-      } catch {
-        parsedImages = rawImages.split(',').map((s: string) => s.trim()).filter(Boolean);
-      }
-    } else if (typeof rawImages === 'string' && rawImages.trim()) {
-      parsedImages = [rawImages.trim()];
-    }
-
-    const primaryImg = req.body.image_url || req.body.imageUrl || parsedImages[0] || '';
-    parsedImages = dedupeUrls([primaryImg, ...parsedImages]);
-
-    const createdProduct = {
-      ...req.body,
-      id: pid,
-      name: req.body.name || 'Product',
-      sku: req.body.sku || `SKU-${pid}`,
-      image_url: primaryImg,
-      imageUrl: primaryImg,
-      images: parsedImages,
-      gallery_images: parsedImages,
-      updated_at: new Date().toISOString(),
-    };
-
-    try {
-      const saved = await saveMysqlProduct(createdProduct);
-      if (saved) {
-        productsCache.unshift(saved);
-        return res.json({ success: true, message: 'Product updated successfully.', product: saved });
-      }
-    } catch (upsertErr) {
-      console.error('[Products API] Upsert notice:', upsertErr);
-    }
-    productsCache.unshift(createdProduct);
-    return res.json({ success: true, message: 'Product updated successfully.', product: createdProduct });
-  }
-
-  const previousStock = productsCache[idx].stock !== undefined ? Number(productsCache[idx].stock) : 0;
-  const rawImages = req.body.images || req.body.gallery_images;
-  let parsedImages = productsCache[idx].images;
-  if (Array.isArray(rawImages)) {
-    parsedImages = rawImages.filter((img: any) => typeof img === 'string' && img.trim().length > 0);
-  } else if (typeof rawImages === 'string' && rawImages.trim().startsWith('[')) {
-    try {
-      const parsed = JSON.parse(rawImages);
-      if (Array.isArray(parsed)) parsedImages = parsed.filter((img: any) => typeof img === 'string' && img.trim().length > 0);
-    } catch {
-      parsedImages = rawImages.split(',').map((s: string) => s.trim()).filter(Boolean);
-    }
-  }
-
-  const primaryImg = req.body.image_url || req.body.imageUrl || (parsedImages && parsedImages[0]) || productsCache[idx].imageUrl;
-  if (parsedImages) {
-    parsedImages = dedupeUrls([primaryImg, ...parsedImages]);
-  }
-
-  const costVal = req.body.cost_price !== undefined && req.body.cost_price !== null && req.body.cost_price !== ''
-    ? Number(req.body.cost_price)
-    : (req.body.costPrice !== undefined && req.body.costPrice !== null && req.body.costPrice !== ''
-      ? Number(req.body.costPrice)
-      : (productsCache[idx].costPrice !== undefined && productsCache[idx].costPrice !== null ? productsCache[idx].costPrice : productsCache[idx].cost_price));
-
-  const updatedPrice = req.body.price !== undefined
-    ? Number(req.body.price)
-    : (req.body.basePrice !== undefined ? Number(req.body.basePrice) : Number(productsCache[idx].price || 0));
-  if (costVal !== undefined && costVal !== null && Number(costVal) > 0 && updatedPrice > 0 && updatedPrice < Number(costVal)) {
-    return res.status(400).json({
-      success: false,
-      error: `Base Selling Price (${updatedPrice}) cannot be lower than Cost Price (${costVal}).`,
-    });
-  }
-
-  const rawOpts = req.body.options !== undefined ? req.body.options : (productsCache[idx].options || []);
-  const rawMatrix = req.body.variant_matrix || req.body.variantMatrix || req.body.variants || productsCache[idx].variant_matrix || productsCache[idx].variantMatrix || productsCache[idx].variants || [];
-  const rawVars = req.body.variants || req.body.variantMatrix || req.body.variant_matrix || productsCache[idx].variants || productsCache[idx].variantMatrix || productsCache[idx].variant_matrix || [];
-  const rawVariations = req.body.variations || productsCache[idx].variations || [];
-  const rawColorImgs = req.body.color_images || req.body.colorImages || productsCache[idx].color_images || productsCache[idx].colorImages || {};
-
-  const explicitDisabled = Boolean(
-    req.body.has_variants === false ||
-    req.body.hasVariants === false ||
-    req.body.has_variants === 0 ||
-    req.body.hasVariants === 0 ||
-    req.body.has_variants === 'false' ||
-    req.body.hasVariants === 'false'
-  );
-
-  const hasVariantsComputed = !explicitDisabled && Boolean(
-    req.body.has_variants === true ||
-    req.body.hasVariants === true ||
-    req.body.has_variants === 1 ||
-    req.body.hasVariants === 1 ||
-    req.body.has_variants === 'true' ||
-    req.body.hasVariants === 'true' ||
-    (Array.isArray(rawOpts) && rawOpts.length > 0) ||
-    (Array.isArray(rawMatrix) && rawMatrix.length > 0) ||
-    (Array.isArray(rawVars) && rawVars.length > 0) ||
-    (Array.isArray(rawVariations) && rawVariations.some((v: any) => v && Array.isArray(v.options) && v.options.length > 0))
-  );
-
-  const updatedStock = req.body.stock !== undefined ? Number(req.body.stock) : productsCache[idx].stock;
-
-  let updatedFeatures = productsCache[idx].features || [];
-  if (req.body.features !== undefined) {
-    const rawF = req.body.features;
-    if (Array.isArray(rawF)) {
-      updatedFeatures = rawF.map((f: any) => String(f).trim()).filter(Boolean);
-    } else if (typeof rawF === 'string' && rawF.trim().startsWith('[')) {
-      try {
-        const parsed = JSON.parse(rawF);
-        if (Array.isArray(parsed)) updatedFeatures = parsed.map((f: any) => String(f).trim()).filter(Boolean);
-      } catch {
-        updatedFeatures = rawF.split('\n').map((s: string) => s.trim()).filter(Boolean);
-      }
-    } else if (typeof rawF === 'string' && rawF.trim()) {
-      updatedFeatures = rawF.split('\n').map((s: string) => s.trim()).filter(Boolean);
-    } else {
-      updatedFeatures = [];
-    }
-  }
-
-  productsCache[idx] = {
-    ...productsCache[idx],
-    ...req.body,
-    features: updatedFeatures,
-    stock: updatedStock,
-    cost_price: costVal !== undefined ? costVal : null,
-    costPrice: costVal !== undefined ? costVal : null,
-    image_url: primaryImg,
-    imageUrl: primaryImg,
-    images: parsedImages && parsedImages.length > 0 ? parsedImages : (primaryImg ? [primaryImg] : []),
-    gallery_images: parsedImages && parsedImages.length > 0 ? parsedImages : (primaryImg ? [primaryImg] : []),
-    has_variants: hasVariantsComputed,
-    hasVariants: hasVariantsComputed,
-    options: hasVariantsComputed ? rawOpts : [],
-    color_images: hasVariantsComputed ? rawColorImgs : {},
-    colorImages: hasVariantsComputed ? rawColorImgs : {},
-    variations: hasVariantsComputed ? rawVariations : [],
-    variant_matrix: hasVariantsComputed ? rawMatrix : [],
-    variantMatrix: hasVariantsComputed ? rawMatrix : [],
-    variants: hasVariantsComputed ? rawVars : [],
-    has_size_guide: (() => {
-      const explicitFalse =
-        req.body.has_size_guide === false ||
-        req.body.hasSizeGuide === false ||
-        req.body.has_size_guide === 0 ||
-        req.body.hasSizeGuide === 0 ||
-        req.body.has_size_guide === 'false' ||
-        req.body.hasSizeGuide === 'false' ||
-        req.body.has_size_guide === '0' ||
-        req.body.hasSizeGuide === '0';
-      if (explicitFalse) return false;
-      if (req.body.has_size_guide !== undefined) {
-        return Boolean(req.body.has_size_guide === true || req.body.has_size_guide === 1 || req.body.has_size_guide === '1' || req.body.has_size_guide === 'true');
-      }
-      if (req.body.hasSizeGuide !== undefined) {
-        return Boolean(req.body.hasSizeGuide === true || req.body.hasSizeGuide === 1 || req.body.hasSizeGuide === '1' || req.body.hasSizeGuide === 'true');
-      }
-      return Boolean(productsCache[idx].has_size_guide || productsCache[idx].hasSizeGuide);
-    })(),
-    hasSizeGuide: (() => {
-      const explicitFalse =
-        req.body.has_size_guide === false ||
-        req.body.hasSizeGuide === false ||
-        req.body.has_size_guide === 0 ||
-        req.body.hasSizeGuide === 0 ||
-        req.body.has_size_guide === 'false' ||
-        req.body.hasSizeGuide === 'false' ||
-        req.body.has_size_guide === '0' ||
-        req.body.hasSizeGuide === '0';
-      if (explicitFalse) return false;
-      if (req.body.has_size_guide !== undefined) {
-        return Boolean(req.body.has_size_guide === true || req.body.has_size_guide === 1 || req.body.has_size_guide === '1' || req.body.has_size_guide === 'true');
-      }
-      if (req.body.hasSizeGuide !== undefined) {
-        return Boolean(req.body.hasSizeGuide === true || req.body.hasSizeGuide === 1 || req.body.hasSizeGuide === '1' || req.body.hasSizeGuide === 'true');
-      }
-      return Boolean(productsCache[idx].has_size_guide || productsCache[idx].hasSizeGuide);
-    })(),
-    size_guide_type: req.body.size_guide_type || req.body.sizeGuideType || productsCache[idx].size_guide_type || productsCache[idx].sizeGuideType || 'custom_women',
-    sizeGuideType: req.body.size_guide_type || req.body.sizeGuideType || productsCache[idx].size_guide_type || productsCache[idx].sizeGuideType || 'custom_women',
-    size_guide: req.body.size_guide !== undefined ? req.body.size_guide : req.body.sizeGuide !== undefined ? req.body.sizeGuide : productsCache[idx].size_guide,
-    sizeGuide: req.body.size_guide !== undefined ? req.body.size_guide : req.body.sizeGuide !== undefined ? req.body.sizeGuide : productsCache[idx].sizeGuide,
-    available_sizes: Array.isArray(req.body.available_sizes || req.body.availableSizes) ? (req.body.available_sizes || req.body.availableSizes) : productsCache[idx].available_sizes,
-    availableSizes: Array.isArray(req.body.available_sizes || req.body.availableSizes) ? (req.body.available_sizes || req.body.availableSizes) : productsCache[idx].availableSizes,
-    color_options: Array.isArray(req.body.color_options || req.body.colorOptions) ? (req.body.color_options || req.body.colorOptions) : productsCache[idx].color_options,
-    colorOptions: Array.isArray(req.body.color_options || req.body.colorOptions) ? (req.body.color_options || req.body.colorOptions) : productsCache[idx].colorOptions,
-    material: req.body.material !== undefined ? req.body.material : productsCache[idx].material,
-    care_instructions: req.body.care_instructions !== undefined ? req.body.care_instructions : req.body.careInstructions !== undefined ? req.body.careInstructions : productsCache[idx].care_instructions,
-    careInstructions: req.body.care_instructions !== undefined ? req.body.care_instructions : req.body.careInstructions !== undefined ? req.body.careInstructions : productsCache[idx].careInstructions,
-    unit_measurement: req.body.unit_measurement || req.body.unitMeasurement || productsCache[idx].unit_measurement || '',
-    unit_value: req.body.unit_value !== undefined ? req.body.unit_value : (req.body.unitValue !== undefined ? req.body.unitValue : productsCache[idx].unit_value),
-    updated_at: new Date().toISOString(),
-  };
-
-  try {
-    const saved = await saveMysqlProduct(productsCache[idx]);
-    if (saved) productsCache[idx] = saved;
-  } catch (dbErr) {
-    console.error('[Products API] Failed to update product in MySQL:', dbErr);
-  }
-
-  // Broadcast real-time changes to active cart streams
-  cartStreamManager.broadcastProductChange(productsCache[idx].id, {
-    price: productsCache[idx].price,
-    original_price: productsCache[idx].original_price,
-    stock: productsCache[idx].stock,
-    status: productsCache[idx].status,
-    name: productsCache[idx].name,
-    images: productsCache[idx].images,
-    image_url: productsCache[idx].image_url,
-    imageUrl: productsCache[idx].imageUrl,
-    variants: productsCache[idx].variants,
-  });
-
-  // Record inventory change if stock was adjusted
-  if (req.body.stock !== undefined && Number(req.body.stock) !== previousStock) {
-    const diff = Number(req.body.stock) - previousStock;
-    try {
-      await addSqliteInventoryAuditLog({
-        productId: productsCache[idx].id,
-        productName: productsCache[idx].name,
-        productSku: productsCache[idx].sku,
-        changeQuantity: diff,
-        newStock: Number(req.body.stock),
-        reason: req.body.stockAdjustmentReason || 'Admin Manual Adjustment',
-        details: `Stock changed from ${previousStock} to ${req.body.stock} (${diff > 0 ? `+${diff}` : diff}).`,
-      });
-    } catch (auditErr) {
-      console.warn('[Products API] Failed to record stock change audit log:', auditErr);
-    }
-  }
-
-  res.json({ success: true, message: 'Product updated successfully.', product: productsCache[idx] });
-});
-
-router.delete(['/:id', '/:id/'], requireAdmin, async (req: Request, res: Response) => {
-  await loadProductsCache();
-  const pid = String(req.params.id);
-  let idx = productsCache.findIndex(p => String(p.id) === pid);
-  if (idx === -1) {
-    try {
-      const deletedFromDb = await deleteSqliteProduct(pid);
-      if (deletedFromDb) {
-        await loadProductsCache(true);
-        cartStreamManager.broadcastProductChange(pid, {
-          status: 'deleted',
-          deleted: true,
-          stock: 0,
-        });
-        return res.json({ success: true, message: 'Product deleted successfully.' });
-      }
-    } catch { }
+  if (!existingProduct) {
     return res.status(404).json({ success: false, error: 'Product not found' });
   }
 
-  const deleted = productsCache.splice(idx, 1)[0];
-  try {
-    await deleteSqliteProduct(pid);
-  } catch (dbErr) {
-    console.warn('[Products API] Delete SQLite notice:', dbErr);
+  if (data.stock !== undefined && data.stock !== null) {
+    const numStock = Number(data.stock);
+    if (isNaN(numStock) || numStock < 0) {
+      return res.status(400).json({ success: false, error: 'Stock quantity cannot be negative.' });
+    }
   }
-  await persistProductsCache();
 
-  // Broadcast deletion to all carts
-  cartStreamManager.broadcastProductChange(deleted.id, {
+  const rawImages = data.images || data.gallery_images;
+  let parsedImages = existingProduct.images;
+  if (rawImages !== undefined) {
+    parsedImages = parseJsonArray<string>(rawImages).filter(isValidImageUrl);
+  }
+
+  const primaryImg = (data.image_url && isValidImageUrl(data.image_url))
+    ? data.image_url.trim()
+    : (data.imageUrl && isValidImageUrl(data.imageUrl))
+      ? data.imageUrl.trim()
+      : (parsedImages[0] || existingProduct.imageUrl || existingProduct.image_url || '');
+
+  const cleanImages = dedupeUrls([primaryImg, ...parsedImages].filter(isValidImageUrl)).slice(0, 50);
+
+  const rawSku = data.sku !== undefined ? (data.sku ? String(data.sku).trim() : null) : existingProduct.sku;
+  if (rawSku && rawSku !== existingProduct.sku) {
+    const conflict = getCachedProduct(rawSku);
+    if (conflict && conflict.id !== existingProduct.id) {
+      return res.status(409).json({ success: false, error: `Product with SKU '${rawSku}' already exists.`, code: 'DUPLICATE_ENTRY' });
+    }
+  }
+
+  const safePrice = data.price !== undefined ? Number(data.price) : Number(existingProduct.price || 0);
+  const safeCostPrice = data.costPrice !== undefined
+    ? (data.costPrice !== null ? Number(data.costPrice) : null)
+    : (data.cost_price !== undefined ? (data.cost_price !== null ? Number(data.cost_price) : null) : (existingProduct.costPrice ?? existingProduct.cost_price ?? null));
+
+  if (safeCostPrice !== null && safePrice < safeCostPrice) {
+    return res.status(400).json({
+      success: false,
+      error: `Selling price (${safePrice}) cannot be lower than cost price (${safeCostPrice}).`,
+    });
+  }
+
+  const hasVariants = data.hasVariants !== undefined
+    ? parseBool(data.hasVariants)
+    : (data.has_variants !== undefined ? parseBool(data.has_variants) : existingProduct.hasVariants);
+
+  const updatedProduct: Record<string, any> = {
+    ...existingProduct,
+    name: data.name !== undefined ? data.name : existingProduct.name,
+    sku: rawSku,
+    price: safePrice,
+    basePrice: data.basePrice !== undefined ? (data.basePrice !== null ? Number(data.basePrice) : null) : existingProduct.basePrice,
+    originalPrice: data.originalPrice !== undefined ? data.originalPrice : existingProduct.originalPrice,
+    original_price: data.original_price !== undefined ? data.original_price : existingProduct.original_price,
+    compareAtPrice: data.compareAtPrice !== undefined ? data.compareAtPrice : existingProduct.compareAtPrice,
+    compare_at_price: data.compare_at_price !== undefined ? data.compare_at_price : existingProduct.compare_at_price,
+    costPrice: safeCostPrice,
+    cost_price: safeCostPrice,
+    category: data.category !== undefined ? (data.category || 'Uncategorized') : existingProduct.category,
+    subcategoryId: data.subcategoryId !== undefined ? (data.subcategoryId || null) : existingProduct.subcategoryId,
+    type: data.type !== undefined ? data.type : existingProduct.type,
+    status: data.status !== undefined ? data.status : existingProduct.status,
+    stock: data.stock !== undefined ? Number(data.stock) : existingProduct.stock,
+    lowStockThreshold: data.lowStockThreshold !== undefined ? data.lowStockThreshold : existingProduct.lowStockThreshold,
+    low_stock_threshold: data.low_stock_threshold !== undefined ? data.low_stock_threshold : existingProduct.low_stock_threshold,
+    track_stock: data.track_stock !== undefined ? parseBool(data.track_stock) : existingProduct.track_stock,
+    is_featured: (data.isFeatured !== undefined || data.is_featured !== undefined)
+      ? parseBool(data.isFeatured !== undefined ? data.isFeatured : data.is_featured)
+      : existingProduct.is_featured,
+    isFeatured: (data.isFeatured !== undefined || data.is_featured !== undefined)
+      ? parseBool(data.isFeatured !== undefined ? data.isFeatured : data.is_featured)
+      : (existingProduct.isFeatured ?? existingProduct.is_featured ?? false),
+    description: data.description !== undefined ? sanitizeRichText(data.description) : existingProduct.description,
+    shortDescription: data.shortDescription !== undefined ? (data.shortDescription ? String(data.shortDescription).trim() : null) : existingProduct.shortDescription,
+    short_description: data.short_description !== undefined ? (data.short_description ? String(data.short_description).trim() : null) : existingProduct.short_description,
+    detailedDescription: data.detailedDescription !== undefined ? (data.detailedDescription ? sanitizeRichText(data.detailedDescription) : null) : existingProduct.detailedDescription,
+    detailed_description: data.detailed_description !== undefined ? (data.detailed_description ? sanitizeRichText(data.detailed_description) : null) : existingProduct.detailed_description,
+    features: data.features !== undefined ? parseJsonArray<string>(data.features) : existingProduct.features,
+    specifications: data.specifications !== undefined ? parseJsonArray<any>(data.specifications) : existingProduct.specifications,
+    specs: data.specs !== undefined ? parseJsonArray<any>(data.specs) : existingProduct.specs,
+    whatsInTheBox: data.whatsInTheBox !== undefined ? (data.whatsInTheBox ? String(data.whatsInTheBox).trim() : null) : existingProduct.whatsInTheBox,
+    imageUrl: primaryImg || cleanImages[0] || '',
+    image_url: primaryImg || cleanImages[0] || '',
+    images: cleanImages,
+    gallery_images: cleanImages,
+    tags: data.tags !== undefined ? (Array.isArray(data.tags) ? data.tags : (typeof data.tags === 'string' ? data.tags.split(',').map((t: string) => t.trim()).filter(Boolean) : [])) : existingProduct.tags,
+    hasVariants,
+    has_variants: hasVariants,
+    options: data.options !== undefined ? parseJsonArray<any>(data.options) : existingProduct.options,
+    variantMatrix: data.variant_matrix !== undefined ? parseJsonArray<any>(data.variant_matrix) : (data.variantMatrix !== undefined ? parseJsonArray<any>(data.variantMatrix) : existingProduct.variantMatrix),
+    variant_matrix: data.variant_matrix !== undefined ? parseJsonArray<any>(data.variant_matrix) : (data.variantMatrix !== undefined ? parseJsonArray<any>(data.variantMatrix) : existingProduct.variant_matrix),
+    variants: data.variants !== undefined ? parseJsonArray<any>(data.variants) : existingProduct.variants,
+    variations: data.variations !== undefined ? parseJsonArray<any>(data.variations) : existingProduct.variations,
+    availableSizes: data.availableSizes !== undefined ? parseJsonArray<string>(data.availableSizes) : (data.available_sizes !== undefined ? parseJsonArray<string>(data.available_sizes) : existingProduct.availableSizes),
+    available_sizes: data.available_sizes !== undefined ? parseJsonArray<string>(data.available_sizes) : (data.availableSizes !== undefined ? parseJsonArray<string>(data.availableSizes) : existingProduct.available_sizes),
+    colorOptions: data.colorOptions !== undefined ? parseJsonArray<string>(data.colorOptions) : (data.color_options !== undefined ? parseJsonArray<string>(data.color_options) : existingProduct.colorOptions),
+    color_options: data.color_options !== undefined ? parseJsonArray<string>(data.color_options) : (data.colorOptions !== undefined ? parseJsonArray<string>(data.colorOptions) : existingProduct.color_options),
+    colorImages: data.colorImages !== undefined ? parseJsonObject(data.colorImages) : (data.color_images !== undefined ? parseJsonObject(data.color_images) : existingProduct.colorImages),
+    color_images: data.color_images !== undefined ? parseJsonObject(data.color_images) : (data.colorImages !== undefined ? parseJsonObject(data.colorImages) : existingProduct.color_images),
+    hasSizeGuide: data.hasSizeGuide !== undefined ? parseBool(data.hasSizeGuide) : (data.has_size_guide !== undefined ? parseBool(data.has_size_guide) : existingProduct.hasSizeGuide),
+    has_size_guide: data.has_size_guide !== undefined ? parseBool(data.has_size_guide) : (data.hasSizeGuide !== undefined ? parseBool(data.hasSizeGuide) : existingProduct.has_size_guide),
+    sizeGuideType: data.sizeGuideType !== undefined ? data.sizeGuideType : existingProduct.sizeGuideType,
+    size_guide_type: data.size_guide_type !== undefined ? data.size_guide_type : existingProduct.size_guide_type,
+    sizeGuide: data.sizeGuide !== undefined ? data.sizeGuide : existingProduct.sizeGuide,
+    size_guide: data.size_guide !== undefined ? data.size_guide : existingProduct.size_guide,
+    material: data.material !== undefined ? (data.material ? String(data.material).trim() : '') : existingProduct.material,
+    careInstructions: data.careInstructions !== undefined ? data.careInstructions : existingProduct.careInstructions,
+    care_instructions: data.care_instructions !== undefined ? data.care_instructions : existingProduct.care_instructions,
+    brand: data.brand !== undefined ? (data.brand ? String(data.brand).trim() : null) : existingProduct.brand,
+    countryOfOrigin: data.countryOfOrigin !== undefined ? data.countryOfOrigin : (data.country_of_origin !== undefined ? data.country_of_origin : existingProduct.countryOfOrigin),
+    country_of_origin: data.country_of_origin !== undefined ? data.country_of_origin : (data.countryOfOrigin !== undefined ? data.countryOfOrigin : existingProduct.country_of_origin),
+    unit_measurement: data.unit_measurement !== undefined ? data.unit_measurement : existingProduct.unit_measurement,
+    unitMeasurement: data.unitMeasurement !== undefined ? data.unitMeasurement : existingProduct.unitMeasurement,
+    unit_value: data.unit_value !== undefined ? data.unit_value : existingProduct.unit_value,
+    unitValue: data.unitValue !== undefined ? data.unitValue : existingProduct.unitValue,
+    weight: data.weight !== undefined ? (data.weight !== null ? Number(data.weight) : null) : existingProduct.weight,
+    length: data.length !== undefined ? (data.length !== null ? Number(data.length) : null) : existingProduct.length,
+    updated_at: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  let savedProduct: Product;
+  try {
+    const saved = await saveMysqlProduct(updatedProduct);
+    savedProduct = setCachedProduct(saved || updatedProduct);
+  } catch (dbErr: any) {
+    if (dbErr?.code === 'ER_DUP_ENTRY' || dbErr?.errno === 1062) {
+      return res.status(409).json({ success: false, error: 'A product with this SKU already exists in database.', code: 'DUPLICATE_ENTRY' });
+    }
+    console.error('[Products API] Failed to update product in MySQL:', dbErr);
+    return res.status(500).json({ success: false, error: 'Failed to update product in database.' });
+  }
+
+  cartStreamManager.broadcastProductChange(pid, {
+    status: savedProduct.status,
+    stock: savedProduct.stock,
+  });
+
+  res.json({ success: true, message: 'Product updated successfully.', product: savedProduct });
+  invalidateSeoCache();
+}));
+
+// 13. DELETE /:id (Delete Product)
+router.delete(['/:id', '/:id/'], requireAdmin, asyncHandler(async (req: Request, res: Response) => {
+  await loadProductsCache();
+  const pid = String(req.params.id);
+  let existing = getCachedProduct(pid);
+  if (!existing) {
+    try {
+      const mysqlProduct = await getMysqlProductById(pid);
+      if (mysqlProduct) existing = mysqlProduct;
+    } catch {}
+  }
+  if (!existing) {
+    return res.status(404).json({ success: false, error: 'Product not found' });
+  }
+
+  try {
+    const deleted = await deleteMysqlProduct(existing.id);
+    if (!deleted) {
+      return res.status(500).json({ success: false, error: 'Failed to delete product from database.' });
+    }
+  } catch (dbErr: unknown) {
+    console.error('[Products API] Failed to delete product in MySQL:', dbErr);
+    return res.status(500).json({ success: false, error: 'Failed to delete product from database.' });
+  }
+
+  deleteCachedProduct(existing.id);
+
+  cartStreamManager.broadcastProductChange(existing.id, {
     status: 'deleted',
     deleted: true,
     stock: 0,
   });
 
-  res.json({ success: true, message: `Product "${deleted.name}" deleted successfully.` });
-});
+  res.json({ success: true, message: `Product "${existing.name}" deleted successfully.` });
+  invalidateSeoCache();
+}));
 
 // ==========================================
-// Inventory Audit Logs & Stock Adjustment Endpoints
+// Central Products Error Handling Middleware
 // ==========================================
-router.get('/inventory/logs', requireAdmin, async (req: Request, res: Response) => {
-  try {
-    const limit = req.query.limit ? Number(req.query.limit) : 100;
-    const logs = await getSqliteInventoryAuditLogs(limit);
-    res.json({ success: true, logs });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to fetch inventory audit logs';
-    res.status(500).json({ success: false, error: message });
+router.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+  console.error(`[Products API Error] ${req.method} ${req.originalUrl}:`, err);
+
+  if (err instanceof z.ZodError) {
+    return res.status(400).json({
+      success: false,
+      error: err.issues[0]?.message || 'Validation error',
+      details: err.format(),
+    });
   }
+
+  const message = err instanceof Error ? err.message : 'Internal server error';
+  res.status(500).json({
+    success: false,
+    error: process.env.NODE_ENV === 'production' ? 'An unexpected server error occurred.' : message,
+  });
 });
-
-router.post('/inventory/adjust', requireAdmin, async (req: Request, res: Response) => {
-  try {
-    const { productId, changeQuantity, newStock, reason = 'Manual Stock Adjustment', details = '' } = req.body || {};
-    if (!productId) {
-      return res.status(400).json({ success: false, error: 'productId is required' });
-    }
-
-    await loadProductsCache();
-    const idx = productsCache.findIndex(p => p.id === productId);
-    if (idx === -1) {
-      return res.status(404).json({ success: false, error: 'Product not found' });
-    }
-
-    const currentStock = Number(productsCache[idx].stock || 0);
-    let targetStock = currentStock;
-    let effectiveChange = 0;
-
-    if (newStock !== undefined && newStock !== null) {
-      targetStock = Number(newStock);
-      effectiveChange = targetStock - currentStock;
-    } else if (changeQuantity !== undefined && changeQuantity !== null) {
-      effectiveChange = Number(changeQuantity);
-      targetStock = currentStock + effectiveChange;
-    } else {
-      return res.status(400).json({ success: false, error: 'Either changeQuantity or newStock must be provided.' });
-    }
-
-    productsCache[idx].stock = targetStock;
-    productsCache[idx].updated_at = new Date().toISOString();
-    await persistProductsCache();
-
-    // Broadcast stock change to active carts
-    cartStreamManager.broadcastProductChange(productId, {
-      stock: targetStock,
-    });
-
-    const auditEntry = await addSqliteInventoryAuditLog({
-      productId,
-      productName: productsCache[idx].name,
-      productSku: productsCache[idx].sku,
-      changeQuantity: effectiveChange,
-      newStock: targetStock,
-      reason,
-      details: details || `Stock adjusted by ${effectiveChange > 0 ? `+${effectiveChange}` : effectiveChange} to ${targetStock}.`,
-    });
-
-    res.json({
-      success: true,
-      message: 'Inventory stock adjusted successfully.',
-      currentStock: targetStock,
-      audit: auditEntry,
-    });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to adjust inventory stock';
-    res.status(500).json({ success: false, error: message });
-  }
-});
-
 
 export default router;

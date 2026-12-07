@@ -15,6 +15,7 @@ import {
 } from '../email/db';
 import { emailEvents } from '../email/events';
 import { getMysqlOrderById as getSqliteOrderById, updateMysqlOrderStatus as updateSqliteOrderStatus, saveMysqlOrder as saveSqliteOrder } from '../../src/lib/mysql-db';
+import { sendOrderPurchaseCapi } from '../services/metaCapi';
 import { requireAdmin } from '../middleware/auth';
 
 const router = Router();
@@ -416,6 +417,15 @@ router.post('/mpesa/c2b-confirmation', async (req: Request, res: Response) => {
         isGuest: isGuestOrder,
         userId: order.userId || order.user_id || null,
       });
+
+      void sendOrderPurchaseCapi(
+        {
+          ...order,
+          customerPhone: phoneNumber || order.customerPhone || order.phone,
+          total: paidAmount || Number(order.total),
+        },
+        req
+      );
     }
 
     return res.json({ ResultCode: 0, ResultDesc: 'Confirmation received successfully' });
@@ -502,6 +512,15 @@ router.post('/mpesa/stk-callback', async (req: Request, res: Response) => {
             isGuest: isGuestOrder,
             userId: order.userId || order.user_id || null,
           });
+
+          void sendOrderPurchaseCapi(
+            {
+              ...order,
+              customerPhone: phone || order.customerPhone || order.phone,
+              total: amount || Number(order.total),
+            },
+            req
+          );
         }
       }
     } else {

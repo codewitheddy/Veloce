@@ -110,31 +110,33 @@ export function convertMarkdownTablesToHtml(rawText: string): string {
       }
 
       // Generate HTML Table
-      let tableHtml = `\n<div class="my-6 overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xs w-full max-w-full">\n`;
+      let tableHtml = `\n<div class="my-6 overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white shadow-2xs w-full max-w-full">\n`;
       tableHtml += `  <table class="w-full text-left text-xs sm:text-sm border-collapse min-w-[500px]">\n`;
-      tableHtml += `    <thead class="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700">\n`;
+      tableHtml += `    <thead class="bg-slate-50 border-b border-slate-200 dark:border-slate-700">\n`;
       tableHtml += `      <tr>\n`;
       headers.forEach((h, colIdx) => {
         const align = alignments[colIdx] || 'left';
+        const alignClass = align === 'center' ? 'text-center' : align === 'right' ? 'text-right' : 'text-left';
         const formattedHeader = h
           .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
           .replace(/\*(.*?)\*/g, '<em>$1</em>');
-        tableHtml += `        <th class="py-3 px-4 font-medium text-slate-900 dark:text-slate-100 uppercase tracking-wider text-[11px] text-${align}">${formattedHeader}</th>\n`;
+        tableHtml += `        <th class="py-3 px-4 font-medium text-slate-900 dark:text-slate-100 uppercase tracking-wider text-[11px] ${alignClass}">${formattedHeader}</th>\n`;
       });
       tableHtml += `      </tr>\n`;
       tableHtml += `    </thead>\n`;
-      tableHtml += `    <tbody class="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">\n`;
+      tableHtml += `    <tbody class="divide-y divide-slate-100 dark:divide-slate-700 text-slate-700 dark:text-slate-300">\n`;
       dataRows.forEach((row, rowIdx) => {
-        const zebraClass = rowIdx % 2 === 1 ? 'bg-slate-50/40 dark:bg-slate-800/30' : 'bg-white dark:bg-slate-900';
-        tableHtml += `      <tr class="${zebraClass} hover:bg-indigo-50/30 dark:hover:bg-slate-800/60 transition-colors">\n`;
+        const zebraClass = rowIdx % 2 === 1 ? 'bg-slate-50/40' : 'bg-white';
+        tableHtml += `      <tr class="${zebraClass} hover:bg-indigo-50/30 transition-colors">\n`;
         for (let colIdx = 0; colIdx < headers.length; colIdx++) {
           const cellContent = row[colIdx] || '';
           const align = alignments[colIdx] || 'left';
+          const alignClass = align === 'center' ? 'text-center' : align === 'right' ? 'text-right' : 'text-left';
           const formattedCell = cellContent
             .replace(/\*\*(.*?)\*\*/g, '<strong class="font-medium text-slate-900 dark:text-white">$1</strong>')
             .replace(/\*(.*?)\*/g, '<em class="italic">$1</em>')
             .replace(/~~(.*?)~~/g, '<del class="line-through text-slate-400">$1</del>');
-          tableHtml += `        <td class="py-3 px-4 text-${align}">${formattedCell}</td>\n`;
+          tableHtml += `        <td class="py-3 px-4 ${alignClass}">${formattedCell}</td>\n`;
         }
         tableHtml += `      </tr>\n`;
       });
@@ -158,7 +160,7 @@ export function convertMarkdownTablesToHtml(rawText: string): string {
  * Handles both multiline and inline markdown constructs (e.g. **Heading**, * **Bullet:** text, tables).
  */
 export function formatRichDescription(rawText: string | undefined | null): string {
-  if (!rawText || !rawText.trim()) {
+  if (!rawText || typeof rawText !== 'string' || !rawText.trim()) {
     return '';
   }
 
@@ -178,7 +180,7 @@ export function formatRichDescription(rawText: string | undefined | null): strin
   if (/<(div|table|section|article|figure|ul|ol|header|footer|video|iframe)\b/i.test(text) || (/<p\b/i.test(text) && /<\/[a-z]+>/i.test(text))) {
     return DOMPurify.sanitize(text, {
       ADD_TAGS: ['iframe', 'video', 'source', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'caption'],
-      ADD_ATTR: ['allow', 'allowfullscreen', 'frameborder', 'scrolling', 'target', 'class', 'style', 'colspan', 'rowspan', 'scope']
+      ADD_ATTR: ['allow', 'allowfullscreen', 'frameborder', 'scrolling', 'target', 'class', 'colspan', 'rowspan', 'scope']
     });
   }
 
@@ -293,7 +295,7 @@ export function formatRichDescription(rawText: string | undefined | null): strin
     // Check for CTA / Highlight line: e.g. starts with bold and ends with bold callout
     if (line.startsWith('**') && line.endsWith('**')) {
       resultBlocks.push(
-        `<div class="my-3.5 p-4 rounded-xl border border-indigo-100 dark:border-indigo-900/60 bg-gradient-to-r from-indigo-50/50 via-white to-indigo-50/30 dark:from-indigo-950/40 dark:via-gray-900 dark:to-indigo-950/30 text-indigo-950 dark:text-indigo-200 text-xs sm:text-sm font-medium leading-relaxed shadow-3xs w-full max-w-full break-words">${formattedLine}</div>`
+        `<div class="my-3.5 p-4 rounded-xl border border-indigo-100 bg-indigo-50 text-indigo-950 text-xs sm:text-sm font-medium leading-relaxed shadow-3xs w-full max-w-full break-words">${formattedLine}</div>`
       );
     } else {
       resultBlocks.push(
@@ -307,6 +309,6 @@ export function formatRichDescription(rawText: string | undefined | null): strin
   const fullHtml = resultBlocks.join('\n');
   return DOMPurify.sanitize(fullHtml, {
     ADD_TAGS: ['iframe', 'video', 'source', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'caption'],
-    ADD_ATTR: ['allow', 'allowfullscreen', 'frameborder', 'scrolling', 'target', 'class', 'style', 'colspan', 'rowspan', 'scope']
+    ADD_ATTR: ['allow', 'allowfullscreen', 'frameborder', 'scrolling', 'target', 'class', 'colspan', 'rowspan', 'scope']
   });
 }

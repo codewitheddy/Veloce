@@ -32,7 +32,12 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 // src/lib/image-storage.ts
 function ensureUploadsDir() {
   if (!import_fs.default.existsSync(UPLOADS_DIR)) {
-    import_fs.default.mkdirSync(UPLOADS_DIR, { recursive: true });
+    try {
+      import_fs.default.mkdirSync(UPLOADS_DIR, { recursive: true });
+      console.log("[Image Storage] Created uploads directory:", UPLOADS_DIR);
+    } catch (err) {
+      console.error("[Image Storage] Failed to create uploads directory:", err);
+    }
   }
   return UPLOADS_DIR;
 }
@@ -139,7 +144,23 @@ var init_image_storage = __esm({
     } catch (_) {
       console.warn("[Image Storage] sharp not available, using raw buffer write.");
     }
-    UPLOADS_DIR = import_path.default.resolve(process.cwd(), "public", "uploads");
+    UPLOADS_DIR = (() => {
+      const envPath = process.env.UPLOADS_DIR;
+      if (envPath && import_path.default.isAbsolute(envPath)) {
+        console.log("[Image Storage] Using persistent uploads directory from UPLOADS_DIR env:", envPath);
+        return envPath;
+      }
+      try {
+        if (typeof __dirname === "string" && __dirname) {
+          const candidate = import_path.default.resolve(__dirname, "..", "public", "uploads");
+          return candidate;
+        }
+      } catch (_) {
+      }
+      const defaultPath = import_path.default.resolve(process.cwd(), "public", "uploads");
+      console.log("[Image Storage] Using default uploads directory:", defaultPath);
+      return defaultPath;
+    })();
   }
 });
 
@@ -314,6 +335,7 @@ async function initializeDatabaseSchema() {
         whatsInTheBox LONGTEXT NULL,
         digitalFileUrl LONGTEXT NULL,
         status VARCHAR(50) DEFAULT 'Active',
+        is_featured TINYINT(1) DEFAULT 0,
         paymentRestriction VARCHAR(50) DEFAULT 'both',
         backInStockAlert TINYINT(1) DEFAULT 0,
         has_size_guide TINYINT(1) DEFAULT 0,
@@ -883,6 +905,7 @@ async function initializeDatabaseSchema() {
     await safeAddCol("products", "available_sizes", "LONGTEXT NULL");
     await safeAddCol("products", "color_options", "LONGTEXT NULL");
     await safeAddCol("products", "has_size_guide", "TINYINT(1) DEFAULT 0");
+    await safeAddCol("products", "is_featured", "TINYINT(1) DEFAULT 0");
     await safeAddCol("products", "size_guide_type", "VARCHAR(100) NULL");
     await safeAddCol("products", "size_guide", "LONGTEXT NULL");
     await safeAddCol("products", "material", "TEXT NULL");
@@ -1148,6 +1171,14 @@ function parseProductRow(row) {
     stock: Number(row.stock || 0),
     lowStockThreshold: Number(row.lowStockThreshold || 5),
     backInStockAlert: Boolean(row.backInStockAlert),
+    isFeatured: (() => {
+      const raw = row.is_featured !== void 0 ? row.is_featured : row.isFeatured;
+      return raw === 1 || raw === "1" || raw === true || raw === "true";
+    })(),
+    is_featured: (() => {
+      const raw = row.is_featured !== void 0 ? row.is_featured : row.isFeatured;
+      return raw === 1 || raw === "1" || raw === true || raw === "true";
+    })(),
     hasVariants,
     has_variants: hasVariants,
     options: parsedOptions,
@@ -1211,7 +1242,7 @@ async function getMysqlProducts() {
   const [rows] = await pool.query("SELECT * FROM products ORDER BY created_at DESC");
   return (rows || []).map(parseProductRow);
 }
-async function getMysqlProductById2(id) {
+async function getMysqlProductById(id) {
   const pool = await getDbPool();
   const [rows] = await pool.query("SELECT * FROM products WHERE id = ? LIMIT 1", [id]);
   if (!rows || rows.length === 0) return null;
@@ -1220,7 +1251,7 @@ async function getMysqlProductById2(id) {
 async function saveMysqlProduct(p) {
   await sanitizeProductImageFields(p);
   const pool = await getDbPool();
-  const id = p.id || `prod-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+  const id = p.id || `prod-${import_crypto2.default.randomUUID()}`;
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const catType = String(p.category || "").toLowerCase();
   const pName = String(p.name || "").toLowerCase();
@@ -1260,16 +1291,17 @@ async function saveMysqlProduct(p) {
   const supplierSkuVal = p.supplierSku || p.supplier_sku || null;
   const agreedCostPriceVal = p.agreedCostPrice !== void 0 && p.agreedCostPrice !== null && p.agreedCostPrice !== "" ? Number(p.agreedCostPrice) : p.costPrice !== void 0 && p.costPrice !== null && p.costPrice !== "" ? Number(p.costPrice) : null;
   const leadTimeDaysVal = Number(p.leadTimeDays || p.lead_time_days || 3);
+  const isFeaturedVal = p.isFeatured === true || p.is_featured === true || p.isFeatured === 1 || p.is_featured === 1 || p.isFeatured === "1" || p.is_featured === "1" || p.isFeatured === "true" || p.is_featured === "true" ? 1 : 0;
   await pool.query(
     `INSERT INTO products (
       id, sku, slug, name, brand, country_of_origin, description, shortDescription, detailedDescription,
       price, originalPrice, costPrice, previousPrice, category, subcategory, tags, type, imageUrl, images,
       stock, lowStockThreshold, rating, reviewsCount, variations, has_variants, options, variant_matrix, color_images, available_sizes, color_options,
       has_size_guide, size_guide_type, size_guide, material, care_instructions,
-      reviews, features, specifications, whatsInTheBox, digitalFileUrl, status, paymentRestriction, backInStockAlert,
+      reviews, features, specifications, whatsInTheBox, digitalFileUrl, status, is_featured, paymentRestriction, backInStockAlert,
       supplierId, supplierName, supplierSku, agreedCostPrice, leadTimeDays,
       created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON DUPLICATE KEY UPDATE
       sku = VALUES(sku),
       slug = VALUES(slug),
@@ -1311,6 +1343,7 @@ async function saveMysqlProduct(p) {
       whatsInTheBox = VALUES(whatsInTheBox),
       digitalFileUrl = VALUES(digitalFileUrl),
       status = VALUES(status),
+      is_featured = VALUES(is_featured),
       paymentRestriction = VALUES(paymentRestriction),
       backInStockAlert = VALUES(backInStockAlert),
       supplierId = VALUES(supplierId),
@@ -1370,6 +1403,7 @@ async function saveMysqlProduct(p) {
       p.whatsInTheBox || "",
       p.digitalFileUrl || "",
       p.status || "Active",
+      isFeaturedVal,
       p.paymentRestriction || "both",
       p.backInStockAlert ? 1 : 0,
       supplierIdVal,
@@ -1400,12 +1434,100 @@ async function saveMysqlProduct(p) {
       console.warn("[MySQL] Auto-link supplier_product note:", e);
     }
   }
-  return getMysqlProductById2(id);
+  return getMysqlProductById(id);
 }
 async function deleteMysqlProduct(id) {
   const pool = await getDbPool();
   const [res] = await pool.query("DELETE FROM products WHERE id = ?", [id]);
   return res.affectedRows > 0;
+}
+async function adjustMysqlProductStockAtomic(options) {
+  const pool = await getDbPool();
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.query(
+      "SELECT id, name, sku, stock FROM products WHERE id = ? FOR UPDATE",
+      [options.productId]
+    );
+    if (!rows || rows.length === 0) {
+      const err = new Error(`Product not found: ${options.productId}`);
+      err.code = "PRODUCT_NOT_FOUND";
+      throw err;
+    }
+    const currentStock = Number(rows[0].stock || 0);
+    let targetStock = currentStock;
+    let effectiveChange = 0;
+    if (options.newStock !== void 0 && options.newStock !== null) {
+      targetStock = Number(options.newStock);
+      effectiveChange = targetStock - currentStock;
+    } else if (options.changeQuantity !== void 0 && options.changeQuantity !== null) {
+      effectiveChange = Number(options.changeQuantity);
+      targetStock = currentStock + effectiveChange;
+    } else {
+      const err = new Error("Either changeQuantity or newStock must be provided.");
+      err.code = "INVALID_PARAMS";
+      throw err;
+    }
+    if (targetStock < 0) {
+      const err = new Error(`Insufficient stock. Resulting stock cannot be negative (${targetStock}).`);
+      err.code = "INSUFFICIENT_STOCK";
+      throw err;
+    }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    await connection.query(
+      "UPDATE products SET stock = ?, updated_at = ? WHERE id = ?",
+      [targetStock, now, options.productId]
+    );
+    const auditId = `inv-log-${import_crypto2.default.randomUUID()}`;
+    const reason = options.reason || "Manual Stock Adjustment";
+    const details = options.details || `Stock adjusted by ${effectiveChange > 0 ? `+${effectiveChange}` : effectiveChange} to ${targetStock}.`;
+    const sku = rows[0].sku || null;
+    await connection.query(
+      `INSERT INTO inventory_audit_logs (id, productId, productName, productSku, timestamp, changeQuantity, newStock, reason, details)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        auditId,
+        options.productId,
+        rows[0].name,
+        sku,
+        now,
+        effectiveChange,
+        targetStock,
+        reason,
+        details
+      ]
+    );
+    await connection.commit();
+    const audit = {
+      id: auditId,
+      productId: options.productId,
+      productName: rows[0].name,
+      productSku: sku,
+      timestamp: now,
+      changeQuantity: effectiveChange,
+      newStock: targetStock,
+      reason,
+      details
+    };
+    const updatedProduct = await getMysqlProductById(options.productId);
+    return {
+      product: updatedProduct,
+      previousStock: currentStock,
+      newStock: targetStock,
+      changeQuantity: effectiveChange,
+      audit
+    };
+  } catch (err) {
+    try {
+      await connection.rollback();
+    } catch (rbErr) {
+      console.error("[MySQL Stock Adjust] Rollback failed:", rbErr);
+    }
+    throw err;
+  } finally {
+    connection.release();
+  }
 }
 function parseOrderRow(row) {
   if (!row) return null;
@@ -2648,27 +2770,6 @@ async function getMysqlInventoryAuditLogs(limit = 100) {
     newStock: Number(l.newStock)
   }));
 }
-async function addMysqlInventoryAuditLog(log) {
-  const pool = await getDbPool();
-  const id = `inv-log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-  const timestamp = (/* @__PURE__ */ new Date()).toISOString();
-  await pool.query(
-    `INSERT INTO inventory_audit_logs (id, productId, productName, productSku, timestamp, changeQuantity, newStock, reason, details)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      id,
-      log.productId,
-      log.productName,
-      log.productSku || "",
-      timestamp,
-      Number(log.changeQuantity || 0),
-      Number(log.newStock || 0),
-      log.reason || "Manual Update",
-      log.details || ""
-    ]
-  );
-  return { id, timestamp, ...log };
-}
 async function createMysqlPasswordResetToken(data) {
   const pool = await getDbPool();
   const id = `prt-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
@@ -3265,24 +3366,21 @@ async function updateMysqlPendingRegistrationAttempts(email, attempts) {
   const pool = await getDbPool();
   await pool.query("UPDATE pending_registrations SET attempts = ? WHERE LOWER(email) = ?", [attempts, (email || "").trim().toLowerCase()]);
 }
-async function deleteSqliteProductsBulk(ids) {
-  if (!ids || ids.length === 0) return;
-  const pool = await getDbPool();
-  await pool.query(`DELETE FROM products WHERE id IN (?)`, [ids]);
-}
-async function saveSqliteCategories(categories) {
+async function saveMysqlCategories(categories) {
+  const saved = [];
   for (const c of categories) {
-    await saveMysqlCategory(c);
+    saved.push(await saveMysqlCategory(c));
   }
+  return saved;
 }
-async function deleteSqliteCategoriesBulk(ids) {
+async function deleteMysqlCategoriesBulk(ids) {
   if (!ids || ids.length === 0) return;
   const pool = await getDbPool();
   const clean = ids.map(String).map((s) => s.trim()).filter(Boolean);
   if (clean.length === 0) return;
   await pool.query(
-    `DELETE FROM categories WHERE id IN (?) OR name IN (?) OR slug IN (?)`,
-    [clean, clean, clean]
+    `DELETE FROM categories WHERE id IN (?)`,
+    [clean]
   );
   try {
     const [countRows] = await pool.query("SELECT COUNT(*) as total FROM categories");
@@ -4628,7 +4726,7 @@ async function isMysqlUserOptedOutOfMarketing(email) {
   if (!rows || rows.length === 0) return false;
   return Boolean(rows[0].marketing_emails_opt_out);
 }
-var import_promise, import_dotenv, import_crypto2, dbPool, isInitialized, isInitializing, DEFAULT_CORE_CATEGORIES, heroBannerColsEnsured, getSqliteUserByEmail, getSqliteUserById, saveSqliteUser, getAllSqliteUsers, getSqlitePendingRegistration, saveSqlitePendingRegistration, deleteSqlitePendingRegistration, updateSqlitePendingRegistrationAttempts, deleteSqliteProduct, getAllSqliteCategories, deleteSqliteCategory, syncSqliteCategories, getAllSqliteOrders, getSqliteOrderById, saveSqliteOrder, deleteSqliteOrder, getAllSqliteSuppliers, saveSqliteSupplier, deleteSqliteSupplier, getAllSqliteSupplierProducts, saveSqliteSupplierProduct, getAllSqliteSupplierIntakes, saveSqliteSupplierIntake, getAllSqliteSupplierPayments, saveSqliteSupplierPayment, getAllSqliteCustomers, saveSqliteCustomer, getAllSqliteHeroBanners, saveSqliteHeroBanners, getSqliteCustomClothingRequests, saveSqliteCustomClothingRequest, updateSqliteCustomClothingRequestStatus, getSqliteInventoryAuditLogs, addSqliteInventoryAuditLog, pullSyncDataSqlite;
+var import_promise, import_dotenv, import_crypto2, dbPool, isInitialized, isInitializing, DEFAULT_CORE_CATEGORIES, heroBannerColsEnsured, getSqliteUserByEmail, getSqliteUserById, saveSqliteUser, getAllSqliteUsers, getSqlitePendingRegistration, saveSqlitePendingRegistration, deleteSqlitePendingRegistration, updateSqlitePendingRegistrationAttempts, getAllSqliteOrders, getSqliteOrderById, saveSqliteOrder, deleteSqliteOrder, getAllSqliteSuppliers, saveSqliteSupplier, deleteSqliteSupplier, getAllSqliteSupplierProducts, saveSqliteSupplierProduct, getAllSqliteSupplierIntakes, saveSqliteSupplierIntake, getAllSqliteSupplierPayments, saveSqliteSupplierPayment, getAllSqliteCustomers, saveSqliteCustomer, getAllSqliteHeroBanners, saveSqliteHeroBanners, getSqliteCustomClothingRequests, saveSqliteCustomClothingRequest, updateSqliteCustomClothingRequestStatus, pullSyncDataSqlite;
 var init_mysql_db = __esm({
   "src/lib/mysql-db.ts"() {
     import_promise = __toESM(require("mysql2/promise"), 1);
@@ -4694,10 +4792,6 @@ var init_mysql_db = __esm({
     saveSqlitePendingRegistration = saveMysqlPendingRegistration;
     deleteSqlitePendingRegistration = deleteMysqlPendingRegistration;
     updateSqlitePendingRegistrationAttempts = updateMysqlPendingRegistrationAttempts;
-    deleteSqliteProduct = deleteMysqlProduct;
-    getAllSqliteCategories = getMysqlCategories;
-    deleteSqliteCategory = deleteMysqlCategory;
-    syncSqliteCategories = syncMysqlCategories;
     getAllSqliteOrders = getMysqlOrders;
     getSqliteOrderById = getMysqlOrderById;
     saveSqliteOrder = saveMysqlOrder;
@@ -4718,8 +4812,6 @@ var init_mysql_db = __esm({
     getSqliteCustomClothingRequests = getMysqlCustomClothingRequests;
     saveSqliteCustomClothingRequest = saveMysqlCustomClothingRequest;
     updateSqliteCustomClothingRequestStatus = updateMysqlCustomClothingRequestStatus;
-    getSqliteInventoryAuditLogs = getMysqlInventoryAuditLogs;
-    addSqliteInventoryAuditLog = addMysqlInventoryAuditLog;
     pullSyncDataSqlite = pullSyncData;
   }
 });
@@ -5464,10 +5556,10 @@ var init_types = __esm({
 });
 
 // server/email/urlHelper.ts
-function buildUrl(path4 = "", params) {
+function buildUrl(path5 = "", params) {
   const config2 = getEmailConfig();
   const base = config2.urls.frontendUrl.replace(/\/+$/, "");
-  const cleanPath = path4.startsWith("/") ? path4 : path4 ? `/${path4}` : "";
+  const cleanPath = path5.startsWith("/") ? path5 : path5 ? `/${path5}` : "";
   let url = `${base}${cleanPath || "/"}`;
   if (params) {
     const searchParams = new URLSearchParams();
@@ -5486,10 +5578,10 @@ function buildUrl(path4 = "", params) {
 function buildTrackUrl(orderId) {
   return buildUrl("/", { trackOrder: orderId });
 }
-function buildAdminUrl(path4 = "", params) {
+function buildAdminUrl(path5 = "", params) {
   const config2 = getEmailConfig();
   const base = config2.urls.adminUrl.replace(/\/+$/, "");
-  const cleanPath = path4.startsWith("/") ? path4 : `/${path4}`;
+  const cleanPath = path5.startsWith("/") ? path5 : `/${path5}`;
   let url = `${base}${cleanPath}`;
   if (params) {
     const searchParams = new URLSearchParams();
@@ -8350,9 +8442,9 @@ __export(server_exports, {
 module.exports = __toCommonJS(server_exports);
 
 // server/index.ts
-var import_express20 = __toESM(require("express"), 1);
-var import_path3 = __toESM(require("path"), 1);
-var import_fs3 = __toESM(require("fs"), 1);
+var import_express24 = __toESM(require("express"), 1);
+var import_path4 = __toESM(require("path"), 1);
+var import_fs4 = __toESM(require("fs"), 1);
 var import_url = require("url");
 var import_dotenv5 = __toESM(require("dotenv"), 1);
 init_mysql_db();
@@ -10161,7 +10253,9 @@ router2.put("/me", requireAuth, async (req, res) => {
 var users_default = router2;
 
 // server/routes/products.ts
-var import_express3 = require("express");
+var import_crypto8 = __toESM(require("crypto"), 1);
+var import_express5 = require("express");
+var import_zod5 = require("zod");
 init_mysql_db();
 
 // server/services/cartStream.ts
@@ -10282,157 +10376,198 @@ data: ${JSON.stringify(payload)}
 };
 var cartStreamManager = new CartStreamManager();
 
-// server/routes/products.ts
-var router3 = (0, import_express3.Router)();
-var productsCache = [];
+// server/utils/product-utils.ts
+function parseBool(v, defaultValue = false) {
+  if (v === void 0 || v === null) return defaultValue;
+  if (typeof v === "boolean") return v;
+  if (typeof v === "number") return v !== 0;
+  if (typeof v === "string") {
+    const s = v.trim().toLowerCase();
+    if (s === "true" || s === "1" || s === "yes") return true;
+    if (s === "false" || s === "0" || s === "no") return false;
+  }
+  return defaultValue;
+}
+function parseJsonArray(v, defaultValue = []) {
+  if (Array.isArray(v)) return v;
+  if (typeof v === "string") {
+    const trimmed = v.trim();
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        return Array.isArray(parsed) ? parsed : defaultValue;
+      } catch {
+        return defaultValue;
+      }
+    }
+    if (trimmed.length > 0) {
+      return [trimmed];
+    }
+  }
+  return defaultValue;
+}
+function parseJsonObject(v, defaultValue = {}) {
+  if (v && typeof v === "object" && !Array.isArray(v)) return v;
+  if (typeof v === "string") {
+    const trimmed = v.trim();
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : defaultValue;
+      } catch {
+        return defaultValue;
+      }
+    }
+  }
+  return defaultValue;
+}
+function pickFirst(...values) {
+  for (const val of values) {
+    if (val !== void 0 && val !== null) return val;
+  }
+  return void 0;
+}
+function dedupeUrls2(urls) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const u of urls) {
+    if (typeof u === "string") {
+      const trimmed = u.trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        out.push(trimmed);
+      }
+    }
+  }
+  return out;
+}
+var isValidImageUrl = (url) => {
+  if (typeof url !== "string") return false;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > 2048) return false;
+  if (trimmed.startsWith("data:")) return false;
+  if (/^javascript:/i.test(trimmed)) return false;
+  if (/^https?:\/\//i.test(trimmed)) return true;
+  if (trimmed.startsWith("/")) return true;
+  return false;
+};
+var sanitizeRichText = (html) => {
+  if (typeof html !== "string") return "";
+  return html.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "").replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, "").replace(/on\w+\s*=\s*(["'])[\s\S]*?\1/gi, "").replace(/on\w+\s*=\s*[^>\s]+/gi, "").replace(/href\s*=\s*(["'])\s*javascript:[\s\S]*?\1/gi, 'href="#"');
+};
+var sanitizeCategorySlug = (input, fallbackName) => {
+  const raw = typeof input === "string" && input.trim() ? input : typeof fallbackName === "string" ? fallbackName : "";
+  const clean = raw.toLowerCase().trim().replace(/[\s_]+/g, "-").replace(/[^a-z0-9-]/g, "").replace(/-+/g, "-").replace(/^-+|-+$/g, "");
+  return clean || "category";
+};
+var hasParentCycle = (catId, proposedParentId, allCategories) => {
+  if (!proposedParentId) return false;
+  const targetId = String(catId).trim();
+  const parentIdStr = String(proposedParentId).trim();
+  if (targetId === parentIdStr) return true;
+  let currentId = parentIdStr;
+  const visited = /* @__PURE__ */ new Set();
+  while (currentId) {
+    if (currentId === targetId) {
+      return true;
+    }
+    if (visited.has(currentId)) {
+      break;
+    }
+    visited.add(currentId);
+    const parentCat = allCategories.find((c) => String(c.id).trim() === currentId);
+    currentId = parentCat && parentCat.parentId ? String(parentCat.parentId).trim() : null;
+  }
+  return false;
+};
+var detectTreeCycle = (categories) => {
+  for (const cat of categories) {
+    if (cat.parentId && hasParentCycle(String(cat.id), String(cat.parentId), categories)) {
+      return true;
+    }
+  }
+  return false;
+};
+function toPublicProduct(product) {
+  const {
+    costPrice: _cp,
+    cost_price: _cp_snake,
+    cost_price_kes: _cp_kes,
+    agreedCostPrice: _acp,
+    agreed_cost_price: _acp_snake,
+    supplierId: _sid,
+    supplier_id: _sid_snake,
+    supplierName: _sname,
+    supplier_name: _sname_snake,
+    supplierSku: _ssku,
+    supplier_sku: _ssku_snake,
+    leadTimeDays: _ltd,
+    lead_time_days: _ltd_snake,
+    ...rest
+  } = product;
+  if (Array.isArray(rest.variants)) {
+    rest.variants = rest.variants.map((v) => {
+      if (!v || typeof v !== "object") return v;
+      const { costPrice: _vcp, cost_price: _vcp_snake, ...vRest } = v;
+      return vRest;
+    });
+  }
+  if (Array.isArray(rest.variantMatrix)) {
+    rest.variantMatrix = rest.variantMatrix.map((v) => {
+      if (!v || typeof v !== "object") return v;
+      const { costPrice: _vcp, cost_price: _vcp_snake, ...vRest } = v;
+      return vRest;
+    });
+    rest.variant_matrix = rest.variantMatrix;
+  }
+  return rest;
+}
+
+// server/services/productCache.ts
+init_mysql_db();
+var productsCacheById = /* @__PURE__ */ new Map();
+var productsBySlug = /* @__PURE__ */ new Map();
+var productsBySku = /* @__PURE__ */ new Map();
 var isCacheLoaded = false;
-async function loadProductsCache(force = false) {
-  if (isCacheLoaded && !force && productsCache.length > 0) {
-    return productsCache;
-  }
-  try {
-    const products = await getMysqlProducts();
-    if (products && Array.isArray(products)) {
-      productsCache = products;
-      isCacheLoaded = true;
-      for (const p of productsCache) {
-        let modified = false;
-        const pCat = String(p.category || "").toLowerCase();
-        const pName = String(p.name || "").toLowerCase();
-        const isFoodOrBeverage = pCat.includes("food") || pCat.includes("beverage") || pCat.includes("drink") || pCat.includes("snack") || pCat.includes("grocery") || pName.includes("pepero");
-        const matrix = Array.isArray(p.variantMatrix || p.variant_matrix) ? p.variantMatrix || p.variant_matrix : [];
-        const hasRealMatrix = matrix.length > 0 && matrix.some((v) => v && v.attributes && Object.keys(v.attributes).length > 0);
-        if (isFoodOrBeverage && !hasRealMatrix) {
-          if (p.hasVariants || p.has_variants || Array.isArray(p.options) && p.options.length > 0 || Array.isArray(p.variations) && p.variations.length > 0 || Array.isArray(p.availableSizes) && p.availableSizes.length > 0 || Array.isArray(p.colorOptions) && p.colorOptions.length > 0 || p.hasSizeGuide || p.sizeGuide) {
-            p.hasVariants = false;
-            p.has_variants = false;
-            p.options = [];
-            p.variations = [];
-            p.variantMatrix = [];
-            p.variant_matrix = [];
-            p.variants = [];
-            p.availableSizes = [];
-            p.available_sizes = [];
-            p.colorOptions = [];
-            p.color_options = [];
-            p.colorImages = {};
-            p.color_images = {};
-            p.hasSizeGuide = false;
-            p.has_size_guide = false;
-            p.sizeGuide = "";
-            p.sizeGuideType = void 0;
-            modified = true;
-          }
-        } else if (p.hasVariants === false || p.has_variants === false || p.hasVariants === 0 || p.has_variants === 0) {
-          if (!hasRealMatrix && (Array.isArray(p.options) && p.options.length > 0 || Array.isArray(p.variations) && p.variations.length > 0)) {
-            p.options = [];
-            p.variations = [];
-            modified = true;
-          }
-        }
-        if (typeof p.detailedDescription === "string" && p.detailedDescription.includes("amper your skin")) {
-          p.detailedDescription = p.detailedDescription.replace(/\bamper your skin\b/gi, "Pamper your skin");
-          modified = true;
-        }
-        if (typeof p.description === "string" && p.description.includes("amper your skin")) {
-          p.description = p.description.replace(/\bamper your skin\b/gi, "Pamper your skin");
-          modified = true;
-        }
-        if (Array.isArray(p.images) || p.imageUrl || p.image_url) {
-          const rawImgs = Array.isArray(p.images) ? p.images : typeof p.images === "string" && p.images.trim().startsWith("[") ? (() => {
-            try {
-              return JSON.parse(p.images);
-            } catch {
-              return [];
-            }
-          })() : [];
-          const primary = p.imageUrl || p.image_url || rawImgs[0] || "";
-          const cleaned = dedupeUrls([primary, ...rawImgs]);
-          if (!Array.isArray(p.images) || cleaned.length !== p.images.length || cleaned.some((u, i) => u !== p.images[i])) {
-            p.images = cleaned;
-            p.gallery_images = cleaned;
-            if (primary) {
-              p.imageUrl = primary;
-              p.image_url = primary;
-            }
-            modified = true;
-          }
-        }
-        if (modified && p.id) {
-          saveMysqlProduct(p).catch((err) => console.warn("[Products Router] Error auto-updating product:", err));
-        }
-      }
-    }
-  } catch (err) {
-    console.warn("[Products Router] Error loading products from MySQL:", err);
-  }
-  return productsCache;
+var cacheLoadPromise = null;
+function isApparelProduct(category, name) {
+  const combined = `${category} ${name}`.toLowerCase();
+  return combined.includes("apparel") || combined.includes("clothing") || combined.includes("shirt") || combined.includes("dress") || combined.includes("pant") || combined.includes("trousers") || combined.includes("jacket") || combined.includes("coat") || combined.includes("hoodie") || combined.includes("sweater") || combined.includes("fashion") || combined.includes("wear") || combined.includes("shoe") || combined.includes("footwear") || combined.includes("suit") || combined.includes("jeans") || combined.includes("skirt");
 }
-async function persistProductsCache() {
-  try {
-    for (const p of productsCache) {
-      if (p.id) {
-        await saveMysqlProduct(p);
-      }
-    }
-  } catch (err) {
-    console.error("[Products Router] Failed to persist products cache:", err);
+function normalizeProduct(raw) {
+  if (!raw || typeof raw !== "object") {
+    return {
+      id: "",
+      sku: "",
+      name: "",
+      price: 0,
+      stock: 0,
+      category: "",
+      status: "Active",
+      images: [],
+      hasVariants: false,
+      has_variants: false,
+      options: [],
+      variants: [],
+      variantMatrix: [],
+      variant_matrix: [],
+      hasSizeGuide: false,
+      has_size_guide: false,
+      sizeGuideType: null,
+      size_guide_type: null
+    };
   }
-}
-function normalizeProductVariants(p) {
-  if (!p) return p;
+  const p = raw;
   const pCat = String(p.category || "").toLowerCase();
   const pName = String(p.name || "").toLowerCase();
   const isFoodOrBeverage = pCat.includes("food") || pCat.includes("beverage") || pCat.includes("drink") || pCat.includes("snack") || pCat.includes("grocery") || pName.includes("pepero");
-  let opts = Array.isArray(p.options) ? p.options : typeof p.options === "string" && p.options.trim().startsWith("[") ? (() => {
-    try {
-      return JSON.parse(p.options);
-    } catch {
-      return [];
-    }
-  })() : [];
-  const matrix = Array.isArray(p.variantMatrix || p.variant_matrix) ? p.variantMatrix || p.variant_matrix : typeof (p.variantMatrix || p.variant_matrix) === "string" && (p.variantMatrix || p.variant_matrix).trim().startsWith("[") ? (() => {
-    try {
-      return JSON.parse(p.variantMatrix || p.variant_matrix);
-    } catch {
-      return [];
-    }
-  })() : [];
-  const vars = Array.isArray(p.variants) ? p.variants : typeof p.variants === "string" && p.variants.trim().startsWith("[") ? (() => {
-    try {
-      return JSON.parse(p.variants);
-    } catch {
-      return [];
-    }
-  })() : [];
-  const variations = Array.isArray(p.variations) ? p.variations : typeof p.variations === "string" && p.variations.trim().startsWith("[") ? (() => {
-    try {
-      return JSON.parse(p.variations);
-    } catch {
-      return [];
-    }
-  })() : [];
-  let availSizes = Array.isArray(p.availableSizes || p.available_sizes) ? p.availableSizes || p.available_sizes : typeof (p.availableSizes || p.available_sizes) === "string" && (p.availableSizes || p.available_sizes).trim().startsWith("[") ? (() => {
-    try {
-      return JSON.parse(p.availableSizes || p.available_sizes);
-    } catch {
-      return [];
-    }
-  })() : [];
-  let colorOpts = Array.isArray(p.colorOptions || p.color_options) ? p.colorOptions || p.color_options : typeof (p.colorOptions || p.color_options) === "string" && (p.colorOptions || p.color_options).trim().startsWith("[") ? (() => {
-    try {
-      return JSON.parse(p.colorOptions || p.color_options);
-    } catch {
-      return [];
-    }
-  })() : [];
-  const colorImgs = (p.colorImages || p.color_images) && typeof (p.colorImages || p.color_images) === "object" ? p.colorImages || p.color_images : typeof (p.colorImages || p.color_images) === "string" && (p.colorImages || p.color_images).trim().startsWith("{") ? (() => {
-    try {
-      return JSON.parse(p.colorImages || p.color_images);
-    } catch {
-      return {};
-    }
-  })() : {};
+  let opts = parseJsonArray(p.options);
+  const matrix = parseJsonArray(p.variantMatrix || p.variant_matrix);
+  const vars = parseJsonArray(p.variants);
+  const variations = parseJsonArray(p.variations);
+  let availSizes = parseJsonArray(p.availableSizes || p.available_sizes);
+  let colorOpts = parseJsonArray(p.colorOptions || p.color_options);
+  const colorImgs = parseJsonObject(p.colorImages || p.color_images);
   if (isFoodOrBeverage) {
     availSizes = [];
     colorOpts = [];
@@ -10450,62 +10585,58 @@ function normalizeProductVariants(p) {
       }))
     }));
   }
-  const explicitFalse = Boolean(
-    p.hasVariants === false || p.has_variants === false || p.hasVariants === 0 || p.has_variants === 0 || p.hasVariants === "false" || p.has_variants === "false"
-  );
+  const explicitFalseVariants = p.hasVariants === false || p.has_variants === false || p.hasVariants === 0 || p.has_variants === 0 || p.hasVariants === "false" || p.has_variants === "false";
   let hasVar = false;
-  if (explicitFalse) {
-    hasVar = hasRealMatrix;
-  } else if (isFoodOrBeverage) {
+  if (explicitFalseVariants || isFoodOrBeverage) {
     hasVar = hasRealMatrix;
   } else {
     hasVar = Boolean(
-      hasRealMatrix || opts.length > 0 || matrix.length > 0 || vars.length > 0 || variations.some((v) => v && Array.isArray(v.options) && v.options.length > 0) || p.hasVariants === true || p.has_variants === true || p.hasVariants === 1 || p.has_variants === 1 || p.hasVariants === "true" || p.has_variants === "true"
+      hasRealMatrix || opts.length > 0 || matrix.length > 0 || vars.length > 0 || variations.some((v) => v && Array.isArray(v.options) && v.options.length > 0) || parseBool(pickFirst(p.hasVariants, p.has_variants))
     );
   }
   if (!hasVar) {
     opts = [];
   }
-  const rawImages = Array.isArray(p.images) ? p.images : typeof p.images === "string" && p.images.trim().startsWith("[") ? (() => {
-    try {
-      return JSON.parse(p.images);
-    } catch {
-      return [];
-    }
-  })() : typeof p.images === "string" && p.images.trim() ? [p.images.trim()] : [];
-  const primaryImg = p.imageUrl || p.image_url || rawImages[0] || "";
-  const cleanImages = dedupeUrls([primaryImg, ...rawImages]);
-  return {
+  const rawImages = parseJsonArray(p.images);
+  const primaryImg = String(pickFirst(p.imageUrl, p.image_url, rawImages[0]) || "");
+  const cleanImages = dedupeUrls2([primaryImg, ...rawImages]);
+  const hasApparel = isApparelProduct(pCat, pName);
+  const hasSizeGuide = !isFoodOrBeverage && parseBool(pickFirst(p.hasSizeGuide, p.has_size_guide));
+  const rawSizeGuideType = pickFirst(p.sizeGuideType, p.size_guide_type);
+  const sizeGuideType = isFoodOrBeverage ? null : rawSizeGuideType ? String(rawSizeGuideType) : hasApparel && hasSizeGuide ? "custom_women" : null;
+  const sizeGuide = isFoodOrBeverage ? "" : String(pickFirst(p.sizeGuide, p.size_guide) || "");
+  const id = String(p.id || "").trim();
+  const sku = String(p.sku || "").trim();
+  const slug = String(p.slug || "").trim();
+  const normalized = {
     ...p,
+    id,
+    sku,
+    name: String(p.name || "").trim(),
+    price: Number(p.price || 0),
+    originalPrice: p.originalPrice !== void 0 ? p.originalPrice : p.original_price !== void 0 ? p.original_price : p.previousPrice,
+    original_price: p.original_price !== void 0 ? p.original_price : p.originalPrice !== void 0 ? p.originalPrice : p.previousPrice,
+    stock: Math.max(0, parseInt(String(p.stock || 0), 10) || 0),
+    category: String(p.category || "Uncategorized").trim(),
+    subcategoryId: pickFirst(p.subcategoryId, p.subcategory_id) || null,
+    subcategory_id: pickFirst(p.subcategory_id, p.subcategoryId) || null,
+    status: p.status || "Active",
     imageUrl: primaryImg || cleanImages[0] || "",
     image_url: primaryImg || cleanImages[0] || "",
     images: cleanImages,
     gallery_images: cleanImages,
+    description: String(p.description || ""),
     hasVariants: hasVar,
     has_variants: hasVar,
-    hasSizeGuide: (() => {
-      if (isFoodOrBeverage) return false;
-      const explicitFalse2 = p.hasSizeGuide === false || p.has_size_guide === false || p.hasSizeGuide === 0 || p.has_size_guide === 0 || p.hasSizeGuide === "false" || p.has_size_guide === "false" || p.hasSizeGuide === "0" || p.has_size_guide === "0";
-      if (explicitFalse2) return false;
-      return Boolean(
-        p.hasSizeGuide === true || p.has_size_guide === true || p.hasSizeGuide === 1 || p.has_size_guide === 1 || p.hasSizeGuide === "1" || p.has_size_guide === "1"
-      );
-    })(),
-    has_size_guide: (() => {
-      if (isFoodOrBeverage) return false;
-      const explicitFalse2 = p.hasSizeGuide === false || p.has_size_guide === false || p.hasSizeGuide === 0 || p.has_size_guide === 0 || p.hasSizeGuide === "false" || p.has_size_guide === "false" || p.hasSizeGuide === "0" || p.has_size_guide === "0";
-      if (explicitFalse2) return false;
-      return Boolean(
-        p.hasSizeGuide === true || p.has_size_guide === true || p.hasSizeGuide === 1 || p.has_size_guide === 1 || p.hasSizeGuide === "1" || p.has_size_guide === "1"
-      );
-    })(),
-    sizeGuideType: isFoodOrBeverage ? void 0 : p.sizeGuideType || p.size_guide_type || "custom_women",
-    size_guide_type: isFoodOrBeverage ? void 0 : p.sizeGuideType || p.size_guide_type || "custom_women",
-    sizeGuide: isFoodOrBeverage ? "" : p.sizeGuide || p.size_guide || "",
-    size_guide: isFoodOrBeverage ? "" : p.sizeGuide || p.size_guide || "",
-    material: p.material || "",
+    hasSizeGuide,
+    has_size_guide: hasSizeGuide,
+    sizeGuideType,
+    size_guide_type: sizeGuideType,
+    sizeGuide,
+    size_guide: sizeGuide,
+    material: p.material ? String(p.material) : "",
     careInstructions: p.careInstructions || p.care_instructions || "",
-    care_instructions: p.careInstructions || p.care_instructions || "",
+    care_instructions: p.care_instructions || p.careInstructions || "",
     options: opts,
     variantMatrix: matrix,
     variant_matrix: matrix,
@@ -10516,33 +10647,153 @@ function normalizeProductVariants(p) {
     colorOptions: colorOpts,
     color_options: colorOpts,
     colorImages: colorImgs,
-    color_images: colorImgs
+    color_images: colorImgs,
+    slug
   };
+  return normalized;
 }
-router3.get(["/categories", "/categories/"], async (_req, res) => {
+var normalizeProductVariants = normalizeProduct;
+async function persistProductsCache() {
+}
+function setCachedProduct(product) {
+  const normalized = normalizeProduct(product);
+  if (!normalized.id) return normalized;
+  productsCacheById.set(normalized.id, normalized);
+  if (normalized.slug) {
+    productsBySlug.set(normalized.slug.toLowerCase(), normalized.id);
+  }
+  if (normalized.sku) {
+    productsBySku.set(normalized.sku.toLowerCase(), normalized.id);
+  }
+  return normalized;
+}
+function getCachedProduct(idOrSlugOrSku) {
+  if (!idOrSlugOrSku) return void 0;
+  const key = String(idOrSlugOrSku).trim();
+  const direct = productsCacheById.get(key);
+  if (direct) return direct;
+  const lowKey = key.toLowerCase();
+  const idFromSlug = productsBySlug.get(lowKey);
+  if (idFromSlug) {
+    const p = productsCacheById.get(idFromSlug);
+    if (p) return p;
+  }
+  const idFromSku = productsBySku.get(lowKey);
+  if (idFromSku) {
+    const p = productsCacheById.get(idFromSku);
+    if (p) return p;
+  }
+  return void 0;
+}
+function getAllCachedProducts() {
+  return Array.from(productsCacheById.values());
+}
+function deleteCachedProduct(id) {
+  const p = productsCacheById.get(id);
+  if (p) {
+    if (p.slug) productsBySlug.delete(p.slug.toLowerCase());
+    if (p.sku) productsBySku.delete(p.sku.toLowerCase());
+    productsCacheById.delete(id);
+  }
+}
+async function loadProductsCache() {
+  if (isCacheLoaded) {
+    return getAllCachedProducts();
+  }
+  if (cacheLoadPromise) {
+    return cacheLoadPromise;
+  }
+  cacheLoadPromise = (async () => {
+    try {
+      const rows = await getMysqlProducts();
+      productsCacheById.clear();
+      productsBySlug.clear();
+      productsBySku.clear();
+      for (const raw of rows) {
+        setCachedProduct(raw);
+      }
+      isCacheLoaded = true;
+      return getAllCachedProducts();
+    } catch (err) {
+      console.error("[ProductCache] Failed to load products from MySQL into cache:", err);
+      return getAllCachedProducts();
+    } finally {
+      cacheLoadPromise = null;
+    }
+  })();
+  return cacheLoadPromise;
+}
+
+// server/services/seoCache.ts
+var _fns = /* @__PURE__ */ new Set();
+function registerSeoInvalidator(fn) {
+  _fns.add(fn);
+}
+function invalidateSeoCache() {
+  for (const fn of _fns) {
+    try {
+      fn();
+    } catch {
+    }
+  }
+}
+
+// server/routes/categories.ts
+var import_express3 = require("express");
+var import_crypto7 = __toESM(require("crypto"), 1);
+init_mysql_db();
+var router3 = (0, import_express3.Router)();
+var asyncHandler = (fn) => (req, res, next) => {
+  Promise.resolve(fn(req, res, next)).catch(next);
+};
+var isProductAssignedToCategory = (p, cId, cName, cSlug) => {
+  const pCat = String(p.category || "").trim().toLowerCase();
+  const pSub = String(p.subcategoryId || p.subcategory_id || "").trim().toLowerCase();
+  const nameLow = cName.toLowerCase();
+  const slugLow = cSlug.toLowerCase();
+  const idLow = cId.toLowerCase();
+  return cName && pCat === nameLow || cSlug && pCat === slugLow || cId && pCat === idLow || cName && pSub === nameLow || cSlug && pSub === slugLow || cId && pSub === idLow;
+};
+router3.get(["/", "", "/categories", "/categories/"], asyncHandler(async (_req, res) => {
   try {
-    const cats = await getAllSqliteCategories();
+    const cats = await getMysqlCategories();
     res.json(cats);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to fetch categories.";
     res.status(500).json({ success: false, error: message });
   }
-});
-router3.post(["/categories/bulk_sync", "/categories/bulk_sync/"], requireAdmin, async (req, res) => {
+}));
+router3.post(["/bulk_sync", "/bulk_sync/", "/categories/bulk_sync", "/categories/bulk_sync/"], requireAdmin, asyncHandler(async (req, res) => {
   try {
     const categoriesData = req.body;
     if (!Array.isArray(categoriesData)) {
       return res.status(400).json({ success: false, error: "Expected an array of categories." });
     }
     if (categoriesData.length === 0) {
-      await syncSqliteCategories([]);
+      if (req.query.confirm !== "true") {
+        return res.status(400).json({
+          success: false,
+          error: "Bulk sync with an empty array will delete all categories. Pass ?confirm=true to confirm clearing all categories."
+        });
+      }
+      await syncMysqlCategories([]);
       return res.json({ success: true, message: "All categories cleared successfully.", categories: [] });
+    }
+    if (detectTreeCycle(categoriesData)) {
+      return res.status(400).json({
+        success: false,
+        error: "Cannot synchronize categories: circular hierarchy loop detected in category tree."
+      });
     }
     const seenNames = /* @__PURE__ */ new Set();
     const seenSlugs = /* @__PURE__ */ new Set();
-    const deduplicatedData = categoriesData.filter((item) => {
-      const nameKey = String(item.name || "").trim().toLowerCase();
-      const slugKey = String(item.slug || "").trim().toLowerCase();
+    const deduplicatedData = categoriesData.map((item) => ({
+      ...item,
+      name: String(item.name || "").trim(),
+      slug: sanitizeCategorySlug(item.slug, item.name)
+    })).filter((item) => {
+      const nameKey = item.name.toLowerCase();
+      const slugKey = item.slug.toLowerCase();
       if (!nameKey) return false;
       if (seenNames.has(nameKey) || slugKey && seenSlugs.has(slugKey)) {
         return false;
@@ -10551,14 +10802,14 @@ router3.post(["/categories/bulk_sync", "/categories/bulk_sync/"], requireAdmin, 
       if (slugKey) seenSlugs.add(slugKey);
       return true;
     });
-    const fresh = await syncSqliteCategories(deduplicatedData);
+    const fresh = await syncMysqlCategories(deduplicatedData);
     res.json({ success: true, message: `Synchronized ${fresh.length} categories successfully.`, categories: fresh });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to sync categories.";
     res.status(500).json({ success: false, error: message });
   }
-});
-router3.post(["/categories/bulk_action", "/categories/bulk_action/"], requireAdmin, async (req, res) => {
+}));
+router3.post(["/bulk_action", "/bulk_action/", "/categories/bulk_action", "/categories/bulk_action/"], requireAdmin, asyncHandler(async (req, res) => {
   try {
     const { category_ids, ids, category_names, category_slugs, action, status: newStatus, target_parent_id, resolution_mode } = req.body || {};
     const catIds = (Array.isArray(category_ids) ? category_ids : Array.isArray(ids) ? ids : []).map((id) => String(id).trim()).filter(Boolean);
@@ -10567,7 +10818,7 @@ router3.post(["/categories/bulk_action", "/categories/bulk_action/"], requireAdm
     if (catIds.length === 0 && catNames.length === 0 && catSlugs.length === 0) {
       return res.status(400).json({ success: false, error: "category_ids or category_names array is required." });
     }
-    let currentCats = await getAllSqliteCategories();
+    let currentCats = await getMysqlCategories();
     let affectedCount = 0;
     const isTarget = (c) => {
       const cId = String(c.id).trim();
@@ -10575,76 +10826,132 @@ router3.post(["/categories/bulk_action", "/categories/bulk_action/"], requireAdm
       const cSlug = String(c.slug || "").trim().toLowerCase();
       return catIds.includes(cId) || catNames.some((n) => n.toLowerCase() === cName) || cSlug && catSlugs.some((s) => s.toLowerCase() === cSlug);
     };
+    const targetCats = currentCats.filter(isTarget);
+    if (targetCats.length === 0) {
+      return res.status(404).json({ success: false, error: "No matching categories found for target criteria." });
+    }
+    const targetIds = Array.from(new Set(targetCats.map((c) => String(c.id))));
+    await loadProductsCache();
+    const allProducts = getAllCachedProducts();
+    const isProductInCategories = (p, categoryList) => {
+      const pCat = String(p.category || "").trim().toLowerCase();
+      const pSub = String(p.subcategoryId || p.subcategory_id || "").trim().toLowerCase();
+      const pCatId = String(p.category || "").trim();
+      const pSubId = String(p.subcategoryId || p.subcategory_id || "").trim();
+      return categoryList.some((c) => {
+        const cId = String(c.id).trim();
+        const cName = String(c.name || "").trim().toLowerCase();
+        const cSlug = String(c.slug || "").trim().toLowerCase();
+        return pCat === cName || pCat === cSlug || pCatId === cId || pSub === cName || pSub === cSlug || pSubId === cId;
+      });
+    };
     if (action === "delete") {
-      if (resolution_mode === "cascade") {
-        const toDeleteIds = /* @__PURE__ */ new Set();
-        const toDeleteNames = /* @__PURE__ */ new Set();
-        const toDeleteSlugs = /* @__PURE__ */ new Set();
-        for (const c of currentCats) {
-          if (isTarget(c)) {
-            toDeleteIds.add(String(c.id));
-            if (c.name) toDeleteNames.add(String(c.name).trim().toLowerCase());
-            if (c.slug) toDeleteSlugs.add(String(c.slug).trim().toLowerCase());
-          }
-        }
-        for (const id of catIds) toDeleteIds.add(id);
-        for (const n of catNames) toDeleteNames.add(n.toLowerCase());
-        for (const s of catSlugs) toDeleteSlugs.add(s.toLowerCase());
+      const resolutionMode = resolution_mode || (req.query.cascade === "true" ? "cascade" : void 0);
+      if (resolutionMode === "cascade") {
+        const toDeleteIds = new Set(targetIds);
         let addedNew = true;
         while (addedNew) {
           addedNew = false;
           for (const c of currentCats) {
-            const pId = c.parentId ? String(c.parentId) : null;
-            if (pId && (toDeleteIds.has(pId) || toDeleteNames.has(pId.toLowerCase()) || toDeleteSlugs.has(pId.toLowerCase()))) {
-              if (!toDeleteIds.has(String(c.id))) {
-                toDeleteIds.add(String(c.id));
-                if (c.name) toDeleteNames.add(String(c.name).trim().toLowerCase());
-                if (c.slug) toDeleteSlugs.add(String(c.slug).trim().toLowerCase());
-                addedNew = true;
-              }
+            const pId = c.parentId ? String(c.parentId).trim() : null;
+            if (pId && toDeleteIds.has(pId) && !toDeleteIds.has(String(c.id).trim())) {
+              toDeleteIds.add(String(c.id).trim());
+              addedNew = true;
             }
           }
         }
-        const allIdentifiers = Array.from(/* @__PURE__ */ new Set([...toDeleteIds, ...toDeleteNames, ...toDeleteSlugs]));
-        await deleteSqliteCategoriesBulk(allIdentifiers);
-        currentCats = await getAllSqliteCategories();
-        affectedCount = toDeleteIds.size;
-      } else {
-        const targetParentVal = target_parent_id || null;
-        const targetIds = currentCats.filter(isTarget).map((c) => String(c.id));
-        const allTargetIds = Array.from(/* @__PURE__ */ new Set([...catIds, ...targetIds]));
+        const allDeleteIds = Array.from(toDeleteIds);
+        const categoriesToDelete = currentCats.filter((c) => toDeleteIds.has(String(c.id).trim()));
+        const affectedProducts = allProducts.filter((p) => isProductInCategories(p, categoriesToDelete));
+        for (const prod of affectedProducts) {
+          const updated = {
+            ...prod,
+            category: "Uncategorized",
+            subcategoryId: null,
+            subcategory_id: null,
+            updated_at: (/* @__PURE__ */ new Date()).toISOString()
+          };
+          await saveMysqlProduct(updated);
+          setCachedProduct(updated);
+          cartStreamManager.broadcastProductChange(prod.id, { category: "Uncategorized", subcategoryId: null });
+        }
+        await deleteMysqlCategoriesBulk(allDeleteIds);
+        currentCats = await getMysqlCategories();
+        affectedCount = allDeleteIds.length;
+      } else if (resolutionMode === "reassign" || resolutionMode === "reparent") {
+        const targetParentVal = target_parent_id ? String(target_parent_id).trim() : null;
+        let destCat = null;
+        if (targetParentVal) {
+          destCat = currentCats.find(
+            (c) => String(c.id) === targetParentVal || c.name?.toLowerCase() === targetParentVal.toLowerCase() || c.slug?.toLowerCase() === targetParentVal.toLowerCase()
+          );
+        }
         for (const c of currentCats) {
-          if (c.parentId && allTargetIds.includes(String(c.parentId)) && !allTargetIds.includes(String(c.id))) {
-            await saveSqliteCategories([{ ...c, parentId: targetParentVal }]);
+          if (c.parentId && targetIds.includes(String(c.parentId)) && !targetIds.includes(String(c.id))) {
+            await saveMysqlCategories([{ ...c, parentId: destCat ? destCat.id : null, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }]);
           }
         }
-        const allIdentifiers = Array.from(/* @__PURE__ */ new Set([...catIds, ...catNames, ...catSlugs, ...targetIds]));
-        await deleteSqliteCategoriesBulk(allIdentifiers);
-        currentCats = await getAllSqliteCategories();
-        affectedCount = allTargetIds.length;
+        const affectedProducts = allProducts.filter((p) => isProductInCategories(p, targetCats));
+        const newCategoryName = destCat ? destCat.name : "Uncategorized";
+        for (const prod of affectedProducts) {
+          const updated = {
+            ...prod,
+            category: newCategoryName,
+            subcategoryId: null,
+            subcategory_id: null,
+            updated_at: (/* @__PURE__ */ new Date()).toISOString()
+          };
+          await saveMysqlProduct(updated);
+          setCachedProduct(updated);
+          cartStreamManager.broadcastProductChange(prod.id, { category: newCategoryName, subcategoryId: null });
+        }
+        await deleteMysqlCategoriesBulk(targetIds);
+        currentCats = await getMysqlCategories();
+        affectedCount = targetIds.length;
+      } else {
+        const childCats = currentCats.filter((c) => c.parentId && targetIds.includes(String(c.parentId)) && !targetIds.includes(String(c.id)));
+        const affectedProducts = allProducts.filter((p) => isProductInCategories(p, targetCats));
+        if (affectedProducts.length > 0 || childCats.length > 0) {
+          return res.status(400).json({
+            success: false,
+            error: `Cannot delete ${targetIds.length} categories: ${affectedProducts.length} product(s) and ${childCats.length} child subcategory(ies) are currently assigned. Specify resolution_mode as 'cascade' or 'reassign'.`,
+            productCount: affectedProducts.length,
+            childCategoryCount: childCats.length
+          });
+        }
+        await deleteMysqlCategoriesBulk(targetIds);
+        currentCats = await getMysqlCategories();
+        affectedCount = targetIds.length;
       }
     } else if (action === "status_active" || action === "update_status" && newStatus === "Active") {
-      const toUpdate = currentCats.filter(isTarget);
+      const toUpdate = targetCats;
       for (const c of toUpdate) {
-        await saveSqliteCategories([{ ...c, status: "Active", is_active: 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }]);
+        await saveMysqlCategories([{ ...c, status: "Active", is_active: 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }]);
       }
-      currentCats = await getAllSqliteCategories();
+      currentCats = await getMysqlCategories();
       affectedCount = toUpdate.length;
     } else if (action === "status_inactive" || action === "update_status" && newStatus === "Inactive") {
-      const toUpdate = currentCats.filter(isTarget);
+      const toUpdate = targetCats;
       for (const c of toUpdate) {
-        await saveSqliteCategories([{ ...c, status: "Inactive", is_active: 0, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }]);
+        await saveMysqlCategories([{ ...c, status: "Inactive", is_active: 0, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }]);
       }
-      currentCats = await getAllSqliteCategories();
+      currentCats = await getMysqlCategories();
       affectedCount = toUpdate.length;
     } else if (action === "reparent") {
-      const parentVal = target_parent_id || null;
-      const toUpdate = currentCats.filter(isTarget);
-      for (const c of toUpdate) {
-        await saveSqliteCategories([{ ...c, parentId: parentVal, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }]);
+      const parentVal = target_parent_id ? String(target_parent_id).trim() : null;
+      for (const c of targetCats) {
+        if (hasParentCycle(String(c.id), parentVal, currentCats)) {
+          return res.status(400).json({
+            success: false,
+            error: `Cannot set parent category for "${c.name}": would create a circular dependency loop (cycle detected).`
+          });
+        }
       }
-      currentCats = await getAllSqliteCategories();
-      affectedCount = toUpdate.length;
+      for (const c of targetCats) {
+        await saveMysqlCategories([{ ...c, parentId: parentVal, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }]);
+      }
+      currentCats = await getMysqlCategories();
+      affectedCount = targetCats.length;
     }
     res.json({
       success: true,
@@ -10656,16 +10963,16 @@ router3.post(["/categories/bulk_action", "/categories/bulk_action/"], requireAdm
     const message = err instanceof Error ? err.message : "Failed to execute category bulk action.";
     res.status(500).json({ success: false, error: message });
   }
-});
-router3.post(["/categories", "/categories/"], requireAdmin, async (req, res) => {
+}));
+router3.post(["/", "", "/categories", "/categories/"], requireAdmin, asyncHandler(async (req, res) => {
   try {
     const cat = req.body || {};
     if (!cat.name || !String(cat.name).trim()) {
       return res.status(400).json({ success: false, error: "Category name is required." });
     }
     const trimmedName = String(cat.name).trim();
-    const trimmedSlug = (cat.slug ? String(cat.slug) : trimmedName.toLowerCase().replace(/\s+/g, "-")).trim().toLowerCase();
-    const current = await getAllSqliteCategories();
+    const cleanSlug = sanitizeCategorySlug(cat.slug, trimmedName);
+    const current = await getMysqlCategories();
     const duplicateByName = current.find(
       (c) => c.name && c.name.trim().toLowerCase() === trimmedName.toLowerCase()
     );
@@ -10677,37 +10984,48 @@ router3.post(["/categories", "/categories/"], requireAdmin, async (req, res) => 
       });
     }
     const duplicateBySlug = current.find(
-      (c) => c.slug && c.slug.trim().toLowerCase() === trimmedSlug.toLowerCase()
+      (c) => c.slug && c.slug.trim().toLowerCase() === cleanSlug.toLowerCase()
     );
     if (duplicateBySlug) {
       return res.status(400).json({
         success: false,
-        error: `A category with URL slug "${trimmedSlug}" already exists (category: "${duplicateBySlug.name}"). Duplicate categories are not allowed.`,
+        error: `A category with URL slug "${cleanSlug}" already exists (category: "${duplicateBySlug.name}"). Duplicate categories are not allowed.`,
         existingCategory: duplicateBySlug
       });
     }
+    if (cat.parentId && hasParentCycle(cat.id || "", cat.parentId, current)) {
+      return res.status(400).json({
+        success: false,
+        error: "Cannot set parent category: would create a circular dependency loop (cycle detected)."
+      });
+    }
     cat.name = trimmedName;
-    cat.slug = trimmedSlug;
+    cat.slug = cleanSlug;
     if (!cat.id) {
-      cat.id = `cat-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+      cat.id = `cat-${import_crypto7.default.randomUUID()}`;
     }
     const updated = [...current.filter((c) => String(c.id) !== String(cat.id)), cat];
-    const saved = await saveSqliteCategories(updated);
+    const saved = await saveMysqlCategories(updated);
     const createdCat = (Array.isArray(saved) ? saved.find((c) => String(c.id) === String(cat.id)) : null) || cat;
     res.status(201).json({ success: true, message: "Category created successfully.", category: createdCat });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to create category.";
     res.status(500).json({ success: false, error: message });
   }
-});
-router3.put(["/categories/:id", "/categories/:id/"], requireAdmin, async (req, res) => {
+}));
+router3.put(["/:id", "/:id/", "/categories/:id", "/categories/:id/"], requireAdmin, asyncHandler(async (req, res) => {
   try {
     const { id } = req.params;
     const cat = req.body || {};
     cat.id = id;
-    const current = await getAllSqliteCategories();
+    const current = await getMysqlCategories();
+    const existing = current.find((c) => String(c.id) === String(id));
+    if (!existing) {
+      return res.status(404).json({ success: false, error: "Category not found." });
+    }
+    let trimmedName = existing.name;
     if (cat.name && String(cat.name).trim()) {
-      const trimmedName = String(cat.name).trim();
+      trimmedName = String(cat.name).trim();
       const duplicateByName = current.find(
         (c) => String(c.id) !== String(id) && c.name && c.name.trim().toLowerCase() === trimmedName.toLowerCase()
       );
@@ -10720,79 +11038,430 @@ router3.put(["/categories/:id", "/categories/:id/"], requireAdmin, async (req, r
       }
       cat.name = trimmedName;
     }
-    if (cat.slug && String(cat.slug).trim()) {
-      const trimmedSlug = String(cat.slug).trim().toLowerCase();
+    if (cat.slug !== void 0 || cat.name !== void 0) {
+      const cleanSlug = sanitizeCategorySlug(cat.slug !== void 0 ? cat.slug : existing.slug, trimmedName);
       const duplicateBySlug = current.find(
-        (c) => String(c.id) !== String(id) && c.slug && c.slug.trim().toLowerCase() === trimmedSlug.toLowerCase()
+        (c) => String(c.id) !== String(id) && c.slug && c.slug.trim().toLowerCase() === cleanSlug.toLowerCase()
       );
       if (duplicateBySlug) {
         return res.status(400).json({
           success: false,
-          error: `Another category with URL slug "${trimmedSlug}" already exists (category: "${duplicateBySlug.name}").`,
+          error: `Another category with URL slug "${cleanSlug}" already exists (category: "${duplicateBySlug.name}").`,
           existingCategory: duplicateBySlug
         });
       }
-      cat.slug = trimmedSlug;
+      cat.slug = cleanSlug;
+    }
+    if (cat.parentId !== void 0 && cat.parentId !== null && cat.parentId !== "") {
+      if (hasParentCycle(id, cat.parentId, current)) {
+        return res.status(400).json({
+          success: false,
+          error: "Cannot set parent category: would create a circular dependency loop (cycle detected)."
+        });
+      }
     }
     const updated = current.map((c) => String(c.id) === String(id) ? { ...c, ...cat, updatedAt: (/* @__PURE__ */ new Date()).toISOString() } : c);
-    const saved = await saveSqliteCategories(updated);
+    const saved = await saveMysqlCategories(updated);
     const updatedCat = (Array.isArray(saved) ? saved.find((c) => String(c.id) === String(id)) : null) || cat;
     res.json({ success: true, message: "Category updated successfully.", category: updatedCat });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to update category.";
     res.status(500).json({ success: false, error: message });
   }
-});
-router3.delete(["/categories/:id", "/categories/:id/"], requireAdmin, async (req, res) => {
+}));
+router3.delete(["/:id", "/:id/", "/categories/:id", "/categories/:id/"], requireAdmin, asyncHandler(async (req, res) => {
   try {
     const { id } = req.params;
-    await deleteSqliteCategory(id);
-    const current = await getAllSqliteCategories();
-    const updated = current.filter((c) => String(c.id) !== String(id) && c.name?.toLowerCase() !== id.toLowerCase() && c.slug?.toLowerCase() !== id.toLowerCase());
-    await syncSqliteCategories(updated);
-    res.json({ success: true, message: "Category deleted successfully." });
+    const currentCats = await getMysqlCategories();
+    const targetCat = currentCats.find(
+      (c) => String(c.id) === String(id) || c.name?.toLowerCase() === id.toLowerCase() || c.slug?.toLowerCase() === id.toLowerCase()
+    );
+    if (!targetCat) {
+      return res.status(404).json({ success: false, error: "Category not found." });
+    }
+    const targetId = String(targetCat.id);
+    const targetName = String(targetCat.name || "").trim();
+    const targetSlug = String(targetCat.slug || "").trim();
+    const childCategories = currentCats.filter((c) => c.parentId && String(c.parentId) === targetId);
+    await loadProductsCache();
+    const allProducts = getAllCachedProducts();
+    const assignedProducts = allProducts.filter((p) => isProductAssignedToCategory(p, targetId, targetName, targetSlug));
+    const cascadeMode = req.query.cascade === "true" || req.body?.resolution_mode === "cascade";
+    const reassignTarget = req.query.reassign_to || req.body?.target_parent_id || req.body?.reassign_to;
+    if (assignedProducts.length > 0 || childCategories.length > 0) {
+      if (!cascadeMode && !reassignTarget) {
+        return res.status(400).json({
+          success: false,
+          error: `Cannot delete category "${targetName}": ${assignedProducts.length} product(s) and ${childCategories.length} subcategory(ies) are currently assigned to it. Pass ?cascade=true or ?reassign_to=<categoryId> to resolve dependencies.`,
+          productCount: assignedProducts.length,
+          subcategoryCount: childCategories.length
+        });
+      }
+      if (cascadeMode) {
+        const descendantIds = /* @__PURE__ */ new Set();
+        const queue = [targetId];
+        while (queue.length > 0) {
+          const curr = queue.shift();
+          for (const c of currentCats) {
+            if (c.parentId && String(c.parentId).trim() === curr) {
+              const childId = String(c.id).trim();
+              if (!descendantIds.has(childId)) {
+                descendantIds.add(childId);
+                queue.push(childId);
+              }
+            }
+          }
+        }
+        const allTargetCatIds = [targetId, ...Array.from(descendantIds)];
+        const allTargetCats = currentCats.filter((c) => allTargetCatIds.includes(String(c.id)));
+        const affectedProducts = allProducts.filter(
+          (p) => allTargetCats.some((tc) => isProductAssignedToCategory(p, String(tc.id), String(tc.name || ""), String(tc.slug || "")))
+        );
+        for (const prod of affectedProducts) {
+          const updated = {
+            ...prod,
+            category: "Uncategorized",
+            subcategoryId: null,
+            subcategory_id: null,
+            updated_at: (/* @__PURE__ */ new Date()).toISOString()
+          };
+          await saveMysqlProduct(updated);
+          setCachedProduct(updated);
+          cartStreamManager.broadcastProductChange(prod.id, { category: "Uncategorized", subcategoryId: null });
+        }
+        await deleteMysqlCategoriesBulk(allTargetCatIds);
+        return res.json({
+          success: true,
+          message: `Cascade deleted category "${targetName}" and ${descendantIds.size} subcategory(ies). Unassigned ${affectedProducts.length} product(s).`,
+          deletedCategoryCount: allTargetCatIds.length,
+          unassignedProductCount: affectedProducts.length
+        });
+      }
+      if (reassignTarget) {
+        const destCat = currentCats.find(
+          (c) => String(c.id) === String(reassignTarget) || c.name?.toLowerCase() === String(reassignTarget).toLowerCase() || c.slug?.toLowerCase() === String(reassignTarget).toLowerCase()
+        );
+        if (!destCat) {
+          return res.status(400).json({ success: false, error: `Reassignment destination category "${reassignTarget}" not found.` });
+        }
+        if (String(destCat.id) === targetId) {
+          return res.status(400).json({ success: false, error: "Cannot reassign items to the category being deleted." });
+        }
+        for (const child of childCategories) {
+          await saveMysqlCategories([{ ...child, parentId: destCat.id, updatedAt: (/* @__PURE__ */ new Date()).toISOString() }]);
+        }
+        for (const prod of assignedProducts) {
+          const isPrimaryMatch = isProductAssignedToCategory(prod, targetId, targetName, targetSlug);
+          if (isPrimaryMatch) {
+            const updated = {
+              ...prod,
+              category: destCat.name,
+              subcategoryId: null,
+              subcategory_id: null,
+              updated_at: (/* @__PURE__ */ new Date()).toISOString()
+            };
+            await saveMysqlProduct(updated);
+            setCachedProduct(updated);
+            cartStreamManager.broadcastProductChange(prod.id, { category: destCat.name, subcategoryId: null });
+          }
+        }
+        await deleteMysqlCategory(targetId);
+        return res.json({
+          success: true,
+          message: `Deleted category "${targetName}". Reassigned ${childCategories.length} subcategory(ies) and ${assignedProducts.length} product(s) to "${destCat.name}".`,
+          reassignedProductCount: assignedProducts.length,
+          reassignedSubcategoryCount: childCategories.length
+        });
+      }
+    }
+    await deleteMysqlCategory(targetId);
+    res.json({ success: true, message: `Category "${targetName}" deleted successfully.` });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to delete category.";
     res.status(500).json({ success: false, error: message });
   }
+}));
+var categories_default = router3;
+
+// server/routes/inventory.ts
+var import_express4 = require("express");
+var import_zod4 = require("zod");
+init_mysql_db();
+var router4 = (0, import_express4.Router)();
+var asyncHandler2 = (fn) => (req, res, next) => {
+  Promise.resolve(fn(req, res, next)).catch(next);
+};
+var adjustStockSchema = import_zod4.z.object({
+  productId: import_zod4.z.string().trim().min(1, "productId is required"),
+  changeQuantity: import_zod4.z.coerce.number().finite().optional(),
+  newStock: import_zod4.z.coerce.number().int().min(0, "New stock quantity cannot be negative").optional(),
+  reason: import_zod4.z.string().trim().optional().default("Manual Stock Adjustment"),
+  details: import_zod4.z.string().trim().optional().default("")
+}).refine((data) => data.changeQuantity !== void 0 || data.newStock !== void 0, {
+  message: "Either changeQuantity or newStock must be provided."
 });
-router3.post(["/bulk_action", "/bulk_action/"], requireAdmin, async (req, res) => {
-  const { product_ids, action, status: newStatus } = req.body || {};
-  if (!Array.isArray(product_ids)) {
-    return res.status(400).json({ success: false, error: "product_ids array required." });
+router4.get(["/logs", "/logs/", "/inventory/logs", "/inventory/logs/"], requireAdmin, asyncHandler2(async (req, res) => {
+  try {
+    const limit = req.query.limit ? Math.min(Math.max(Number(req.query.limit), 1), 500) : 100;
+    const logs = await getMysqlInventoryAuditLogs(limit);
+    res.json({ success: true, logs });
+  } catch (err) {
+    console.error("[Inventory API] Failed to fetch inventory audit logs:", err);
+    res.status(500).json({ success: false, error: "Failed to fetch inventory audit logs" });
   }
-  await loadProductsCache();
-  let affectedCount = 0;
-  if (action === "archive") {
-    productsCache = productsCache.map((p) => {
-      if (product_ids.includes(p.id)) {
-        affectedCount++;
-        return { ...p, status: "Archived" };
-      }
-      return p;
+}));
+router4.post(["/adjust", "/adjust/", "/inventory/adjust", "/inventory/adjust/"], requireAdmin, asyncHandler2(async (req, res) => {
+  const parseResult = adjustStockSchema.safeParse(req.body);
+  if (!parseResult.success) {
+    return res.status(400).json({
+      success: false,
+      error: parseResult.error.issues[0]?.message || "Invalid stock adjustment payload.",
+      details: parseResult.error.format()
     });
-  } else if (action === "delete") {
-    const initialLen = productsCache.length;
-    const pidsSet = new Set(product_ids.map((id) => String(id)));
-    productsCache = productsCache.filter((p) => !pidsSet.has(String(p.id)));
-    affectedCount = initialLen - productsCache.length;
-    try {
-      await deleteSqliteProductsBulk(product_ids.map((id) => String(id)));
-    } catch (dbErr) {
-      console.warn("[Products API] Bulk delete SQLite table notice:", dbErr);
+  }
+  const { productId, changeQuantity, newStock, reason, details } = parseResult.data;
+  try {
+    const result = await adjustMysqlProductStockAtomic({
+      productId,
+      changeQuantity,
+      newStock,
+      reason,
+      details
+    });
+    if (result.product) {
+      setCachedProduct(result.product);
     }
-  } else if (action === "update_status" && newStatus) {
-    productsCache = productsCache.map((p) => {
-      if (product_ids.includes(p.id)) {
-        affectedCount++;
-        return { ...p, status: newStatus };
+    cartStreamManager.broadcastProductChange(productId, {
+      stock: result.newStock
+    });
+    res.json({
+      success: true,
+      message: "Inventory stock adjusted successfully.",
+      currentStock: result.newStock,
+      audit: result.audit
+    });
+  } catch (err) {
+    const errCode = err?.code;
+    const message = err instanceof Error ? err.message : "Failed to adjust inventory stock";
+    if (errCode === "PRODUCT_NOT_FOUND") {
+      return res.status(404).json({ success: false, error: "Product not found" });
+    }
+    if (errCode === "INSUFFICIENT_STOCK" || errCode === "INVALID_PARAMS") {
+      return res.status(400).json({ success: false, error: message });
+    }
+    console.error("[Inventory API] Failed to adjust inventory stock:", err);
+    res.status(500).json({ success: false, error: "Failed to adjust inventory stock" });
+  }
+}));
+var inventory_default = router4;
+
+// server/routes/products.ts
+var router5 = (0, import_express5.Router)();
+var asyncHandler3 = (fn) => {
+  return (req, res, next) => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
+};
+var productStatusEnum = import_zod5.z.enum(["Active", "Inactive", "Draft", "Archived", "Out of Stock"]);
+var createProductSchema = import_zod5.z.object({
+  name: import_zod5.z.string().trim().min(1, "Product name is required").max(255),
+  sku: import_zod5.z.string().trim().max(100).optional().nullable(),
+  brand: import_zod5.z.string().trim().max(100).optional().nullable(),
+  countryOfOrigin: import_zod5.z.string().trim().max(100).optional().nullable(),
+  country_of_origin: import_zod5.z.string().trim().max(100).optional().nullable(),
+  description: import_zod5.z.string().optional().nullable(),
+  shortDescription: import_zod5.z.string().optional().nullable(),
+  short_description: import_zod5.z.string().optional().nullable(),
+  detailedDescription: import_zod5.z.string().optional().nullable(),
+  detailed_description: import_zod5.z.string().optional().nullable(),
+  features: import_zod5.z.union([import_zod5.z.array(import_zod5.z.string()), import_zod5.z.string()]).optional().nullable(),
+  specifications: import_zod5.z.union([import_zod5.z.array(import_zod5.z.any()), import_zod5.z.string()]).optional().nullable(),
+  specs: import_zod5.z.union([import_zod5.z.array(import_zod5.z.any()), import_zod5.z.string()]).optional().nullable(),
+  whatsInTheBox: import_zod5.z.string().optional().nullable(),
+  price: import_zod5.z.coerce.number({ message: "Price must be a valid number" }).finite("Price must be finite").min(0, "Price must be non-negative"),
+  basePrice: import_zod5.z.coerce.number().finite().min(0).optional().nullable(),
+  originalPrice: import_zod5.z.coerce.number().finite().min(0).optional().nullable(),
+  original_price: import_zod5.z.coerce.number().finite().min(0).optional().nullable(),
+  compareAtPrice: import_zod5.z.coerce.number().finite().min(0).optional().nullable(),
+  compare_at_price: import_zod5.z.coerce.number().finite().min(0).optional().nullable(),
+  previousPrice: import_zod5.z.coerce.number().finite().min(0).optional().nullable(),
+  costPrice: import_zod5.z.coerce.number().finite().min(0).optional().nullable(),
+  cost_price: import_zod5.z.coerce.number().finite().min(0).optional().nullable(),
+  category: import_zod5.z.string().trim().max(100).optional().nullable(),
+  subcategoryId: import_zod5.z.string().trim().max(100).optional().nullable(),
+  type: import_zod5.z.string().trim().max(50).optional().nullable(),
+  status: productStatusEnum.optional().default("Active"),
+  imageUrl: import_zod5.z.string().max(2048).optional().nullable(),
+  image_url: import_zod5.z.string().max(2048).optional().nullable(),
+  images: import_zod5.z.union([import_zod5.z.array(import_zod5.z.string().max(2048)).max(50, "Cannot exceed 50 images"), import_zod5.z.string()]).optional().nullable(),
+  gallery_images: import_zod5.z.union([import_zod5.z.array(import_zod5.z.string().max(2048)).max(50, "Cannot exceed 50 images"), import_zod5.z.string()]).optional().nullable(),
+  stock: import_zod5.z.coerce.number().int("Stock must be an integer").finite().min(0, "Stock cannot be negative").optional().default(10),
+  lowStockThreshold: import_zod5.z.coerce.number().int().finite().min(0).optional().nullable(),
+  low_stock_threshold: import_zod5.z.coerce.number().int().finite().min(0).optional().nullable(),
+  track_stock: import_zod5.z.union([import_zod5.z.boolean(), import_zod5.z.coerce.number(), import_zod5.z.string()]).optional().nullable(),
+  is_featured: import_zod5.z.union([import_zod5.z.boolean(), import_zod5.z.coerce.number(), import_zod5.z.string()]).optional().nullable(),
+  isFeatured: import_zod5.z.union([import_zod5.z.boolean(), import_zod5.z.coerce.number(), import_zod5.z.string()]).optional().nullable(),
+  tags: import_zod5.z.union([import_zod5.z.string(), import_zod5.z.array(import_zod5.z.string())]).optional().nullable(),
+  has_size_guide: import_zod5.z.union([import_zod5.z.boolean(), import_zod5.z.coerce.number(), import_zod5.z.string()]).optional().nullable(),
+  hasSizeGuide: import_zod5.z.union([import_zod5.z.boolean(), import_zod5.z.coerce.number(), import_zod5.z.string()]).optional().nullable(),
+  size_guide_type: import_zod5.z.string().trim().max(100).optional().nullable(),
+  sizeGuideType: import_zod5.z.string().trim().max(100).optional().nullable(),
+  size_guide: import_zod5.z.string().optional().nullable(),
+  sizeGuide: import_zod5.z.string().optional().nullable(),
+  available_sizes: import_zod5.z.array(import_zod5.z.string()).optional().nullable(),
+  availableSizes: import_zod5.z.array(import_zod5.z.string()).optional().nullable(),
+  color_options: import_zod5.z.array(import_zod5.z.any()).optional().nullable(),
+  colorOptions: import_zod5.z.array(import_zod5.z.any()).optional().nullable(),
+  material: import_zod5.z.string().trim().max(100).optional().nullable(),
+  care_instructions: import_zod5.z.string().optional().nullable(),
+  careInstructions: import_zod5.z.string().optional().nullable(),
+  has_variants: import_zod5.z.union([import_zod5.z.boolean(), import_zod5.z.coerce.number(), import_zod5.z.string()]).optional().nullable(),
+  hasVariants: import_zod5.z.union([import_zod5.z.boolean(), import_zod5.z.coerce.number(), import_zod5.z.string()]).optional().nullable(),
+  options: import_zod5.z.array(import_zod5.z.any()).optional().nullable(),
+  color_images: import_zod5.z.union([import_zod5.z.record(import_zod5.z.string(), import_zod5.z.any()), import_zod5.z.string()]).optional().nullable(),
+  colorImages: import_zod5.z.union([import_zod5.z.record(import_zod5.z.string(), import_zod5.z.any()), import_zod5.z.string()]).optional().nullable(),
+  variations: import_zod5.z.array(import_zod5.z.any()).optional().nullable(),
+  variant_matrix: import_zod5.z.array(import_zod5.z.any()).optional().nullable(),
+  variantMatrix: import_zod5.z.array(import_zod5.z.any()).optional().nullable(),
+  variants: import_zod5.z.array(import_zod5.z.any()).optional().nullable(),
+  unit_measurement: import_zod5.z.string().trim().max(50).optional().nullable(),
+  unitMeasurement: import_zod5.z.string().trim().max(50).optional().nullable(),
+  unit_value: import_zod5.z.union([import_zod5.z.number(), import_zod5.z.string()]).optional().nullable(),
+  unitValue: import_zod5.z.union([import_zod5.z.number(), import_zod5.z.string()]).optional().nullable(),
+  weight: import_zod5.z.union([import_zod5.z.number(), import_zod5.z.string()]).optional().nullable(),
+  length: import_zod5.z.union([import_zod5.z.number(), import_zod5.z.string()]).optional().nullable()
+}).strip();
+var updateProductSchema = createProductSchema.partial();
+var bulkActionSchema = import_zod5.z.object({
+  product_ids: import_zod5.z.array(import_zod5.z.string().trim().min(1, "Product ID cannot be empty")).min(1, "product_ids array required and cannot be empty").max(500, "Cannot exceed 500 product IDs in a single bulk action"),
+  action: import_zod5.z.enum(["archive", "delete", "update_status"], {
+    message: "Action must be one of: 'archive', 'delete', 'update_status'"
+  }),
+  status: productStatusEnum.optional()
+});
+var productOptionValueSchema = import_zod5.z.union([
+  import_zod5.z.string().trim().min(1, "Option value cannot be empty"),
+  import_zod5.z.object({
+    id: import_zod5.z.string().optional(),
+    name: import_zod5.z.string().trim().min(1, "Option value cannot be empty"),
+    position: import_zod5.z.number().optional()
+  })
+]);
+var productOptionItemSchema = import_zod5.z.object({
+  id: import_zod5.z.string().optional(),
+  name: import_zod5.z.string().trim().min(1, "Option name is required"),
+  position: import_zod5.z.number().optional(),
+  values: import_zod5.z.array(productOptionValueSchema).min(1, "Each option must have at least one value")
+});
+var updateOptionsSchema = import_zod5.z.object({
+  options: import_zod5.z.array(productOptionItemSchema).superRefine((options, ctx) => {
+    const names = options.map((o) => o.name.trim().toLowerCase());
+    const uniqueNames = new Set(names);
+    if (uniqueNames.size !== names.length) {
+      ctx.addIssue({
+        code: import_zod5.z.ZodIssueCode.custom,
+        message: "Option names must be unique."
+      });
+    }
+    for (const opt of options) {
+      const valNames = opt.values.map((v) => (typeof v === "string" ? v.trim() : String(v.name || "").trim()).toLowerCase());
+      const uniqueVals = new Set(valNames);
+      if (uniqueVals.size !== valNames.length) {
+        ctx.addIssue({
+          code: import_zod5.z.ZodIssueCode.custom,
+          message: `Duplicate values found in option "${opt.name}".`
+        });
       }
-      return p;
+    }
+  }),
+  hasVariants: import_zod5.z.union([import_zod5.z.boolean(), import_zod5.z.coerce.number(), import_zod5.z.string()]).optional(),
+  has_variants: import_zod5.z.union([import_zod5.z.boolean(), import_zod5.z.coerce.number(), import_zod5.z.string()]).optional()
+});
+var productVariantItemSchema = import_zod5.z.object({
+  id: import_zod5.z.string().optional(),
+  sku: import_zod5.z.string().trim().min(1, "All variants must have a valid SKU code."),
+  attributes: import_zod5.z.record(import_zod5.z.string(), import_zod5.z.string()).optional().default({}),
+  price: import_zod5.z.coerce.number({ message: "Price must be a valid number" }).min(0, "Variant price cannot be negative.").finite().optional().nullable(),
+  priceOverride: import_zod5.z.coerce.number().min(0).finite().optional().nullable(),
+  compareAtPrice: import_zod5.z.coerce.number().min(0).finite().optional().nullable(),
+  stockQty: import_zod5.z.coerce.number().int("Variant stock must be an integer").min(0, "Variant stock quantity cannot be negative.").optional().default(10),
+  active: import_zod5.z.boolean().optional().default(true),
+  costPrice: import_zod5.z.coerce.number().min(0).finite().optional().nullable(),
+  cost_price: import_zod5.z.coerce.number().min(0).finite().optional().nullable()
+});
+var updateVariantsSchema = import_zod5.z.object({
+  variants: import_zod5.z.array(productVariantItemSchema).superRefine((variants, ctx) => {
+    const skus = variants.map((v) => v.sku.trim().toLowerCase());
+    const uniqueSkus = new Set(skus);
+    if (uniqueSkus.size !== skus.length) {
+      ctx.addIssue({
+        code: import_zod5.z.ZodIssueCode.custom,
+        message: "Duplicate SKUs found among variants."
+      });
+    }
+    if (variants.length > 0 && !variants.some((v) => v.active !== false)) {
+      ctx.addIssue({
+        code: import_zod5.z.ZodIssueCode.custom,
+        message: "At least one variant must be active."
+      });
+    }
+  }),
+  hasVariants: import_zod5.z.union([import_zod5.z.boolean(), import_zod5.z.coerce.number(), import_zod5.z.string()]).optional(),
+  has_variants: import_zod5.z.union([import_zod5.z.boolean(), import_zod5.z.coerce.number(), import_zod5.z.string()]).optional()
+});
+router5.use("/categories", categories_default);
+router5.use("/inventory", inventory_default);
+router5.post(["/bulk_action", "/bulk_action/"], requireAdmin, asyncHandler3(async (req, res) => {
+  const parseResult = bulkActionSchema.safeParse(req.body);
+  if (!parseResult.success) {
+    return res.status(400).json({
+      success: false,
+      error: parseResult.error.issues[0]?.message || "Invalid bulk action payload.",
+      details: parseResult.error.issues
     });
   }
-  await persistProductsCache();
+  const { product_ids, action, status: newStatus } = parseResult.data;
+  await loadProductsCache();
+  const pool = await getDbPool();
+  let affectedCount = 0;
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  try {
+    if (action === "archive") {
+      const [res2] = await pool.query(
+        "UPDATE products SET status = ?, updated_at = ? WHERE id IN (?)",
+        ["Archived", now, product_ids]
+      );
+      affectedCount = res2.affectedRows || 0;
+      for (const pid of product_ids) {
+        const p = getCachedProduct(pid);
+        if (p) setCachedProduct({ ...p, status: "Archived", updated_at: now });
+      }
+    } else if (action === "delete") {
+      const [res2] = await pool.query(
+        "DELETE FROM products WHERE id IN (?)",
+        [product_ids]
+      );
+      affectedCount = res2.affectedRows || 0;
+      for (const pid of product_ids) {
+        deleteCachedProduct(pid);
+      }
+    } else if (action === "update_status" && newStatus) {
+      const [res2] = await pool.query(
+        "UPDATE products SET status = ?, updated_at = ? WHERE id IN (?)",
+        [newStatus, now, product_ids]
+      );
+      affectedCount = res2.affectedRows || 0;
+      for (const pid of product_ids) {
+        const p = getCachedProduct(pid);
+        if (p) setCachedProduct({ ...p, status: newStatus, updated_at: now });
+      }
+    }
+  } catch (dbErr) {
+    console.error("[Products API] Bulk action failed in MySQL:", dbErr);
+    return res.status(500).json({ success: false, error: "Failed to execute bulk action in database." });
+  }
   for (const pid of product_ids) {
-    const updatedProd = productsCache.find((p) => p.id === pid);
+    const updatedProd = getCachedProduct(pid);
     if (updatedProd) {
       cartStreamManager.broadcastProductChange(pid, {
         status: updatedProd.status,
@@ -10807,193 +11476,56 @@ router3.post(["/bulk_action", "/bulk_action/"], requireAdmin, async (req, res) =
     }
   }
   res.json({ success: true, message: `Bulk action '${action}' completed.`, affected_count: affectedCount });
-});
-router3.get(["/:id/variants", "/:id/variants/"], async (req, res) => {
-  await loadProductsCache();
-  const pid = String(req.params.id);
-  const product = productsCache.find((p) => String(p.id) === pid);
-  if (!product) {
-    return res.status(404).json({ success: false, error: "Product not found" });
-  }
-  res.json({
-    productId: product.id,
-    hasVariants: product.hasVariants || product.has_variants || false,
-    options: product.options || [],
-    colorImages: product.colorImages || product.color_images || {},
-    variants: product.variants || product.variantMatrix || product.variant_matrix || []
-  });
-});
-router3.put(["/:id/options", "/:id/options/"], requireAdmin, async (req, res) => {
-  await loadProductsCache();
-  const pid = String(req.params.id);
-  const idx = productsCache.findIndex((p) => String(p.id) === pid);
-  if (idx === -1) {
-    return res.status(404).json({ success: false, error: "Product not found" });
-  }
-  const options = req.body.options || [];
-  const explicitDisabledOptions = Boolean(
-    req.body.hasVariants === false || req.body.has_variants === false || req.body.hasVariants === 0 || req.body.has_variants === 0 || req.body.hasVariants === "false" || req.body.has_variants === "false"
-  );
-  const hasVariants = !explicitDisabledOptions && (req.body.hasVariants !== void 0 ? Boolean(req.body.hasVariants) : req.body.has_variants !== void 0 ? Boolean(req.body.has_variants) : Boolean(productsCache[idx].hasVariants || productsCache[idx].has_variants));
-  const optionNames = options.map((opt) => (opt.name || "").trim().toLowerCase()).filter(Boolean);
-  const uniqueNames = new Set(optionNames);
-  if (uniqueNames.size !== optionNames.length) {
-    return res.status(400).json({ success: false, error: "Option names must be unique." });
-  }
-  for (const opt of options) {
-    const valNames = (opt.values || []).map((v) => (typeof v === "string" ? v : v.name || "").trim().toLowerCase()).filter(Boolean);
-    const uniqueVals = new Set(valNames);
-    if (uniqueVals.size !== valNames.length) {
-      return res.status(400).json({ success: false, error: `Duplicate values found in option "${opt.name}".` });
-    }
-  }
-  productsCache[idx].options = options;
-  productsCache[idx].hasVariants = hasVariants;
-  productsCache[idx].has_variants = hasVariants;
-  productsCache[idx].updated_at = (/* @__PURE__ */ new Date()).toISOString();
-  await persistProductsCache();
-  cartStreamManager.broadcastProductChange(productsCache[idx].id, {
-    options,
-    hasVariants
-  });
-  res.json({ success: true, message: "Options updated successfully.", options, hasVariants });
-});
-router3.post(["/:id/variants/generate", "/:id/variants/generate/"], requireAdmin, async (req, res) => {
-  await loadProductsCache();
-  const pid = String(req.params.id);
-  const product = productsCache.find((p) => String(p.id) === pid);
-  if (!product) {
-    return res.status(404).json({ success: false, error: "Product not found" });
-  }
-  const options = req.body.options || product.options || [];
-  const validOptions = options.filter((o) => o.name && o.values && o.values.length > 0);
-  if (validOptions.length === 0) {
-    return res.status(400).json({ success: false, error: "Cannot generate variant matrix without defined options and values." });
-  }
-  const optionValueArrays = validOptions.map(
-    (opt) => opt.values.map((v) => ({
-      optionKey: opt.name.toLowerCase().trim().replace(/\s+/g, "_"),
-      valueName: typeof v === "string" ? v.trim() : (v.name || "").trim()
-    }))
-  );
-  const cartesian = (arrays) => {
-    return arrays.reduce(
-      (acc, curr) => acc.flatMap((d) => curr.map((e) => [...d, e])),
-      [[]]
-    );
-  };
-  const combinations = cartesian(optionValueArrays);
-  const existingVariants = product.variants || product.variantMatrix || product.variant_matrix || [];
-  const basePrice = Number(req.body.basePrice || product.price || 0);
-  const baseSku = (req.body.baseSku || product.sku || "SKU").toUpperCase();
-  const newVariants = combinations.map((combo) => {
-    const attributes = {};
-    combo.forEach((c) => {
-      attributes[c.optionKey] = c.valueName;
-    });
-    const existing = existingVariants.find((v) => {
-      const keysA = Object.keys(v.attributes || {});
-      const keysB = Object.keys(attributes);
-      if (keysA.length !== keysB.length) return false;
-      return keysB.every((k) => (v.attributes[k] || "").toLowerCase() === (attributes[k] || "").toLowerCase());
-    });
-    if (existing) {
-      return {
-        ...existing,
-        attributes
-      };
-    }
-    const skuSuffix = Object.values(attributes).map((val) => val.replace(/[^a-zA-Z0-9]/g, "").substring(0, 3).toUpperCase()).join("-");
-    return {
-      id: `var-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      sku: `${baseSku}-${skuSuffix || "DEF"}`,
-      attributes,
-      price: basePrice,
-      priceOverride: null,
-      compareAtPrice: null,
-      stockQty: 10,
-      active: true
-    };
-  });
-  res.json({ success: true, variants: newVariants });
-});
-router3.put(["/:id/variants", "/:id/variants/"], requireAdmin, async (req, res) => {
-  await loadProductsCache();
-  const pid = String(req.params.id);
-  const idx = productsCache.findIndex((p) => String(p.id) === pid);
-  if (idx === -1) {
-    return res.status(404).json({ success: false, error: "Product not found" });
-  }
-  const variants = req.body.variants || [];
-  const explicitDisabledVariants = Boolean(
-    req.body.hasVariants === false || req.body.has_variants === false || req.body.hasVariants === 0 || req.body.has_variants === 0 || req.body.hasVariants === "false" || req.body.has_variants === "false"
-  );
-  const hasVariants = !explicitDisabledVariants && (req.body.hasVariants !== void 0 ? Boolean(req.body.hasVariants) : req.body.has_variants !== void 0 ? Boolean(req.body.has_variants) : Boolean(productsCache[idx].hasVariants || productsCache[idx].has_variants));
-  if (hasVariants && variants.length === 0) {
-    return res.status(400).json({ success: false, error: "At least one variant must be created when variants are enabled." });
-  }
-  const skus = variants.map((v) => (v.sku || "").trim());
-  if (skus.some((s) => !s)) {
-    return res.status(400).json({ success: false, error: "All variants must have a valid SKU code." });
-  }
-  const uniqueSkus = new Set(skus);
-  if (uniqueSkus.size !== skus.length) {
-    return res.status(400).json({ success: false, error: "Duplicate SKUs found among variants." });
-  }
-  for (const v of variants) {
-    if (v.price !== null && v.price !== void 0 && Number(v.price) < 0) {
-      return res.status(400).json({ success: false, error: `Variant "${v.sku}" has a negative price.` });
-    }
-    if (v.stockQty !== void 0 && Number(v.stockQty) < 0) {
-      return res.status(400).json({ success: false, error: `Variant "${v.sku}" has a negative stock quantity.` });
-    }
-  }
-  if (hasVariants && !variants.some((v) => v.active !== false)) {
-    return res.status(400).json({ success: false, error: "At least one variant must be active." });
-  }
-  productsCache[idx].hasVariants = hasVariants;
-  productsCache[idx].has_variants = hasVariants;
-  productsCache[idx].variant_matrix = variants;
-  productsCache[idx].variantMatrix = variants;
-  productsCache[idx].variants = variants;
-  productsCache[idx].updated_at = (/* @__PURE__ */ new Date()).toISOString();
-  await persistProductsCache();
-  cartStreamManager.broadcastProductChange(productsCache[idx].id, {
-    variants,
-    variant_matrix: variants,
-    hasVariants
-  });
-  res.json({ success: true, message: "Variants updated successfully.", variants, hasVariants });
-});
-router3.get(["/", ""], async (req, res) => {
+}));
+router5.get(["/", ""], optionalAuth, asyncHandler3(async (req, res) => {
   res.setHeader("Cache-Control", "public, max-age=15, stale-while-revalidate=120");
   await loadProductsCache();
-  let result = productsCache.map(normalizeProductVariants);
+  const isAdmin = Boolean(req.user && (req.user.role === "admin" || req.user.is_staff || req.user.is_superuser));
+  let result = getAllCachedProducts();
   const { status: statusFilter, category, search, type, on_sale, onSale } = req.query;
-  if (statusFilter && typeof statusFilter === "string") {
+  if (!isAdmin) {
+    result = result.filter((p) => (p.status || "Active").toLowerCase() === "active");
+  } else if (statusFilter && typeof statusFilter === "string") {
     result = result.filter((p) => p.status?.toLowerCase() === statusFilter.toLowerCase());
   }
   if (category && typeof category === "string" && category.toLowerCase() !== "all") {
     try {
-      const allCats = await getAllSqliteCategories();
+      const allCats = await getMysqlCategories();
+      const catQuery = category.trim().toLowerCase();
       const matchedCat = allCats.find(
-        (c) => c.name.toLowerCase() === category.toLowerCase() || c.slug.toLowerCase() === category.toLowerCase() || c.id === category
+        (c) => c.name && c.name.toLowerCase() === catQuery || c.slug && c.slug.toLowerCase() === catQuery || String(c.id).toLowerCase() === catQuery
       );
       if (matchedCat) {
-        const subCats = allCats.filter((c) => c.parentId === matchedCat.id);
-        const validNames = /* @__PURE__ */ new Set([matchedCat.name.toLowerCase(), ...subCats.map((s) => s.name.toLowerCase())]);
-        const validSlugs = /* @__PURE__ */ new Set([matchedCat.slug.toLowerCase(), ...subCats.map((s) => s.slug.toLowerCase())]);
-        const validIds = /* @__PURE__ */ new Set([matchedCat.id, ...subCats.map((s) => s.id)]);
+        const descendantIds = /* @__PURE__ */ new Set();
+        const queue = [String(matchedCat.id).trim()];
+        while (queue.length > 0) {
+          const curr = queue.shift();
+          for (const c of allCats) {
+            if (c.parentId && String(c.parentId).trim() === curr) {
+              const childId = String(c.id).trim();
+              if (!descendantIds.has(childId)) {
+                descendantIds.add(childId);
+                queue.push(childId);
+              }
+            }
+          }
+        }
+        const targetCats = [matchedCat, ...allCats.filter((c) => descendantIds.has(String(c.id).trim()))];
+        const validNames = new Set(targetCats.map((c) => (c.name || "").trim().toLowerCase()).filter(Boolean));
+        const validSlugs = new Set(targetCats.map((c) => (c.slug || "").trim().toLowerCase()).filter(Boolean));
+        const validIds = new Set(targetCats.map((c) => String(c.id).trim()).filter(Boolean));
         result = result.filter((p) => {
-          const pCat = (p.category || "").toLowerCase();
-          const pSub = (p.subcategoryId || "").toLowerCase();
-          return validNames.has(pCat) || validSlugs.has(pCat) || validIds.has(p.category) || validIds.has(p.subcategoryId) || validNames.has(pSub);
+          const pCat = String(p.category || "").trim().toLowerCase();
+          const pSub = String(p.subcategoryId || p.subcategory_id || "").trim().toLowerCase();
+          const pCatId = String(p.category || "").trim();
+          const pSubId = String(p.subcategoryId || p.subcategory_id || "").trim();
+          return validNames.has(pCat) || validSlugs.has(pCat) || validIds.has(pCatId) || validNames.has(pSub) || validSlugs.has(pSub) || validIds.has(pSubId);
         });
       } else {
-        result = result.filter((p) => p.category?.toLowerCase() === category.toLowerCase());
+        result = result.filter((p) => (p.category || "").toLowerCase() === catQuery);
       }
     } catch {
-      result = result.filter((p) => p.category?.toLowerCase() === category.toLowerCase());
+      result = result.filter((p) => (p.category || "").toLowerCase() === category.toLowerCase());
     }
   }
   if (type && typeof type === "string" && type.toLowerCase() !== "all") {
@@ -11009,9 +11541,13 @@ router3.get(["/", ""], async (req, res) => {
   }
   if (search && typeof search === "string") {
     const s = search.toLowerCase();
-    result = result.filter(
-      (p) => p.name?.toLowerCase().includes(s) || p.sku?.toLowerCase().includes(s) || p.description?.toLowerCase().includes(s) || p.tags?.toLowerCase().includes(s)
-    );
+    result = result.filter((p) => {
+      const name = String(p.name ?? "").toLowerCase();
+      const sku = String(p.sku ?? "").toLowerCase();
+      const desc = String(p.description ?? "").toLowerCase();
+      const tags = String(Array.isArray(p.tags) ? p.tags.join(",") : p.tags ?? "").toLowerCase();
+      return name.includes(s) || sku.includes(s) || desc.includes(s) || tags.includes(s);
+    });
   }
   const sortParam = req.query.sort || req.query.sortBy || "latest";
   if (sortParam === "price-asc") {
@@ -11033,22 +11569,328 @@ router3.get(["/", ""], async (req, res) => {
       return String(b.id || "").localeCompare(String(a.id || ""));
     });
   }
-  const page = parseInt(req.query.page, 10);
-  const limit = parseInt(req.query.limit, 10);
-  if (!isNaN(page) && !isNaN(limit) && page > 0 && limit > 0) {
-    const startIndex = (page - 1) * limit;
-    const paginatedItems = result.slice(startIndex, startIndex + limit);
-    return res.json({
-      results: paginatedItems,
-      total: result.length,
-      page,
-      limit,
-      totalPages: Math.ceil(result.length / limit)
+  const finalResults = isAdmin ? result : result.map(toPublicProduct);
+  const isBare = req.query.format === "bare" || req.query.all === "true";
+  if (isBare) {
+    return res.json(finalResults);
+  }
+  const rawPage = parseInt(req.query.page || "1", 10);
+  const page = !isNaN(rawPage) && rawPage > 0 ? rawPage : 1;
+  const rawLimit = parseInt(req.query.limit || req.query.page_size || "50", 10);
+  const limit = !isNaN(rawLimit) && rawLimit > 0 ? Math.min(Math.max(rawLimit, 1), 100) : 50;
+  const total = finalResults.length;
+  const totalPages = Math.ceil(total / limit) || 1;
+  const startIndex = (page - 1) * limit;
+  const paginatedItems = finalResults.slice(startIndex, startIndex + limit);
+  return res.json({
+    results: paginatedItems,
+    total,
+    count: total,
+    page,
+    limit,
+    totalPages
+  });
+}));
+router5.post(["/", ""], requireAdmin, asyncHandler3(async (req, res) => {
+  const parseResult = createProductSchema.safeParse(req.body);
+  if (!parseResult.success) {
+    return res.status(400).json({
+      success: false,
+      error: parseResult.error.issues[0]?.message || "Product validation failed.",
+      details: parseResult.error.issues
     });
   }
-  res.json(result);
-});
-router3.get(["/:id/reviews/summary", "/:id/reviews/summary/"], async (req, res) => {
+  const data = parseResult.data;
+  await loadProductsCache();
+  const reqSku = data.sku ? String(data.sku).trim() : null;
+  if (reqSku && getCachedProduct(reqSku)) {
+    return res.status(409).json({ success: false, error: `Product with SKU '${reqSku}' already exists.`, code: "DUPLICATE_ENTRY" });
+  }
+  const rawImages = data.images || data.gallery_images;
+  const parsedImages = parseJsonArray(rawImages).filter(isValidImageUrl);
+  const primaryImg = data.image_url && isValidImageUrl(data.image_url) ? data.image_url.trim() : data.imageUrl && isValidImageUrl(data.imageUrl) ? data.imageUrl.trim() : parsedImages[0] || "";
+  const cleanImages = dedupeUrls2([primaryImg, ...parsedImages].filter(isValidImageUrl)).slice(0, 50);
+  const rawOpts = parseJsonArray(data.options);
+  const rawMatrix = parseJsonArray(data.variant_matrix || data.variantMatrix || data.variants);
+  const rawVars = parseJsonArray(data.variants || data.variantMatrix || data.variant_matrix);
+  const rawVariations = parseJsonArray(data.variations);
+  const rawColorImgs = parseJsonObject(data.color_images || data.colorImages);
+  const hasVariants = parseBool(pickFirst(data.hasVariants, data.has_variants), false);
+  const newId = `prod-${import_crypto8.default.randomUUID()}`;
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const safePrice = Number(data.price || 0);
+  const safeCostPrice = data.costPrice !== void 0 && data.costPrice !== null ? Number(data.costPrice) : data.cost_price !== void 0 && data.cost_price !== null ? Number(data.cost_price) : null;
+  if (safeCostPrice !== null && safePrice < safeCostPrice) {
+    return res.status(400).json({
+      success: false,
+      error: `Selling price (${safePrice}) cannot be lower than cost price (${safeCostPrice}).`
+    });
+  }
+  const newProduct = {
+    id: newId,
+    name: data.name,
+    sku: reqSku || `SKU-${Date.now()}`,
+    price: safePrice,
+    basePrice: data.basePrice !== void 0 && data.basePrice !== null ? Number(data.basePrice) : safePrice,
+    originalPrice: data.originalPrice !== void 0 && data.originalPrice !== null ? Number(data.originalPrice) : data.previousPrice !== void 0 && data.previousPrice !== null ? Number(data.previousPrice) : null,
+    original_price: data.original_price !== void 0 && data.original_price !== null ? Number(data.original_price) : null,
+    compareAtPrice: data.compareAtPrice !== void 0 && data.compareAtPrice !== null ? Number(data.compareAtPrice) : null,
+    compare_at_price: data.compare_at_price !== void 0 && data.compare_at_price !== null ? Number(data.compare_at_price) : null,
+    costPrice: safeCostPrice,
+    cost_price: safeCostPrice,
+    category: data.category || "Uncategorized",
+    subcategoryId: data.subcategoryId || null,
+    type: data.type || "physical",
+    status: data.status || "Active",
+    stock: data.stock !== void 0 ? Number(data.stock) : 10,
+    lowStockThreshold: data.lowStockThreshold !== void 0 && data.lowStockThreshold !== null ? Number(data.lowStockThreshold) : 5,
+    low_stock_threshold: data.low_stock_threshold !== void 0 && data.low_stock_threshold !== null ? Number(data.low_stock_threshold) : 5,
+    track_stock: parseBool(data.track_stock, true),
+    is_featured: parseBool(data.isFeatured !== void 0 ? data.isFeatured : data.is_featured, false),
+    isFeatured: parseBool(data.isFeatured !== void 0 ? data.isFeatured : data.is_featured, false),
+    description: sanitizeRichText(data.description || ""),
+    shortDescription: data.shortDescription ? String(data.shortDescription).trim() : null,
+    short_description: data.short_description ? String(data.short_description).trim() : data.shortDescription ? String(data.shortDescription).trim() : null,
+    detailedDescription: data.detailedDescription ? sanitizeRichText(data.detailedDescription) : null,
+    detailed_description: data.detailed_description ? sanitizeRichText(data.detailed_description) : data.detailedDescription ? sanitizeRichText(data.detailedDescription) : null,
+    features: parseJsonArray(data.features),
+    specifications: parseJsonArray(data.specifications || data.specs),
+    specs: parseJsonArray(data.specs || data.specifications),
+    whatsInTheBox: data.whatsInTheBox ? String(data.whatsInTheBox).trim() : null,
+    imageUrl: primaryImg || cleanImages[0] || "",
+    image_url: primaryImg || cleanImages[0] || "",
+    images: cleanImages,
+    gallery_images: cleanImages,
+    tags: Array.isArray(data.tags) ? data.tags : typeof data.tags === "string" ? data.tags.split(",").map((t) => t.trim()).filter(Boolean) : [],
+    hasVariants,
+    has_variants: hasVariants,
+    options: rawOpts,
+    variantMatrix: rawMatrix,
+    variant_matrix: rawMatrix,
+    variants: rawVars,
+    variations: rawVariations,
+    availableSizes: parseJsonArray(data.availableSizes || data.available_sizes),
+    available_sizes: parseJsonArray(data.available_sizes || data.availableSizes),
+    colorOptions: parseJsonArray(data.colorOptions || data.color_options),
+    color_options: parseJsonArray(data.color_options || data.colorOptions),
+    colorImages: rawColorImgs,
+    color_images: rawColorImgs,
+    hasSizeGuide: parseBool(pickFirst(data.hasSizeGuide, data.has_size_guide), false),
+    has_size_guide: parseBool(pickFirst(data.has_size_guide, data.hasSizeGuide), false),
+    sizeGuideType: data.sizeGuideType || data.size_guide_type || null,
+    size_guide_type: data.size_guide_type || data.sizeGuideType || null,
+    sizeGuide: data.sizeGuide || data.size_guide || "",
+    size_guide: data.size_guide || data.sizeGuide || "",
+    material: data.material ? String(data.material).trim() : "",
+    careInstructions: data.careInstructions || data.care_instructions || "",
+    care_instructions: data.care_instructions || data.careInstructions || "",
+    brand: data.brand ? String(data.brand).trim() : null,
+    countryOfOrigin: data.countryOfOrigin || data.country_of_origin || null,
+    country_of_origin: data.country_of_origin || data.countryOfOrigin || null,
+    unit_measurement: data.unit_measurement || data.unitMeasurement || "item",
+    unitMeasurement: data.unitMeasurement || data.unit_measurement || "item",
+    unit_value: data.unit_value !== void 0 ? data.unit_value : data.unitValue !== void 0 ? data.unitValue : 1,
+    unitValue: data.unitValue !== void 0 ? data.unitValue : data.unit_value !== void 0 ? data.unit_value : 1,
+    weight: data.weight !== void 0 && data.weight !== null ? Number(data.weight) : null,
+    length: data.length !== void 0 && data.length !== null ? Number(data.length) : null,
+    created_at: now,
+    createdAt: now,
+    updated_at: now,
+    updatedAt: now
+  };
+  let savedProduct;
+  try {
+    const saved = await saveMysqlProduct(newProduct);
+    savedProduct = setCachedProduct(saved || newProduct);
+  } catch (dbErr) {
+    if (dbErr?.code === "ER_DUP_ENTRY" || dbErr?.errno === 1062) {
+      return res.status(409).json({ success: false, error: "A product with this ID or SKU already exists in database.", code: "DUPLICATE_ENTRY" });
+    }
+    console.error("[Products API] Failed to save product to MySQL:", dbErr);
+    return res.status(500).json({ success: false, error: "Failed to create product in database." });
+  }
+  cartStreamManager.broadcastProductChange(newId, {
+    status: savedProduct.status,
+    stock: savedProduct.stock
+  });
+  res.status(201).json({ success: true, message: "Product created successfully.", product: savedProduct });
+  invalidateSeoCache();
+}));
+router5.get(["/:id/variants", "/:id/variants/"], asyncHandler3(async (req, res) => {
+  await loadProductsCache();
+  const pid = String(req.params.id);
+  const product = getCachedProduct(pid);
+  if (!product) {
+    return res.status(404).json({ success: false, error: "Product not found" });
+  }
+  res.json({
+    productId: product.id,
+    hasVariants: product.hasVariants || product.has_variants || false,
+    options: product.options || [],
+    colorImages: product.colorImages || product.color_images || {},
+    variants: product.variants || product.variantMatrix || product.variant_matrix || []
+  });
+}));
+router5.put(["/:id/options", "/:id/options/"], requireAdmin, asyncHandler3(async (req, res) => {
+  const parseResult = updateOptionsSchema.safeParse(req.body);
+  if (!parseResult.success) {
+    return res.status(400).json({
+      success: false,
+      error: parseResult.error.issues[0]?.message || "Invalid product options payload.",
+      details: parseResult.error.format()
+    });
+  }
+  await loadProductsCache();
+  const pid = String(req.params.id);
+  const product = getCachedProduct(pid);
+  if (!product) {
+    return res.status(404).json({ success: false, error: "Product not found" });
+  }
+  const { options } = parseResult.data;
+  const hasVariants = parseBool(pickFirst(req.body.hasVariants, req.body.has_variants, product.hasVariants), false);
+  const updatedProduct = {
+    ...product,
+    options,
+    hasVariants,
+    has_variants: hasVariants,
+    updated_at: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  try {
+    const saved = await saveMysqlProduct(updatedProduct);
+    setCachedProduct(saved || updatedProduct);
+  } catch (dbErr) {
+    console.error("[Products API] Failed to update options in MySQL:", dbErr);
+    return res.status(500).json({ success: false, error: "Failed to save product options to database." });
+  }
+  cartStreamManager.broadcastProductChange(product.id, {
+    options,
+    hasVariants
+  });
+  res.json({ success: true, message: "Options updated successfully.", options, hasVariants });
+}));
+router5.post(["/:id/variants/generate", "/:id/variants/generate/"], requireAdmin, asyncHandler3(async (req, res) => {
+  await loadProductsCache();
+  const pid = String(req.params.id);
+  const product = getCachedProduct(pid);
+  if (!product) {
+    return res.status(404).json({ success: false, error: "Product not found" });
+  }
+  const options = req.body.options || product.options || [];
+  const validOptions = options.filter((o) => o.name && o.values && o.values.length > 0);
+  if (validOptions.length === 0) {
+    return res.status(400).json({ success: false, error: "Cannot generate variant matrix without defined options and values." });
+  }
+  const totalCombinations = validOptions.reduce((acc, opt) => acc * opt.values.length, 1);
+  if (totalCombinations > 250) {
+    return res.status(400).json({
+      success: false,
+      error: `Combination count (${totalCombinations}) exceeds maximum allowed limit of 250. Please reduce options or option values.`
+    });
+  }
+  const optionValueArrays = validOptions.map(
+    (opt) => opt.values.map((v) => ({
+      optionKey: String(opt.name || "").toLowerCase().trim().replace(/[\s-]+/g, "_"),
+      valueName: typeof v === "string" ? v.trim() : String(v.name || "").trim()
+    }))
+  );
+  const cartesian = (arrays) => {
+    return arrays.reduce(
+      (acc, curr) => acc.flatMap((d) => curr.map((e) => [...d, e])),
+      [[]]
+    );
+  };
+  const combinations = cartesian(optionValueArrays);
+  const existingVariants = product.variants || product.variantMatrix || product.variant_matrix || [];
+  const basePrice = Number(req.body.basePrice || product.price || 0);
+  const baseSku = String(req.body.baseSku || product.sku || "SKU").toUpperCase().trim();
+  const seenSkus = /* @__PURE__ */ new Set();
+  for (const ev of existingVariants) {
+    if (ev.sku) seenSkus.add(String(ev.sku).trim().toUpperCase());
+  }
+  const newVariants = combinations.map((combo) => {
+    const attributes = {};
+    combo.forEach((c) => {
+      attributes[c.optionKey] = c.valueName;
+    });
+    const existing = existingVariants.find((v) => {
+      const keysA = Object.keys(v.attributes || {});
+      const keysB = Object.keys(attributes);
+      if (keysA.length !== keysB.length) return false;
+      return keysB.every((k) => String(v.attributes[k] ?? "").toLowerCase() === String(attributes[k] ?? "").toLowerCase());
+    });
+    if (existing) {
+      if (existing.sku) seenSkus.add(String(existing.sku).trim().toUpperCase());
+      return {
+        ...existing,
+        attributes
+      };
+    }
+    const skuSuffix = Object.values(attributes).map((val) => String(val ?? "").replace(/[^a-zA-Z0-9]/g, "").substring(0, 3).toUpperCase()).filter(Boolean).join("-");
+    const baseCandidate = `${baseSku}-${skuSuffix || "DEF"}`;
+    let candidate = baseCandidate;
+    let counter = 1;
+    while (seenSkus.has(candidate.toUpperCase())) {
+      counter++;
+      candidate = `${baseCandidate}-${counter}`;
+    }
+    seenSkus.add(candidate.toUpperCase());
+    return {
+      id: `var-${import_crypto8.default.randomUUID()}`,
+      sku: candidate,
+      attributes,
+      price: basePrice,
+      priceOverride: null,
+      compareAtPrice: null,
+      stockQty: 10,
+      active: true
+    };
+  });
+  res.json({ success: true, variants: newVariants });
+}));
+router5.put(["/:id/variants", "/:id/variants/"], requireAdmin, asyncHandler3(async (req, res) => {
+  const parseResult = updateVariantsSchema.safeParse(req.body);
+  if (!parseResult.success) {
+    return res.status(400).json({
+      success: false,
+      error: parseResult.error.issues[0]?.message || "Invalid product variants payload.",
+      details: parseResult.error.format()
+    });
+  }
+  await loadProductsCache();
+  const pid = String(req.params.id);
+  const product = getCachedProduct(pid);
+  if (!product) {
+    return res.status(404).json({ success: false, error: "Product not found" });
+  }
+  const { variants } = parseResult.data;
+  const hasVariants = parseBool(pickFirst(req.body.hasVariants, req.body.has_variants, product.hasVariants), false);
+  if (hasVariants && variants.length === 0) {
+    return res.status(400).json({ success: false, error: "At least one variant must be created when variants are enabled." });
+  }
+  const updatedProduct = {
+    ...product,
+    hasVariants,
+    has_variants: hasVariants,
+    variant_matrix: variants,
+    variantMatrix: variants,
+    variants,
+    updated_at: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  try {
+    const saved = await saveMysqlProduct(updatedProduct);
+    setCachedProduct(saved || updatedProduct);
+  } catch (dbErr) {
+    console.error("[Products API] Failed to update variants in MySQL:", dbErr);
+    return res.status(500).json({ success: false, error: "Failed to save variants to database." });
+  }
+  cartStreamManager.broadcastProductChange(product.id, {
+    variants,
+    variant_matrix: variants,
+    hasVariants
+  });
+  res.json({ success: true, message: "Variants updated successfully.", variants, hasVariants });
+}));
+router5.get(["/:id/reviews/summary", "/:id/reviews/summary/"], asyncHandler3(async (req, res) => {
   try {
     const { id } = req.params;
     const summary = await getMysqlProductReviewsSummary(id);
@@ -11060,8 +11902,8 @@ router3.get(["/:id/reviews/summary", "/:id/reviews/summary/"], async (req, res) 
     const message = err instanceof Error ? err.message : "Failed to retrieve review summary";
     res.status(500).json({ success: false, error: message });
   }
-});
-router3.get(["/:id/reviews", "/:id/reviews/"], async (req, res) => {
+}));
+router5.get(["/:id/reviews", "/:id/reviews/"], asyncHandler3(async (req, res) => {
   try {
     const { id } = req.params;
     const { rating, sort, page, limit } = req.query;
@@ -11084,730 +11926,227 @@ router3.get(["/:id/reviews", "/:id/reviews/"], async (req, res) => {
     const message = err instanceof Error ? err.message : "Failed to retrieve reviews";
     res.status(500).json({ success: false, error: message });
   }
-});
-router3.get(["/:id", "/:id/"], async (req, res) => {
+}));
+router5.get(["/:id", "/:id/"], optionalAuth, asyncHandler3(async (req, res) => {
   res.setHeader("Cache-Control", "public, max-age=15, stale-while-revalidate=120");
   await loadProductsCache();
-  const pid = String(req.params.id);
-  let item = productsCache.find((p) => String(p.id) === pid || p.slug === pid || p.sku === pid);
+  const isAdmin = Boolean(req.user && (req.user.role === "admin" || req.user.is_staff || req.user.is_superuser));
+  let item = getCachedProduct(req.params.id);
   if (!item) {
     try {
-      const dbProduct = await getMysqlProductById(pid);
-      if (dbProduct) {
-        productsCache.push(dbProduct);
-        item = dbProduct;
+      const mysqlProduct = await getMysqlProductById(req.params.id);
+      if (mysqlProduct) {
+        setCachedProduct(mysqlProduct);
+        item = getCachedProduct(req.params.id);
       }
-    } catch {
+    } catch (lookupErr) {
+      console.warn("[Products API] Fallback MySQL lookup warning for ID:", req.params.id, lookupErr);
     }
   }
   if (!item) {
     return res.status(404).json({ success: false, error: "Product not found" });
   }
-  res.json(normalizeProductVariants(item));
-});
-router3.post(["/", ""], requireAdmin, async (req, res) => {
-  await loadProductsCache();
-  const rawImages = req.body.images || req.body.gallery_images;
-  let parsedImages = [];
-  if (Array.isArray(rawImages)) {
-    parsedImages = rawImages.filter((img) => typeof img === "string" && img.trim().length > 0);
-  } else if (typeof rawImages === "string" && rawImages.trim().startsWith("[")) {
-    try {
-      const parsed = JSON.parse(rawImages);
-      if (Array.isArray(parsed)) parsedImages = parsed.filter((img) => typeof img === "string" && img.trim().length > 0);
-    } catch {
-      parsedImages = rawImages.split(",").map((s) => s.trim()).filter(Boolean);
-    }
-  } else if (typeof rawImages === "string" && rawImages.trim()) {
-    parsedImages = [rawImages.trim()];
+  if (!isAdmin && (item.status || "Active").toLowerCase() !== "active") {
+    return res.status(404).json({ success: false, error: "Product not found" });
   }
-  const primaryImg = req.body.image_url || req.body.imageUrl || parsedImages[0] || "";
-  parsedImages = dedupeUrls([primaryImg, ...parsedImages]);
-  const rawOpts = req.body.options || [];
-  const rawMatrix = req.body.variant_matrix || req.body.variantMatrix || req.body.variants || [];
-  const rawVars = req.body.variants || req.body.variantMatrix || req.body.variant_matrix || [];
-  const rawVariations = req.body.variations || [];
-  const rawColorImgs = req.body.color_images || req.body.colorImages || {};
-  const explicitDisabled = Boolean(
-    req.body.has_variants === false || req.body.hasVariants === false || req.body.has_variants === 0 || req.body.hasVariants === 0 || req.body.has_variants === "false" || req.body.hasVariants === "false"
-  );
-  const hasVariantsComputed = !explicitDisabled && Boolean(
-    req.body.has_variants === true || req.body.hasVariants === true || req.body.has_variants === 1 || req.body.hasVariants === 1 || req.body.has_variants === "true" || req.body.hasVariants === "true" || Array.isArray(rawOpts) && rawOpts.length > 0 || Array.isArray(rawMatrix) && rawMatrix.length > 0 || Array.isArray(rawVars) && rawVars.length > 0 || Array.isArray(rawVariations) && rawVariations.some((v) => v && Array.isArray(v.options) && v.options.length > 0)
-  );
-  const rawFeatures = req.body.features;
-  let parsedFeatures = [];
-  if (Array.isArray(rawFeatures)) {
-    parsedFeatures = rawFeatures.map((f) => String(f).trim()).filter(Boolean);
-  } else if (typeof rawFeatures === "string" && rawFeatures.trim().startsWith("[")) {
-    try {
-      const parsed = JSON.parse(rawFeatures);
-      if (Array.isArray(parsed)) parsedFeatures = parsed.map((f) => String(f).trim()).filter(Boolean);
-    } catch {
-      parsedFeatures = rawFeatures.split("\n").map((s) => s.trim()).filter(Boolean);
-    }
-  } else if (typeof rawFeatures === "string" && rawFeatures.trim()) {
-    parsedFeatures = rawFeatures.split("\n").map((s) => s.trim()).filter(Boolean);
-  }
-  const submittedPrice = Number(req.body.price || req.body.basePrice || 0);
-  const submittedCost = req.body.cost_price !== void 0 && req.body.cost_price !== null && req.body.cost_price !== "" ? Number(req.body.cost_price) : req.body.costPrice !== void 0 && req.body.costPrice !== null && req.body.costPrice !== "" ? Number(req.body.costPrice) : null;
-  if (submittedCost !== null && submittedCost > 0 && submittedPrice > 0 && submittedPrice < submittedCost) {
+  res.json(isAdmin ? item : toPublicProduct(item));
+}));
+router5.put(["/:id", "/:id/"], requireAdmin, asyncHandler3(async (req, res) => {
+  const parseResult = updateProductSchema.safeParse(req.body);
+  if (!parseResult.success) {
     return res.status(400).json({
       success: false,
-      error: `Base Selling Price (${submittedPrice}) cannot be lower than Cost Price (${submittedCost}).`
+      error: parseResult.error.issues[0]?.message || "Product validation failed.",
+      details: parseResult.error.issues
     });
   }
-  const newProduct = {
-    ...req.body,
-    id: req.body.id || `prod-${Date.now()}`,
-    sku: req.body.sku || `SKU-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-    name: req.body.name || "New Product",
-    brand: req.body.brand || "",
-    countryOfOrigin: req.body.countryOfOrigin || req.body.country_of_origin || "",
-    country_of_origin: req.body.country_of_origin || req.body.countryOfOrigin || "",
-    description: req.body.description || "",
-    shortDescription: req.body.shortDescription || req.body.short_description || "",
-    detailedDescription: req.body.detailedDescription || req.body.detailed_description || req.body.description || "",
-    features: parsedFeatures,
-    specifications: Array.isArray(req.body.specifications) ? req.body.specifications : Array.isArray(req.body.specs) ? req.body.specs.map((s) => ({ key: s.label, value: s.value })) : [],
-    whatsInTheBox: req.body.whatsInTheBox || "",
-    price: Number(req.body.price || 0),
-    original_price: req.body.original_price || req.body.originalPrice || req.body.compareAtPrice || req.body.compare_at_price || req.body.previousPrice ? Number(req.body.original_price ?? req.body.originalPrice ?? req.body.compareAtPrice ?? req.body.compare_at_price ?? req.body.previousPrice) : null,
-    originalPrice: req.body.original_price || req.body.originalPrice || req.body.compareAtPrice || req.body.compare_at_price || req.body.previousPrice ? Number(req.body.original_price ?? req.body.originalPrice ?? req.body.compareAtPrice ?? req.body.compare_at_price ?? req.body.previousPrice) : null,
-    compareAtPrice: req.body.compareAtPrice || req.body.compare_at_price || req.body.original_price || req.body.originalPrice || req.body.previousPrice ? Number(req.body.compareAtPrice ?? req.body.compare_at_price ?? req.body.original_price ?? req.body.originalPrice ?? req.body.previousPrice) : null,
-    cost_price: req.body.cost_price !== void 0 && req.body.cost_price !== null && req.body.cost_price !== "" ? Number(req.body.cost_price) : req.body.costPrice !== void 0 && req.body.costPrice !== null && req.body.costPrice !== "" ? Number(req.body.costPrice) : null,
-    costPrice: req.body.costPrice !== void 0 && req.body.costPrice !== null && req.body.costPrice !== "" ? Number(req.body.costPrice) : req.body.cost_price !== void 0 && req.body.cost_price !== null && req.body.cost_price !== "" ? Number(req.body.cost_price) : null,
-    category: req.body.category || "General",
-    type: req.body.type || "physical",
-    status: req.body.status || "Active",
-    image_url: primaryImg,
-    imageUrl: primaryImg,
-    images: parsedImages,
-    gallery_images: parsedImages,
-    stock: req.body.stock !== void 0 ? Number(req.body.stock) : 10,
-    low_stock_threshold: req.body.low_stock_threshold ? Number(req.body.low_stock_threshold) : 5,
-    track_stock: req.body.track_stock !== false,
-    is_featured: Boolean(req.body.is_featured),
-    tags: typeof req.body.tags === "string" ? req.body.tags : Array.isArray(req.body.tags) ? req.body.tags.join(", ") : "",
-    has_size_guide: (() => {
-      const explicitFalse = req.body.has_size_guide === false || req.body.hasSizeGuide === false || req.body.has_size_guide === 0 || req.body.hasSizeGuide === 0 || req.body.has_size_guide === "false" || req.body.hasSizeGuide === "false" || req.body.has_size_guide === "0" || req.body.hasSizeGuide === "0";
-      if (explicitFalse) return false;
-      const v = req.body.has_size_guide !== void 0 ? req.body.has_size_guide : req.body.hasSizeGuide;
-      return Boolean(v === true || v === 1 || v === "1" || v === "true");
-    })(),
-    hasSizeGuide: (() => {
-      const explicitFalse = req.body.has_size_guide === false || req.body.hasSizeGuide === false || req.body.has_size_guide === 0 || req.body.hasSizeGuide === 0 || req.body.has_size_guide === "false" || req.body.hasSizeGuide === "false" || req.body.has_size_guide === "0" || req.body.hasSizeGuide === "0";
-      if (explicitFalse) return false;
-      const v = req.body.has_size_guide !== void 0 ? req.body.has_size_guide : req.body.hasSizeGuide;
-      return Boolean(v === true || v === 1 || v === "1" || v === "true");
-    })(),
-    size_guide_type: req.body.size_guide_type || req.body.sizeGuideType || "custom_women",
-    sizeGuideType: req.body.size_guide_type || req.body.sizeGuideType || "custom_women",
-    size_guide: req.body.size_guide || req.body.sizeGuide || "",
-    sizeGuide: req.body.size_guide || req.body.sizeGuide || "",
-    available_sizes: Array.isArray(req.body.available_sizes || req.body.availableSizes) ? req.body.available_sizes || req.body.availableSizes : [],
-    availableSizes: Array.isArray(req.body.available_sizes || req.body.availableSizes) ? req.body.available_sizes || req.body.availableSizes : [],
-    color_options: Array.isArray(req.body.color_options || req.body.colorOptions) ? req.body.color_options || req.body.colorOptions : [],
-    colorOptions: Array.isArray(req.body.color_options || req.body.colorOptions) ? req.body.color_options || req.body.colorOptions : [],
-    material: req.body.material || "",
-    care_instructions: req.body.care_instructions || req.body.careInstructions || "",
-    careInstructions: req.body.care_instructions || req.body.careInstructions || "",
-    has_variants: hasVariantsComputed,
-    hasVariants: hasVariantsComputed,
-    options: hasVariantsComputed ? rawOpts : [],
-    color_images: hasVariantsComputed ? rawColorImgs : {},
-    colorImages: hasVariantsComputed ? rawColorImgs : {},
-    variations: hasVariantsComputed ? rawVariations : [],
-    variant_matrix: hasVariantsComputed ? rawMatrix : [],
-    variantMatrix: hasVariantsComputed ? rawMatrix : [],
-    variants: hasVariantsComputed ? rawVars : [],
-    unit_measurement: req.body.unit_measurement || req.body.unitMeasurement || "",
-    unit_value: req.body.unit_value !== void 0 ? req.body.unit_value : req.body.unitValue,
-    weight: req.body.weight || "",
-    length: req.body.length || "",
-    created_at: (/* @__PURE__ */ new Date()).toISOString(),
-    updated_at: (/* @__PURE__ */ new Date()).toISOString()
-  };
-  let savedProduct = newProduct;
-  try {
-    const saved = await saveMysqlProduct(newProduct);
-    if (saved) savedProduct = saved;
-  } catch (dbErr) {
-    console.error("[Products API] Failed to save product to MySQL database:", dbErr);
-    return res.status(500).json({ success: false, error: dbErr?.message || "Failed to save product to database" });
-  }
-  const existingIdx = productsCache.findIndex((p) => p.id === savedProduct.id);
-  if (existingIdx !== -1) {
-    productsCache[existingIdx] = savedProduct;
-  } else {
-    productsCache.unshift(savedProduct);
-  }
-  if (savedProduct.stock !== void 0 && savedProduct.stock !== null) {
-    try {
-      await addSqliteInventoryAuditLog({
-        productId: savedProduct.id,
-        productName: savedProduct.name,
-        productSku: savedProduct.sku,
-        changeQuantity: Number(savedProduct.stock),
-        newStock: Number(savedProduct.stock),
-        reason: "Initial Stock Creation",
-        details: `Initial stock of ${savedProduct.stock} units recorded upon product creation.`
-      });
-    } catch (auditErr) {
-      console.warn("[Products API] Failed to record initial inventory audit log:", auditErr);
-    }
-  }
-  res.status(201).json({ success: true, message: "Product created successfully.", product: savedProduct });
-});
-router3.put(["/:id", "/:id/"], requireAdmin, async (req, res) => {
+  const data = parseResult.data;
   await loadProductsCache();
   const pid = String(req.params.id);
-  let idx = productsCache.findIndex((p) => String(p.id) === pid || p.sku && p.sku === pid || p.slug && p.slug === pid);
-  if (idx === -1) {
+  let existingProduct = getCachedProduct(pid);
+  if (!existingProduct) {
     try {
       const mysqlProduct = await getMysqlProductById(pid);
       if (mysqlProduct) {
-        productsCache.push(mysqlProduct);
-        idx = productsCache.length - 1;
+        setCachedProduct(mysqlProduct);
+        existingProduct = getCachedProduct(pid);
       }
     } catch (lookupErr) {
       console.warn("[Products API] Fallback MySQL lookup warning for ID:", pid, lookupErr);
     }
   }
-  if (idx === -1) {
-    const rawImages2 = req.body.images || req.body.gallery_images;
-    let parsedImages2 = [];
-    if (Array.isArray(rawImages2)) {
-      parsedImages2 = rawImages2.filter((img) => typeof img === "string" && img.trim().length > 0);
-    } else if (typeof rawImages2 === "string" && rawImages2.trim().startsWith("[")) {
-      try {
-        const parsed = JSON.parse(rawImages2);
-        if (Array.isArray(parsed)) parsedImages2 = parsed.filter((img) => typeof img === "string" && img.trim().length > 0);
-      } catch {
-        parsedImages2 = rawImages2.split(",").map((s) => s.trim()).filter(Boolean);
-      }
-    } else if (typeof rawImages2 === "string" && rawImages2.trim()) {
-      parsedImages2 = [rawImages2.trim()];
-    }
-    const primaryImg2 = req.body.image_url || req.body.imageUrl || parsedImages2[0] || "";
-    parsedImages2 = dedupeUrls([primaryImg2, ...parsedImages2]);
-    const createdProduct = {
-      ...req.body,
-      id: pid,
-      name: req.body.name || "Product",
-      sku: req.body.sku || `SKU-${pid}`,
-      image_url: primaryImg2,
-      imageUrl: primaryImg2,
-      images: parsedImages2,
-      gallery_images: parsedImages2,
-      updated_at: (/* @__PURE__ */ new Date()).toISOString()
-    };
-    try {
-      const saved = await saveMysqlProduct(createdProduct);
-      if (saved) {
-        productsCache.unshift(saved);
-        return res.json({ success: true, message: "Product updated successfully.", product: saved });
-      }
-    } catch (upsertErr) {
-      console.error("[Products API] Upsert notice:", upsertErr);
-    }
-    productsCache.unshift(createdProduct);
-    return res.json({ success: true, message: "Product updated successfully.", product: createdProduct });
-  }
-  const previousStock = productsCache[idx].stock !== void 0 ? Number(productsCache[idx].stock) : 0;
-  const rawImages = req.body.images || req.body.gallery_images;
-  let parsedImages = productsCache[idx].images;
-  if (Array.isArray(rawImages)) {
-    parsedImages = rawImages.filter((img) => typeof img === "string" && img.trim().length > 0);
-  } else if (typeof rawImages === "string" && rawImages.trim().startsWith("[")) {
-    try {
-      const parsed = JSON.parse(rawImages);
-      if (Array.isArray(parsed)) parsedImages = parsed.filter((img) => typeof img === "string" && img.trim().length > 0);
-    } catch {
-      parsedImages = rawImages.split(",").map((s) => s.trim()).filter(Boolean);
-    }
-  }
-  const primaryImg = req.body.image_url || req.body.imageUrl || parsedImages && parsedImages[0] || productsCache[idx].imageUrl;
-  if (parsedImages) {
-    parsedImages = dedupeUrls([primaryImg, ...parsedImages]);
-  }
-  const costVal = req.body.cost_price !== void 0 && req.body.cost_price !== null && req.body.cost_price !== "" ? Number(req.body.cost_price) : req.body.costPrice !== void 0 && req.body.costPrice !== null && req.body.costPrice !== "" ? Number(req.body.costPrice) : productsCache[idx].costPrice !== void 0 && productsCache[idx].costPrice !== null ? productsCache[idx].costPrice : productsCache[idx].cost_price;
-  const updatedPrice = req.body.price !== void 0 ? Number(req.body.price) : req.body.basePrice !== void 0 ? Number(req.body.basePrice) : Number(productsCache[idx].price || 0);
-  if (costVal !== void 0 && costVal !== null && Number(costVal) > 0 && updatedPrice > 0 && updatedPrice < Number(costVal)) {
-    return res.status(400).json({
-      success: false,
-      error: `Base Selling Price (${updatedPrice}) cannot be lower than Cost Price (${costVal}).`
-    });
-  }
-  const rawOpts = req.body.options !== void 0 ? req.body.options : productsCache[idx].options || [];
-  const rawMatrix = req.body.variant_matrix || req.body.variantMatrix || req.body.variants || productsCache[idx].variant_matrix || productsCache[idx].variantMatrix || productsCache[idx].variants || [];
-  const rawVars = req.body.variants || req.body.variantMatrix || req.body.variant_matrix || productsCache[idx].variants || productsCache[idx].variantMatrix || productsCache[idx].variant_matrix || [];
-  const rawVariations = req.body.variations || productsCache[idx].variations || [];
-  const rawColorImgs = req.body.color_images || req.body.colorImages || productsCache[idx].color_images || productsCache[idx].colorImages || {};
-  const explicitDisabled = Boolean(
-    req.body.has_variants === false || req.body.hasVariants === false || req.body.has_variants === 0 || req.body.hasVariants === 0 || req.body.has_variants === "false" || req.body.hasVariants === "false"
-  );
-  const hasVariantsComputed = !explicitDisabled && Boolean(
-    req.body.has_variants === true || req.body.hasVariants === true || req.body.has_variants === 1 || req.body.hasVariants === 1 || req.body.has_variants === "true" || req.body.hasVariants === "true" || Array.isArray(rawOpts) && rawOpts.length > 0 || Array.isArray(rawMatrix) && rawMatrix.length > 0 || Array.isArray(rawVars) && rawVars.length > 0 || Array.isArray(rawVariations) && rawVariations.some((v) => v && Array.isArray(v.options) && v.options.length > 0)
-  );
-  const updatedStock = req.body.stock !== void 0 ? Number(req.body.stock) : productsCache[idx].stock;
-  let updatedFeatures = productsCache[idx].features || [];
-  if (req.body.features !== void 0) {
-    const rawF = req.body.features;
-    if (Array.isArray(rawF)) {
-      updatedFeatures = rawF.map((f) => String(f).trim()).filter(Boolean);
-    } else if (typeof rawF === "string" && rawF.trim().startsWith("[")) {
-      try {
-        const parsed = JSON.parse(rawF);
-        if (Array.isArray(parsed)) updatedFeatures = parsed.map((f) => String(f).trim()).filter(Boolean);
-      } catch {
-        updatedFeatures = rawF.split("\n").map((s) => s.trim()).filter(Boolean);
-      }
-    } else if (typeof rawF === "string" && rawF.trim()) {
-      updatedFeatures = rawF.split("\n").map((s) => s.trim()).filter(Boolean);
-    } else {
-      updatedFeatures = [];
-    }
-  }
-  productsCache[idx] = {
-    ...productsCache[idx],
-    ...req.body,
-    features: updatedFeatures,
-    stock: updatedStock,
-    cost_price: costVal !== void 0 ? costVal : null,
-    costPrice: costVal !== void 0 ? costVal : null,
-    image_url: primaryImg,
-    imageUrl: primaryImg,
-    images: parsedImages && parsedImages.length > 0 ? parsedImages : primaryImg ? [primaryImg] : [],
-    gallery_images: parsedImages && parsedImages.length > 0 ? parsedImages : primaryImg ? [primaryImg] : [],
-    has_variants: hasVariantsComputed,
-    hasVariants: hasVariantsComputed,
-    options: hasVariantsComputed ? rawOpts : [],
-    color_images: hasVariantsComputed ? rawColorImgs : {},
-    colorImages: hasVariantsComputed ? rawColorImgs : {},
-    variations: hasVariantsComputed ? rawVariations : [],
-    variant_matrix: hasVariantsComputed ? rawMatrix : [],
-    variantMatrix: hasVariantsComputed ? rawMatrix : [],
-    variants: hasVariantsComputed ? rawVars : [],
-    has_size_guide: (() => {
-      const explicitFalse = req.body.has_size_guide === false || req.body.hasSizeGuide === false || req.body.has_size_guide === 0 || req.body.hasSizeGuide === 0 || req.body.has_size_guide === "false" || req.body.hasSizeGuide === "false" || req.body.has_size_guide === "0" || req.body.hasSizeGuide === "0";
-      if (explicitFalse) return false;
-      if (req.body.has_size_guide !== void 0) {
-        return Boolean(req.body.has_size_guide === true || req.body.has_size_guide === 1 || req.body.has_size_guide === "1" || req.body.has_size_guide === "true");
-      }
-      if (req.body.hasSizeGuide !== void 0) {
-        return Boolean(req.body.hasSizeGuide === true || req.body.hasSizeGuide === 1 || req.body.hasSizeGuide === "1" || req.body.hasSizeGuide === "true");
-      }
-      return Boolean(productsCache[idx].has_size_guide || productsCache[idx].hasSizeGuide);
-    })(),
-    hasSizeGuide: (() => {
-      const explicitFalse = req.body.has_size_guide === false || req.body.hasSizeGuide === false || req.body.has_size_guide === 0 || req.body.hasSizeGuide === 0 || req.body.has_size_guide === "false" || req.body.hasSizeGuide === "false" || req.body.has_size_guide === "0" || req.body.hasSizeGuide === "0";
-      if (explicitFalse) return false;
-      if (req.body.has_size_guide !== void 0) {
-        return Boolean(req.body.has_size_guide === true || req.body.has_size_guide === 1 || req.body.has_size_guide === "1" || req.body.has_size_guide === "true");
-      }
-      if (req.body.hasSizeGuide !== void 0) {
-        return Boolean(req.body.hasSizeGuide === true || req.body.hasSizeGuide === 1 || req.body.hasSizeGuide === "1" || req.body.hasSizeGuide === "true");
-      }
-      return Boolean(productsCache[idx].has_size_guide || productsCache[idx].hasSizeGuide);
-    })(),
-    size_guide_type: req.body.size_guide_type || req.body.sizeGuideType || productsCache[idx].size_guide_type || productsCache[idx].sizeGuideType || "custom_women",
-    sizeGuideType: req.body.size_guide_type || req.body.sizeGuideType || productsCache[idx].size_guide_type || productsCache[idx].sizeGuideType || "custom_women",
-    size_guide: req.body.size_guide !== void 0 ? req.body.size_guide : req.body.sizeGuide !== void 0 ? req.body.sizeGuide : productsCache[idx].size_guide,
-    sizeGuide: req.body.size_guide !== void 0 ? req.body.size_guide : req.body.sizeGuide !== void 0 ? req.body.sizeGuide : productsCache[idx].sizeGuide,
-    available_sizes: Array.isArray(req.body.available_sizes || req.body.availableSizes) ? req.body.available_sizes || req.body.availableSizes : productsCache[idx].available_sizes,
-    availableSizes: Array.isArray(req.body.available_sizes || req.body.availableSizes) ? req.body.available_sizes || req.body.availableSizes : productsCache[idx].availableSizes,
-    color_options: Array.isArray(req.body.color_options || req.body.colorOptions) ? req.body.color_options || req.body.colorOptions : productsCache[idx].color_options,
-    colorOptions: Array.isArray(req.body.color_options || req.body.colorOptions) ? req.body.color_options || req.body.colorOptions : productsCache[idx].colorOptions,
-    material: req.body.material !== void 0 ? req.body.material : productsCache[idx].material,
-    care_instructions: req.body.care_instructions !== void 0 ? req.body.care_instructions : req.body.careInstructions !== void 0 ? req.body.careInstructions : productsCache[idx].care_instructions,
-    careInstructions: req.body.care_instructions !== void 0 ? req.body.care_instructions : req.body.careInstructions !== void 0 ? req.body.careInstructions : productsCache[idx].careInstructions,
-    unit_measurement: req.body.unit_measurement || req.body.unitMeasurement || productsCache[idx].unit_measurement || "",
-    unit_value: req.body.unit_value !== void 0 ? req.body.unit_value : req.body.unitValue !== void 0 ? req.body.unitValue : productsCache[idx].unit_value,
-    updated_at: (/* @__PURE__ */ new Date()).toISOString()
-  };
-  try {
-    const saved = await saveMysqlProduct(productsCache[idx]);
-    if (saved) productsCache[idx] = saved;
-  } catch (dbErr) {
-    console.error("[Products API] Failed to update product in MySQL:", dbErr);
-  }
-  cartStreamManager.broadcastProductChange(productsCache[idx].id, {
-    price: productsCache[idx].price,
-    original_price: productsCache[idx].original_price,
-    stock: productsCache[idx].stock,
-    status: productsCache[idx].status,
-    name: productsCache[idx].name,
-    images: productsCache[idx].images,
-    image_url: productsCache[idx].image_url,
-    imageUrl: productsCache[idx].imageUrl,
-    variants: productsCache[idx].variants
-  });
-  if (req.body.stock !== void 0 && Number(req.body.stock) !== previousStock) {
-    const diff = Number(req.body.stock) - previousStock;
-    try {
-      await addSqliteInventoryAuditLog({
-        productId: productsCache[idx].id,
-        productName: productsCache[idx].name,
-        productSku: productsCache[idx].sku,
-        changeQuantity: diff,
-        newStock: Number(req.body.stock),
-        reason: req.body.stockAdjustmentReason || "Admin Manual Adjustment",
-        details: `Stock changed from ${previousStock} to ${req.body.stock} (${diff > 0 ? `+${diff}` : diff}).`
-      });
-    } catch (auditErr) {
-      console.warn("[Products API] Failed to record stock change audit log:", auditErr);
-    }
-  }
-  res.json({ success: true, message: "Product updated successfully.", product: productsCache[idx] });
-});
-router3.delete(["/:id", "/:id/"], requireAdmin, async (req, res) => {
-  await loadProductsCache();
-  const pid = String(req.params.id);
-  let idx = productsCache.findIndex((p) => String(p.id) === pid);
-  if (idx === -1) {
-    try {
-      const deletedFromDb = await deleteSqliteProduct(pid);
-      if (deletedFromDb) {
-        await loadProductsCache(true);
-        cartStreamManager.broadcastProductChange(pid, {
-          status: "deleted",
-          deleted: true,
-          stock: 0
-        });
-        return res.json({ success: true, message: "Product deleted successfully." });
-      }
-    } catch {
-    }
+  if (!existingProduct) {
     return res.status(404).json({ success: false, error: "Product not found" });
   }
-  const deleted = productsCache.splice(idx, 1)[0];
-  try {
-    await deleteSqliteProduct(pid);
-  } catch (dbErr) {
-    console.warn("[Products API] Delete SQLite notice:", dbErr);
+  if (data.stock !== void 0 && data.stock !== null) {
+    const numStock = Number(data.stock);
+    if (isNaN(numStock) || numStock < 0) {
+      return res.status(400).json({ success: false, error: "Stock quantity cannot be negative." });
+    }
   }
-  await persistProductsCache();
-  cartStreamManager.broadcastProductChange(deleted.id, {
+  const rawImages = data.images || data.gallery_images;
+  let parsedImages = existingProduct.images;
+  if (rawImages !== void 0) {
+    parsedImages = parseJsonArray(rawImages).filter(isValidImageUrl);
+  }
+  const primaryImg = data.image_url && isValidImageUrl(data.image_url) ? data.image_url.trim() : data.imageUrl && isValidImageUrl(data.imageUrl) ? data.imageUrl.trim() : parsedImages[0] || existingProduct.imageUrl || existingProduct.image_url || "";
+  const cleanImages = dedupeUrls2([primaryImg, ...parsedImages].filter(isValidImageUrl)).slice(0, 50);
+  const rawSku = data.sku !== void 0 ? data.sku ? String(data.sku).trim() : null : existingProduct.sku;
+  if (rawSku && rawSku !== existingProduct.sku) {
+    const conflict = getCachedProduct(rawSku);
+    if (conflict && conflict.id !== existingProduct.id) {
+      return res.status(409).json({ success: false, error: `Product with SKU '${rawSku}' already exists.`, code: "DUPLICATE_ENTRY" });
+    }
+  }
+  const safePrice = data.price !== void 0 ? Number(data.price) : Number(existingProduct.price || 0);
+  const safeCostPrice = data.costPrice !== void 0 ? data.costPrice !== null ? Number(data.costPrice) : null : data.cost_price !== void 0 ? data.cost_price !== null ? Number(data.cost_price) : null : existingProduct.costPrice ?? existingProduct.cost_price ?? null;
+  if (safeCostPrice !== null && safePrice < safeCostPrice) {
+    return res.status(400).json({
+      success: false,
+      error: `Selling price (${safePrice}) cannot be lower than cost price (${safeCostPrice}).`
+    });
+  }
+  const hasVariants = data.hasVariants !== void 0 ? parseBool(data.hasVariants) : data.has_variants !== void 0 ? parseBool(data.has_variants) : existingProduct.hasVariants;
+  const updatedProduct = {
+    ...existingProduct,
+    name: data.name !== void 0 ? data.name : existingProduct.name,
+    sku: rawSku,
+    price: safePrice,
+    basePrice: data.basePrice !== void 0 ? data.basePrice !== null ? Number(data.basePrice) : null : existingProduct.basePrice,
+    originalPrice: data.originalPrice !== void 0 ? data.originalPrice : existingProduct.originalPrice,
+    original_price: data.original_price !== void 0 ? data.original_price : existingProduct.original_price,
+    compareAtPrice: data.compareAtPrice !== void 0 ? data.compareAtPrice : existingProduct.compareAtPrice,
+    compare_at_price: data.compare_at_price !== void 0 ? data.compare_at_price : existingProduct.compare_at_price,
+    costPrice: safeCostPrice,
+    cost_price: safeCostPrice,
+    category: data.category !== void 0 ? data.category || "Uncategorized" : existingProduct.category,
+    subcategoryId: data.subcategoryId !== void 0 ? data.subcategoryId || null : existingProduct.subcategoryId,
+    type: data.type !== void 0 ? data.type : existingProduct.type,
+    status: data.status !== void 0 ? data.status : existingProduct.status,
+    stock: data.stock !== void 0 ? Number(data.stock) : existingProduct.stock,
+    lowStockThreshold: data.lowStockThreshold !== void 0 ? data.lowStockThreshold : existingProduct.lowStockThreshold,
+    low_stock_threshold: data.low_stock_threshold !== void 0 ? data.low_stock_threshold : existingProduct.low_stock_threshold,
+    track_stock: data.track_stock !== void 0 ? parseBool(data.track_stock) : existingProduct.track_stock,
+    is_featured: data.isFeatured !== void 0 || data.is_featured !== void 0 ? parseBool(data.isFeatured !== void 0 ? data.isFeatured : data.is_featured) : existingProduct.is_featured,
+    isFeatured: data.isFeatured !== void 0 || data.is_featured !== void 0 ? parseBool(data.isFeatured !== void 0 ? data.isFeatured : data.is_featured) : existingProduct.isFeatured ?? existingProduct.is_featured ?? false,
+    description: data.description !== void 0 ? sanitizeRichText(data.description) : existingProduct.description,
+    shortDescription: data.shortDescription !== void 0 ? data.shortDescription ? String(data.shortDescription).trim() : null : existingProduct.shortDescription,
+    short_description: data.short_description !== void 0 ? data.short_description ? String(data.short_description).trim() : null : existingProduct.short_description,
+    detailedDescription: data.detailedDescription !== void 0 ? data.detailedDescription ? sanitizeRichText(data.detailedDescription) : null : existingProduct.detailedDescription,
+    detailed_description: data.detailed_description !== void 0 ? data.detailed_description ? sanitizeRichText(data.detailed_description) : null : existingProduct.detailed_description,
+    features: data.features !== void 0 ? parseJsonArray(data.features) : existingProduct.features,
+    specifications: data.specifications !== void 0 ? parseJsonArray(data.specifications) : existingProduct.specifications,
+    specs: data.specs !== void 0 ? parseJsonArray(data.specs) : existingProduct.specs,
+    whatsInTheBox: data.whatsInTheBox !== void 0 ? data.whatsInTheBox ? String(data.whatsInTheBox).trim() : null : existingProduct.whatsInTheBox,
+    imageUrl: primaryImg || cleanImages[0] || "",
+    image_url: primaryImg || cleanImages[0] || "",
+    images: cleanImages,
+    gallery_images: cleanImages,
+    tags: data.tags !== void 0 ? Array.isArray(data.tags) ? data.tags : typeof data.tags === "string" ? data.tags.split(",").map((t) => t.trim()).filter(Boolean) : [] : existingProduct.tags,
+    hasVariants,
+    has_variants: hasVariants,
+    options: data.options !== void 0 ? parseJsonArray(data.options) : existingProduct.options,
+    variantMatrix: data.variant_matrix !== void 0 ? parseJsonArray(data.variant_matrix) : data.variantMatrix !== void 0 ? parseJsonArray(data.variantMatrix) : existingProduct.variantMatrix,
+    variant_matrix: data.variant_matrix !== void 0 ? parseJsonArray(data.variant_matrix) : data.variantMatrix !== void 0 ? parseJsonArray(data.variantMatrix) : existingProduct.variant_matrix,
+    variants: data.variants !== void 0 ? parseJsonArray(data.variants) : existingProduct.variants,
+    variations: data.variations !== void 0 ? parseJsonArray(data.variations) : existingProduct.variations,
+    availableSizes: data.availableSizes !== void 0 ? parseJsonArray(data.availableSizes) : data.available_sizes !== void 0 ? parseJsonArray(data.available_sizes) : existingProduct.availableSizes,
+    available_sizes: data.available_sizes !== void 0 ? parseJsonArray(data.available_sizes) : data.availableSizes !== void 0 ? parseJsonArray(data.availableSizes) : existingProduct.available_sizes,
+    colorOptions: data.colorOptions !== void 0 ? parseJsonArray(data.colorOptions) : data.color_options !== void 0 ? parseJsonArray(data.color_options) : existingProduct.colorOptions,
+    color_options: data.color_options !== void 0 ? parseJsonArray(data.color_options) : data.colorOptions !== void 0 ? parseJsonArray(data.colorOptions) : existingProduct.color_options,
+    colorImages: data.colorImages !== void 0 ? parseJsonObject(data.colorImages) : data.color_images !== void 0 ? parseJsonObject(data.color_images) : existingProduct.colorImages,
+    color_images: data.color_images !== void 0 ? parseJsonObject(data.color_images) : data.colorImages !== void 0 ? parseJsonObject(data.colorImages) : existingProduct.color_images,
+    hasSizeGuide: data.hasSizeGuide !== void 0 ? parseBool(data.hasSizeGuide) : data.has_size_guide !== void 0 ? parseBool(data.has_size_guide) : existingProduct.hasSizeGuide,
+    has_size_guide: data.has_size_guide !== void 0 ? parseBool(data.has_size_guide) : data.hasSizeGuide !== void 0 ? parseBool(data.hasSizeGuide) : existingProduct.has_size_guide,
+    sizeGuideType: data.sizeGuideType !== void 0 ? data.sizeGuideType : existingProduct.sizeGuideType,
+    size_guide_type: data.size_guide_type !== void 0 ? data.size_guide_type : existingProduct.size_guide_type,
+    sizeGuide: data.sizeGuide !== void 0 ? data.sizeGuide : existingProduct.sizeGuide,
+    size_guide: data.size_guide !== void 0 ? data.size_guide : existingProduct.size_guide,
+    material: data.material !== void 0 ? data.material ? String(data.material).trim() : "" : existingProduct.material,
+    careInstructions: data.careInstructions !== void 0 ? data.careInstructions : existingProduct.careInstructions,
+    care_instructions: data.care_instructions !== void 0 ? data.care_instructions : existingProduct.care_instructions,
+    brand: data.brand !== void 0 ? data.brand ? String(data.brand).trim() : null : existingProduct.brand,
+    countryOfOrigin: data.countryOfOrigin !== void 0 ? data.countryOfOrigin : data.country_of_origin !== void 0 ? data.country_of_origin : existingProduct.countryOfOrigin,
+    country_of_origin: data.country_of_origin !== void 0 ? data.country_of_origin : data.countryOfOrigin !== void 0 ? data.countryOfOrigin : existingProduct.country_of_origin,
+    unit_measurement: data.unit_measurement !== void 0 ? data.unit_measurement : existingProduct.unit_measurement,
+    unitMeasurement: data.unitMeasurement !== void 0 ? data.unitMeasurement : existingProduct.unitMeasurement,
+    unit_value: data.unit_value !== void 0 ? data.unit_value : existingProduct.unit_value,
+    unitValue: data.unitValue !== void 0 ? data.unitValue : existingProduct.unitValue,
+    weight: data.weight !== void 0 ? data.weight !== null ? Number(data.weight) : null : existingProduct.weight,
+    length: data.length !== void 0 ? data.length !== null ? Number(data.length) : null : existingProduct.length,
+    updated_at: (/* @__PURE__ */ new Date()).toISOString(),
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  let savedProduct;
+  try {
+    const saved = await saveMysqlProduct(updatedProduct);
+    savedProduct = setCachedProduct(saved || updatedProduct);
+  } catch (dbErr) {
+    if (dbErr?.code === "ER_DUP_ENTRY" || dbErr?.errno === 1062) {
+      return res.status(409).json({ success: false, error: "A product with this SKU already exists in database.", code: "DUPLICATE_ENTRY" });
+    }
+    console.error("[Products API] Failed to update product in MySQL:", dbErr);
+    return res.status(500).json({ success: false, error: "Failed to update product in database." });
+  }
+  cartStreamManager.broadcastProductChange(pid, {
+    status: savedProduct.status,
+    stock: savedProduct.stock
+  });
+  res.json({ success: true, message: "Product updated successfully.", product: savedProduct });
+  invalidateSeoCache();
+}));
+router5.delete(["/:id", "/:id/"], requireAdmin, asyncHandler3(async (req, res) => {
+  await loadProductsCache();
+  const pid = String(req.params.id);
+  let existing = getCachedProduct(pid);
+  if (!existing) {
+    try {
+      const mysqlProduct = await getMysqlProductById(pid);
+      if (mysqlProduct) existing = mysqlProduct;
+    } catch {
+    }
+  }
+  if (!existing) {
+    return res.status(404).json({ success: false, error: "Product not found" });
+  }
+  try {
+    const deleted = await deleteMysqlProduct(existing.id);
+    if (!deleted) {
+      return res.status(500).json({ success: false, error: "Failed to delete product from database." });
+    }
+  } catch (dbErr) {
+    console.error("[Products API] Failed to delete product in MySQL:", dbErr);
+    return res.status(500).json({ success: false, error: "Failed to delete product from database." });
+  }
+  deleteCachedProduct(existing.id);
+  cartStreamManager.broadcastProductChange(existing.id, {
     status: "deleted",
     deleted: true,
     stock: 0
   });
-  res.json({ success: true, message: `Product "${deleted.name}" deleted successfully.` });
-});
-router3.get("/inventory/logs", requireAdmin, async (req, res) => {
-  try {
-    const limit = req.query.limit ? Number(req.query.limit) : 100;
-    const logs = await getSqliteInventoryAuditLogs(limit);
-    res.json({ success: true, logs });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to fetch inventory audit logs";
-    res.status(500).json({ success: false, error: message });
-  }
-});
-router3.post("/inventory/adjust", requireAdmin, async (req, res) => {
-  try {
-    const { productId, changeQuantity, newStock, reason = "Manual Stock Adjustment", details = "" } = req.body || {};
-    if (!productId) {
-      return res.status(400).json({ success: false, error: "productId is required" });
-    }
-    await loadProductsCache();
-    const idx = productsCache.findIndex((p) => p.id === productId);
-    if (idx === -1) {
-      return res.status(404).json({ success: false, error: "Product not found" });
-    }
-    const currentStock = Number(productsCache[idx].stock || 0);
-    let targetStock = currentStock;
-    let effectiveChange = 0;
-    if (newStock !== void 0 && newStock !== null) {
-      targetStock = Number(newStock);
-      effectiveChange = targetStock - currentStock;
-    } else if (changeQuantity !== void 0 && changeQuantity !== null) {
-      effectiveChange = Number(changeQuantity);
-      targetStock = currentStock + effectiveChange;
-    } else {
-      return res.status(400).json({ success: false, error: "Either changeQuantity or newStock must be provided." });
-    }
-    productsCache[idx].stock = targetStock;
-    productsCache[idx].updated_at = (/* @__PURE__ */ new Date()).toISOString();
-    await persistProductsCache();
-    cartStreamManager.broadcastProductChange(productId, {
-      stock: targetStock
+  res.json({ success: true, message: `Product "${existing.name}" deleted successfully.` });
+  invalidateSeoCache();
+}));
+router5.use((err, req, res, _next) => {
+  console.error(`[Products API Error] ${req.method} ${req.originalUrl}:`, err);
+  if (err instanceof import_zod5.z.ZodError) {
+    return res.status(400).json({
+      success: false,
+      error: err.issues[0]?.message || "Validation error",
+      details: err.format()
     });
-    const auditEntry = await addSqliteInventoryAuditLog({
-      productId,
-      productName: productsCache[idx].name,
-      productSku: productsCache[idx].sku,
-      changeQuantity: effectiveChange,
-      newStock: targetStock,
-      reason,
-      details: details || `Stock adjusted by ${effectiveChange > 0 ? `+${effectiveChange}` : effectiveChange} to ${targetStock}.`
-    });
-    res.json({
-      success: true,
-      message: "Inventory stock adjusted successfully.",
-      currentStock: targetStock,
-      audit: auditEntry
-    });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to adjust inventory stock";
-    res.status(500).json({ success: false, error: message });
   }
+  const message = err instanceof Error ? err.message : "Internal server error";
+  res.status(500).json({
+    success: false,
+    error: process.env.NODE_ENV === "production" ? "An unexpected server error occurred." : message
+  });
 });
-var products_default = router3;
-
-// server/routes/categories.ts
-var import_express4 = require("express");
-init_mysql_db();
-var router4 = (0, import_express4.Router)();
-router4.get(["/", "", "/categories", "/categories/"], async (_req, res) => {
-  try {
-    const cats = await getAllSqliteCategories();
-    res.json(cats);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to fetch categories.";
-    res.status(500).json({ success: false, error: message });
-  }
-});
-router4.get(["/:id", "/:id/"], async (req, res) => {
-  try {
-    const { id } = req.params;
-    const cats = await getAllSqliteCategories();
-    const cat = cats.find((c) => String(c.id) === String(id) || String(c.slug) === String(id));
-    if (!cat) {
-      return res.status(404).json({ success: false, error: `Category '${id}' not found.` });
-    }
-    res.json(cat);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to fetch category.";
-    res.status(500).json({ success: false, error: message });
-  }
-});
-router4.post(["/bulk_sync", "/bulk_sync/"], requireAdmin, async (req, res) => {
-  try {
-    const categoriesData = req.body;
-    if (!Array.isArray(categoriesData)) {
-      return res.status(400).json({ success: false, error: "Expected an array of categories." });
-    }
-    if (categoriesData.length === 0) {
-      await syncSqliteCategories([]);
-      return res.json({ success: true, message: "All categories cleared successfully.", categories: [] });
-    }
-    const seenNames = /* @__PURE__ */ new Set();
-    const seenSlugs = /* @__PURE__ */ new Set();
-    const deduplicatedData = categoriesData.filter((item) => {
-      const nameKey = String(item.name || "").trim().toLowerCase();
-      const slugKey = String(item.slug || "").trim().toLowerCase();
-      if (!nameKey) return false;
-      if (seenNames.has(nameKey) || slugKey && seenSlugs.has(slugKey)) {
-        return false;
-      }
-      seenNames.add(nameKey);
-      if (slugKey) seenSlugs.add(slugKey);
-      return true;
-    });
-    const fresh = await syncSqliteCategories(deduplicatedData);
-    res.json({ success: true, message: `Synchronized ${fresh.length} categories successfully.`, categories: fresh });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to sync categories.";
-    res.status(500).json({ success: false, error: message });
-  }
-});
-router4.post(["/bulk_action", "/bulk_action/"], requireAdmin, async (req, res) => {
-  try {
-    const { category_ids, ids, category_names, category_slugs, action, status: newStatus, target_parent_id, resolution_mode } = req.body || {};
-    const catIds = (Array.isArray(category_ids) ? category_ids : Array.isArray(ids) ? ids : []).map((id) => String(id).trim()).filter(Boolean);
-    const catNames = (Array.isArray(category_names) ? category_names : []).map((n) => String(n).trim()).filter(Boolean);
-    const catSlugs = (Array.isArray(category_slugs) ? category_slugs : []).map((s) => String(s).trim()).filter(Boolean);
-    if (catIds.length === 0 && catNames.length === 0 && catSlugs.length === 0) {
-      return res.status(400).json({ success: false, error: "category_ids or category_names array is required." });
-    }
-    let currentCats = await getAllSqliteCategories();
-    let affectedCount = 0;
-    const isTarget = (c) => {
-      const cId = String(c.id).trim();
-      const cName = String(c.name || "").trim().toLowerCase();
-      const cSlug = String(c.slug || "").trim().toLowerCase();
-      return catIds.includes(cId) || catNames.some((n) => n.toLowerCase() === cName) || cSlug && catSlugs.some((s) => s.toLowerCase() === cSlug);
-    };
-    if (action === "delete") {
-      if (resolution_mode === "cascade") {
-        const toDeleteIds = /* @__PURE__ */ new Set();
-        const toDeleteNames = /* @__PURE__ */ new Set();
-        const toDeleteSlugs = /* @__PURE__ */ new Set();
-        for (const c of currentCats) {
-          if (isTarget(c)) {
-            toDeleteIds.add(String(c.id));
-            if (c.name) toDeleteNames.add(String(c.name).trim().toLowerCase());
-            if (c.slug) toDeleteSlugs.add(String(c.slug).trim().toLowerCase());
-          }
-        }
-        for (const id of catIds) toDeleteIds.add(id);
-        for (const n of catNames) toDeleteNames.add(n.toLowerCase());
-        for (const s of catSlugs) toDeleteSlugs.add(s.toLowerCase());
-        let addedNew = true;
-        while (addedNew) {
-          addedNew = false;
-          for (const c of currentCats) {
-            const pId = c.parentId ? String(c.parentId) : null;
-            if (pId && (toDeleteIds.has(pId) || toDeleteNames.has(pId.toLowerCase()) || toDeleteSlugs.has(pId.toLowerCase()))) {
-              if (!toDeleteIds.has(String(c.id))) {
-                toDeleteIds.add(String(c.id));
-                if (c.name) toDeleteNames.add(String(c.name).trim().toLowerCase());
-                if (c.slug) toDeleteSlugs.add(String(c.slug).trim().toLowerCase());
-                addedNew = true;
-              }
-            }
-          }
-        }
-        const allIdentifiers = Array.from(/* @__PURE__ */ new Set([...toDeleteIds, ...toDeleteNames, ...toDeleteSlugs]));
-        await deleteSqliteCategoriesBulk(allIdentifiers);
-        currentCats = await getAllSqliteCategories();
-        affectedCount = toDeleteIds.size;
-      } else {
-        const targetParentVal = target_parent_id || null;
-        const targetIds = currentCats.filter(isTarget).map((c) => String(c.id));
-        const allTargetIds = Array.from(/* @__PURE__ */ new Set([...catIds, ...targetIds]));
-        for (const c of currentCats) {
-          if (c.parentId && allTargetIds.includes(String(c.parentId)) && !allTargetIds.includes(String(c.id))) {
-            await saveMysqlCategory({ ...c, parentId: targetParentVal });
-          }
-        }
-        const allIdentifiers = Array.from(/* @__PURE__ */ new Set([...catIds, ...catNames, ...catSlugs, ...targetIds]));
-        await deleteSqliteCategoriesBulk(allIdentifiers);
-        currentCats = await getAllSqliteCategories();
-        affectedCount = allTargetIds.length;
-      }
-    } else if (action === "status_active" || action === "update_status" && newStatus === "Active") {
-      const toUpdate = currentCats.filter(isTarget);
-      for (const c of toUpdate) {
-        await saveMysqlCategory({ ...c, is_active: 1, status: "Active" });
-      }
-      currentCats = await getAllSqliteCategories();
-      affectedCount = toUpdate.length;
-    } else if (action === "status_inactive" || action === "update_status" && newStatus === "Inactive") {
-      const toUpdate = currentCats.filter(isTarget);
-      for (const c of toUpdate) {
-        await saveMysqlCategory({ ...c, is_active: 0, status: "Inactive" });
-      }
-      currentCats = await getAllSqliteCategories();
-      affectedCount = toUpdate.length;
-    } else if (action === "reparent") {
-      const parentVal = target_parent_id || null;
-      const toUpdate = currentCats.filter(isTarget);
-      for (const c of toUpdate) {
-        await saveMysqlCategory({ ...c, parentId: parentVal });
-      }
-      currentCats = await getAllSqliteCategories();
-      affectedCount = toUpdate.length;
-    }
-    res.json({
-      success: true,
-      message: `Category bulk action '${action}' completed successfully for ${affectedCount} categories.`,
-      affected_count: affectedCount,
-      categories: currentCats
-    });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to execute category bulk action.";
-    res.status(500).json({ success: false, error: message });
-  }
-});
-router4.post(["/", ""], requireAdmin, async (req, res) => {
-  try {
-    const cat = req.body || {};
-    if (!cat.name || !String(cat.name).trim()) {
-      return res.status(400).json({ success: false, error: "Category name is required." });
-    }
-    const trimmedName = String(cat.name).trim();
-    const trimmedSlug = (cat.slug ? String(cat.slug) : trimmedName.toLowerCase().replace(/\s+/g, "-")).trim().toLowerCase();
-    const currentCats = await getAllSqliteCategories();
-    const duplicateByName = currentCats.find(
-      (c) => c.name && c.name.trim().toLowerCase() === trimmedName.toLowerCase()
-    );
-    if (duplicateByName) {
-      return res.status(400).json({
-        success: false,
-        error: `A category named "${trimmedName}" already exists. Duplicate categories are not allowed.`,
-        existingCategory: duplicateByName
-      });
-    }
-    const duplicateBySlug = currentCats.find(
-      (c) => c.slug && c.slug.trim().toLowerCase() === trimmedSlug.toLowerCase()
-    );
-    if (duplicateBySlug) {
-      return res.status(400).json({
-        success: false,
-        error: `A category with URL slug "${trimmedSlug}" already exists (category: "${duplicateBySlug.name}"). Duplicate categories are not allowed.`,
-        existingCategory: duplicateBySlug
-      });
-    }
-    cat.name = trimmedName;
-    cat.slug = trimmedSlug;
-    if (!cat.id) {
-      cat.id = `cat-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-    }
-    const createdCat = await saveMysqlCategory(cat);
-    res.status(201).json({ success: true, message: "Category created successfully.", category: createdCat });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to create category.";
-    res.status(500).json({ success: false, error: message });
-  }
-});
-router4.put(["/:id", "/:id/"], requireAdmin, async (req, res) => {
-  try {
-    const { id } = req.params;
-    const cat = req.body || {};
-    cat.id = id;
-    const currentCats = await getAllSqliteCategories();
-    if (cat.name && String(cat.name).trim()) {
-      const trimmedName = String(cat.name).trim();
-      const duplicateByName = currentCats.find(
-        (c) => String(c.id) !== String(id) && c.name && c.name.trim().toLowerCase() === trimmedName.toLowerCase()
-      );
-      if (duplicateByName) {
-        return res.status(400).json({
-          success: false,
-          error: `Another category named "${trimmedName}" already exists. Duplicate categories are not allowed.`,
-          existingCategory: duplicateByName
-        });
-      }
-      cat.name = trimmedName;
-    }
-    if (cat.slug && String(cat.slug).trim()) {
-      const trimmedSlug = String(cat.slug).trim().toLowerCase();
-      const duplicateBySlug = currentCats.find(
-        (c) => String(c.id) !== String(id) && c.slug && c.slug.trim().toLowerCase() === trimmedSlug.toLowerCase()
-      );
-      if (duplicateBySlug) {
-        return res.status(400).json({
-          success: false,
-          error: `Another category with URL slug "${trimmedSlug}" already exists (category: "${duplicateBySlug.name}").`,
-          existingCategory: duplicateBySlug
-        });
-      }
-      cat.slug = trimmedSlug;
-    }
-    const updatedCat = await saveMysqlCategory(cat);
-    res.json({ success: true, message: "Category updated successfully.", category: updatedCat });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to update category.";
-    res.status(500).json({ success: false, error: message });
-  }
-});
-router4.delete(["/:id", "/:id/"], requireAdmin, async (req, res) => {
-  try {
-    const { id } = req.params;
-    await deleteSqliteCategory(id);
-    res.json({ success: true, message: "Category deleted successfully." });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to delete category.";
-    res.status(500).json({ success: false, error: message });
-  }
-});
-var categories_default = router4;
+var products_default = router5;
 
 // server/routes/orders.ts
-var import_express5 = require("express");
-var import_zod4 = require("zod");
+var import_express6 = require("express");
+var import_zod6 = require("zod");
 
 // server/services/orderStatusWorkflow.ts
 init_mysql_db();
@@ -12655,52 +12994,259 @@ async function validateCart(cartItemsOrOptions, couponCodeParam, clientTotalPara
 }
 
 // server/routes/orders.ts
-var router5 = (0, import_express5.Router)();
-var OrderItemSchema = import_zod4.z.object({
-  id: import_zod4.z.string().or(import_zod4.z.number()).optional(),
-  productId: import_zod4.z.string().or(import_zod4.z.number()).optional(),
-  name: import_zod4.z.string().optional(),
-  product_name: import_zod4.z.string().optional(),
-  title: import_zod4.z.string().optional(),
-  price: import_zod4.z.number().nonnegative().optional(),
-  unit_price: import_zod4.z.number().nonnegative().optional(),
-  quantity: import_zod4.z.number().optional().default(1),
-  image: import_zod4.z.string().optional(),
-  imageUrl: import_zod4.z.string().optional(),
-  sku: import_zod4.z.string().optional(),
-  product_sku: import_zod4.z.string().optional(),
-  selectedVariant: import_zod4.z.any().optional(),
-  selectedVariations: import_zod4.z.any().optional(),
-  selected_variations: import_zod4.z.any().optional(),
-  selectedColor: import_zod4.z.string().optional(),
-  selectedSize: import_zod4.z.string().optional()
+init_mysql_db();
+
+// server/services/metaCapi.ts
+var import_crypto9 = __toESM(require("crypto"), 1);
+var META_GRAPH_VERSION = process.env.META_API_VERSION || "v21.0";
+var DEFAULT_PIXEL_ID = "1146121417764208";
+function getMetaPixelId() {
+  return (process.env.META_PIXEL_ID || process.env.VITE_META_PIXEL_ID || DEFAULT_PIXEL_ID).trim();
+}
+function getMetaCapiToken() {
+  return (process.env.META_CAPI_ACCESS_TOKEN || process.env.FACEBOOK_CAPI_TOKEN || "").trim();
+}
+function sha256Normalize(value) {
+  if (!value || typeof value !== "string") return void 0;
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed) return void 0;
+  return import_crypto9.default.createHash("sha256").update(trimmed).digest("hex");
+}
+function normalizePhoneForHash(rawPhone) {
+  if (!rawPhone || typeof rawPhone !== "string") return void 0;
+  let digits = rawPhone.replace(/[^\d]/g, "");
+  if (!digits) return void 0;
+  if (digits.startsWith("0") && digits.length === 10) {
+    digits = `254${digits.slice(1)}`;
+  } else if ((digits.startsWith("7") || digits.startsWith("1")) && digits.length === 9) {
+    digits = `254${digits}`;
+  }
+  return import_crypto9.default.createHash("sha256").update(digits).digest("hex");
+}
+function parseCookies(cookieHeader) {
+  const result = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        result[key] = decodeURIComponent(val);
+      } catch {
+        result[key] = val;
+      }
+    }
+  }
+  return result;
+}
+function extractClientIp(req) {
+  if (!req) return void 0;
+  const forwarded = req.headers["x-forwarded-for"];
+  if (typeof forwarded === "string" && forwarded.trim()) {
+    return forwarded.split(",")[0].trim();
+  }
+  if (Array.isArray(forwarded) && forwarded.length > 0) {
+    return forwarded[0].trim();
+  }
+  const realIp = req.headers["x-real-ip"];
+  if (typeof realIp === "string" && realIp.trim()) {
+    return realIp.trim();
+  }
+  return req.ip || req.socket?.remoteAddress || void 0;
+}
+function buildUserData(input = {}, req) {
+  const cookies = parseCookies(req?.headers?.cookie);
+  const userData = {};
+  const emailHash = sha256Normalize(input.email);
+  if (emailHash) userData.em = [emailHash];
+  const phoneHash = normalizePhoneForHash(input.phone);
+  if (phoneHash) userData.ph = [phoneHash];
+  let firstName = input.firstName?.trim() || "";
+  let lastName = input.lastName?.trim() || "";
+  if (!firstName && input.fullName) {
+    const parts = input.fullName.trim().split(/\s+/);
+    firstName = parts[0] || "";
+    if (!lastName && parts.length > 1) {
+      lastName = parts.slice(1).join(" ");
+    }
+  }
+  const fnHash = sha256Normalize(firstName);
+  if (fnHash) userData.fn = [fnHash];
+  const lnHash = sha256Normalize(lastName);
+  if (lnHash) userData.ln = [lnHash];
+  const ctHash = sha256Normalize(input.city || "nairobi");
+  if (ctHash) userData.ct = [ctHash];
+  const countryHash = sha256Normalize(input.country || "ke");
+  if (countryHash) userData.country = [countryHash];
+  if (input.externalId !== void 0 && input.externalId !== null && String(input.externalId).trim()) {
+    const extHash = sha256Normalize(String(input.externalId));
+    if (extHash) userData.external_id = [extHash];
+  }
+  const fbp = input.fbp || cookies._fbp;
+  if (fbp) userData.fbp = fbp;
+  const fbc = input.fbc || cookies._fbc;
+  if (fbc) userData.fbc = fbc;
+  const ip = input.clientIp || extractClientIp(req);
+  if (ip) userData.client_ip_address = ip;
+  const ua = input.userAgent || (typeof req?.headers?.["user-agent"] === "string" ? req.headers["user-agent"] : void 0);
+  if (ua) userData.client_user_agent = ua;
+  return userData;
+}
+async function sendMetaCapiEvent(input) {
+  const accessToken = getMetaCapiToken();
+  if (!accessToken) {
+    return { sent: false, skipped: true };
+  }
+  const pixelId = getMetaPixelId();
+  if (!pixelId) {
+    return { sent: false, skipped: true };
+  }
+  try {
+    const eventTime = input.eventTime || Math.floor(Date.now() / 1e3);
+    const eventId = input.eventId || `srv_${Date.now()}_${import_crypto9.default.randomBytes(4).toString("hex")}`;
+    const userData = buildUserData(input.user, input.req);
+    const cleanCustomData = {};
+    if (input.customData && typeof input.customData === "object") {
+      for (const [k, v] of Object.entries(input.customData)) {
+        if (v !== void 0 && v !== null) {
+          cleanCustomData[k] = v;
+        }
+      }
+    }
+    const eventPayload = {
+      event_name: input.eventName,
+      event_time: eventTime,
+      event_id: eventId,
+      action_source: input.actionSource || "website",
+      user_data: userData
+    };
+    if (input.eventSourceUrl) {
+      eventPayload.event_source_url = input.eventSourceUrl;
+    } else if (input.req) {
+      const origin = process.env.FRONTEND_URL || "https://ropenix.co.ke";
+      const ref = input.req.headers.referer;
+      eventPayload.event_source_url = typeof ref === "string" && ref.startsWith("http") ? ref : origin;
+    }
+    if (Object.keys(cleanCustomData).length > 0) {
+      eventPayload.custom_data = cleanCustomData;
+    }
+    const body = {
+      data: [eventPayload]
+    };
+    const testCode = (process.env.META_TEST_EVENT_CODE || "").trim();
+    if (testCode) {
+      body.test_event_code = testCode;
+    }
+    const endpoint = `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(pixelId)}/events?access_token=${encodeURIComponent(accessToken)}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5e3);
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        const errText = await response.text().catch(() => "");
+        console.warn(`[Meta CAPI] Graph API ${response.status} for ${input.eventName}:`, errText.slice(0, 300));
+        return { sent: false, error: `HTTP ${response.status}` };
+      }
+      return { sent: true };
+    } finally {
+      clearTimeout(timeout);
+    }
+  } catch (err) {
+    console.warn(`[Meta CAPI] Failed dispatching ${input.eventName}:`, err?.message || err);
+    return { sent: false, error: err?.message || "Unknown CAPI error" };
+  }
+}
+async function sendOrderPurchaseCapi(order, req, metaHints) {
+  if (!order || !order.id) return;
+  const rawItems = Array.isArray(order.items) ? order.items : [];
+  const contents = rawItems.filter(Boolean).map((it) => {
+    const pid = String(it.productId ?? it.product_id ?? it.id ?? "item");
+    const qty = Number(it.quantity) || 1;
+    const price = Number(it.price ?? it.unit_price ?? 0);
+    return { id: pid, quantity: qty, item_price: price };
+  });
+  const contentIds = contents.map((c) => c.id);
+  const numItems = contents.reduce((sum, c) => sum + c.quantity, 0);
+  const orderTotal = Number(order.total ?? order.paymentAmount ?? 0);
+  await sendMetaCapiEvent({
+    eventName: "Purchase",
+    eventId: metaHints?.eventId || `purchase_${String(order.id)}`,
+    eventSourceUrl: metaHints?.eventSourceUrl || `${process.env.FRONTEND_URL || "https://ropenix.co.ke"}/checkout`,
+    req,
+    user: {
+      email: order.customerEmail || order.customer_email || order.email,
+      phone: order.customerPhone || order.customer_phone || order.phone,
+      fullName: order.customerName || order.customer_name,
+      externalId: order.userId || order.user_id || void 0,
+      fbp: metaHints?.fbp,
+      fbc: metaHints?.fbc
+    },
+    customData: {
+      currency: "KES",
+      value: orderTotal,
+      order_id: String(order.id),
+      content_type: "product",
+      content_ids: contentIds,
+      contents,
+      num_items: numItems
+    }
+  });
+}
+
+// server/routes/orders.ts
+var router6 = (0, import_express6.Router)();
+var OrderItemSchema = import_zod6.z.object({
+  id: import_zod6.z.string().or(import_zod6.z.number()).optional(),
+  productId: import_zod6.z.string().or(import_zod6.z.number()).optional(),
+  name: import_zod6.z.string().optional(),
+  product_name: import_zod6.z.string().optional(),
+  title: import_zod6.z.string().optional(),
+  price: import_zod6.z.number().nonnegative().optional(),
+  unit_price: import_zod6.z.number().nonnegative().optional(),
+  quantity: import_zod6.z.number().optional().default(1),
+  image: import_zod6.z.string().optional(),
+  imageUrl: import_zod6.z.string().optional(),
+  sku: import_zod6.z.string().optional(),
+  product_sku: import_zod6.z.string().optional(),
+  selectedVariant: import_zod6.z.any().optional(),
+  selectedVariations: import_zod6.z.any().optional(),
+  selected_variations: import_zod6.z.any().optional(),
+  selectedColor: import_zod6.z.string().optional(),
+  selectedSize: import_zod6.z.string().optional()
 }).passthrough();
-var CreateOrderSchema = import_zod4.z.object({
-  id: import_zod4.z.string().optional(),
-  customerName: import_zod4.z.string().optional(),
-  customer_name: import_zod4.z.string().optional(),
-  customerEmail: import_zod4.z.string().optional(),
-  customer_email: import_zod4.z.string().optional(),
-  phone: import_zod4.z.string().optional(),
-  customerPhone: import_zod4.z.string().optional(),
-  customer_phone: import_zod4.z.string().optional(),
-  shippingAddress: import_zod4.z.string().optional(),
-  shipping_address: import_zod4.z.string().optional(),
-  paymentMethod: import_zod4.z.string().optional(),
-  payment_method: import_zod4.z.string().optional(),
-  paymentStatus: import_zod4.z.string().optional(),
-  payment_status: import_zod4.z.string().optional(),
-  status: import_zod4.z.string().optional(),
-  items: import_zod4.z.array(OrderItemSchema).optional().default([]),
-  total: import_zod4.z.number().nonnegative().optional(),
-  subtotal: import_zod4.z.number().nonnegative().optional(),
-  shippingFee: import_zod4.z.number().nonnegative().optional(),
-  shipping_fee: import_zod4.z.number().nonnegative().optional(),
-  discount: import_zod4.z.number().nonnegative().optional(),
-  notes: import_zod4.z.string().optional(),
-  customNote: import_zod4.z.string().optional()
+var CreateOrderSchema = import_zod6.z.object({
+  id: import_zod6.z.string().optional(),
+  customerName: import_zod6.z.string().optional(),
+  customer_name: import_zod6.z.string().optional(),
+  customerEmail: import_zod6.z.string().optional(),
+  customer_email: import_zod6.z.string().optional(),
+  phone: import_zod6.z.string().optional(),
+  customerPhone: import_zod6.z.string().optional(),
+  customer_phone: import_zod6.z.string().optional(),
+  shippingAddress: import_zod6.z.string().optional(),
+  shipping_address: import_zod6.z.string().optional(),
+  paymentMethod: import_zod6.z.string().optional(),
+  payment_method: import_zod6.z.string().optional(),
+  paymentStatus: import_zod6.z.string().optional(),
+  payment_status: import_zod6.z.string().optional(),
+  status: import_zod6.z.string().optional(),
+  items: import_zod6.z.array(OrderItemSchema).optional().default([]),
+  total: import_zod6.z.number().nonnegative().optional(),
+  subtotal: import_zod6.z.number().nonnegative().optional(),
+  shippingFee: import_zod6.z.number().nonnegative().optional(),
+  shipping_fee: import_zod6.z.number().nonnegative().optional(),
+  discount: import_zod6.z.number().nonnegative().optional(),
+  notes: import_zod6.z.string().optional(),
+  customNote: import_zod6.z.string().optional()
 }).passthrough();
-router5.get("/track/:orderId", trackingRateLimiter, async (req, res) => {
+router6.get("/track/:orderId", trackingRateLimiter, async (req, res) => {
   const { orderId } = req.params;
   try {
     const order = await fetchAuthoritativeOrderById(orderId) || await getSqliteOrderById(orderId);
@@ -12785,7 +13331,7 @@ router5.get("/track/:orderId", trackingRateLimiter, async (req, res) => {
     return res.status(500).json({ success: false, error: message });
   }
 });
-router5.get("/", async (req, res) => {
+router6.get("/", async (req, res) => {
   try {
     const token = getAuthTokenFromRequest(req);
     const emailQuery = String(req.query.email || req.query.customerEmail || req.query.customer_email || "").trim().toLowerCase();
@@ -12858,7 +13404,7 @@ data: ${payload}
     }
   }
 }
-router5.get("/live-stream", (req, res) => {
+router6.get("/live-stream", (req, res) => {
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
@@ -12884,7 +13430,7 @@ data: {"status":"connected","timestamp":${Date.now()}}
     adminSseClients.delete(res);
   });
 });
-router5.get("/latest", async (req, res) => {
+router6.get("/latest", async (req, res) => {
   try {
     const limit = Math.min(Number(req.query.limit) || 10, 50);
     const allOrders = await getAllSqliteOrders();
@@ -12898,7 +13444,7 @@ router5.get("/latest", async (req, res) => {
     return res.status(500).json({ success: false, error: "Failed to retrieve latest orders" });
   }
 });
-router5.get("/:id", async (req, res) => {
+router6.get("/:id", async (req, res) => {
   try {
     const order = await getSqliteOrderById(req.params.id);
     if (!order) {
@@ -12923,7 +13469,7 @@ router5.get("/:id", async (req, res) => {
     return res.status(500).json({ success: false, error: message });
   }
 });
-router5.post("/", validateBody(CreateOrderSchema), async (req, res) => {
+router6.post("/", validateBody(CreateOrderSchema), async (req, res) => {
   try {
     const orderData = req.body;
     const orderId = orderData.id || `ord-${Date.now()}`;
@@ -12971,6 +13517,8 @@ router5.post("/", validateBody(CreateOrderSchema), async (req, res) => {
         const currentStock = Number(prod.stock || 0);
         prod.stock = Math.max(0, currentStock - item.quantity);
         prod.updated_at = (/* @__PURE__ */ new Date()).toISOString();
+        await saveMysqlProduct(prod);
+        setCachedProduct(prod);
         cartStreamManager.broadcastProductChange(prod.id, {
           stock: prod.stock,
           variants: prod.variants || prod.variantMatrix
@@ -13017,6 +13565,16 @@ router5.post("/", validateBody(CreateOrderSchema), async (req, res) => {
     };
     const savedOrder = await saveSqliteOrder(newOrderPayload);
     try {
+      void sendOrderPurchaseCapi(savedOrder, req, {
+        eventId: `purchase_${String(orderId)}`,
+        fbp: orderData?._meta?.fbp,
+        fbc: orderData?._meta?.fbc,
+        eventSourceUrl: orderData?._meta?.eventSourceUrl
+      });
+    } catch (capiErr) {
+      console.warn("[Orders API] Meta CAPI dispatch notice:", capiErr);
+    }
+    try {
       broadcastOrderToAdmin(savedOrder);
     } catch (sseErr) {
       console.warn("[Orders API] Real-time admin SSE broadcast warning:", sseErr);
@@ -13048,7 +13606,7 @@ router5.post("/", validateBody(CreateOrderSchema), async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router5.put(["/:id", "/:id/"], requireAdmin, async (req, res) => {
+router6.put(["/:id", "/:id/"], requireAdmin, async (req, res) => {
   try {
     const orderId = req.params.id;
     const existing = await getSqliteOrderById(orderId);
@@ -13097,10 +13655,10 @@ router5.put(["/:id", "/:id/"], requireAdmin, async (req, res) => {
     return res.status(500).json({ success: false, error: message });
   }
 });
-router5.patch(["/:id", "/:id/"], requireAdmin, async (req, res) => {
-  return router5.handle(Object.assign(req, { method: "PUT" }), res);
+router6.patch(["/:id", "/:id/"], requireAdmin, async (req, res) => {
+  return router6.handle(Object.assign(req, { method: "PUT" }), res);
 });
-router5.post(["/:id/transition", "/:id/transition/"], requireAdmin, async (req, res) => {
+router6.post(["/:id/transition", "/:id/transition/"], requireAdmin, async (req, res) => {
   try {
     const orderId = req.params.id;
     const adminUser = req.user?.email || req.user?.username || "Admin";
@@ -13132,7 +13690,7 @@ router5.post(["/:id/transition", "/:id/transition/"], requireAdmin, async (req, 
     return res.status(500).json({ success: false, error: message });
   }
 });
-router5.post(["/:id/cancel", "/:id/cancel/"], async (req, res) => {
+router6.post(["/:id/cancel", "/:id/cancel/"], async (req, res) => {
   try {
     const orderId = req.params.id;
     const reason = (req.body.cancellationReason || req.body.cancellation_reason || req.body.reason || req.body.notes || "").trim();
@@ -13178,7 +13736,7 @@ router5.post(["/:id/cancel", "/:id/cancel/"], async (req, res) => {
     return res.status(500).json({ success: false, error: message });
   }
 });
-router5.get(["/:id/history", "/:id/history/"], async (req, res) => {
+router6.get(["/:id/history", "/:id/history/"], async (req, res) => {
   try {
     const orderId = req.params.id;
     const history = await getMysqlOrderStatusHistory(orderId);
@@ -13193,7 +13751,7 @@ router5.get(["/:id/history", "/:id/history/"], async (req, res) => {
     return res.status(500).json({ success: false, error: message });
   }
 });
-router5.get(["/:id/valid-transitions", "/:id/valid-transitions/"], async (req, res) => {
+router6.get(["/:id/valid-transitions", "/:id/valid-transitions/"], async (req, res) => {
   try {
     const orderId = req.params.id;
     const order = await getSqliteOrderById(orderId);
@@ -13216,7 +13774,7 @@ router5.get(["/:id/valid-transitions", "/:id/valid-transitions/"], async (req, r
     return res.status(500).json({ success: false, error: message });
   }
 });
-router5.get(["/:id/refund-claim", "/:id/refund-claim/"], async (req, res) => {
+router6.get(["/:id/refund-claim", "/:id/refund-claim/"], async (req, res) => {
   try {
     const orderId = req.params.id;
     const claim = await getMysqlRefundClaimByOrderId(orderId);
@@ -13226,7 +13784,7 @@ router5.get(["/:id/refund-claim", "/:id/refund-claim/"], async (req, res) => {
     return res.status(500).json({ success: false, error: message });
   }
 });
-router5.get(["/refunds", "/admin/refunds"], requireAdmin, async (req, res) => {
+router6.get(["/refunds", "/admin/refunds"], requireAdmin, async (req, res) => {
   try {
     const statusFilter = req.query.status;
     const claims = await getAllMysqlRefundClaims(statusFilter);
@@ -13236,7 +13794,7 @@ router5.get(["/refunds", "/admin/refunds"], requireAdmin, async (req, res) => {
     return res.status(500).json({ success: false, error: message });
   }
 });
-router5.post(["/refunds/:id/action", "/admin/refunds/:id/action"], requireAdmin, async (req, res) => {
+router6.post(["/refunds/:id/action", "/admin/refunds/:id/action"], requireAdmin, async (req, res) => {
   try {
     const claimId = req.params.id;
     const adminUser = req.user?.email || req.user?.username || "Admin";
@@ -13261,7 +13819,7 @@ router5.post(["/refunds/:id/action", "/admin/refunds/:id/action"], requireAdmin,
     return res.status(500).json({ success: false, error: message });
   }
 });
-router5.delete("/:id", requireAdmin, async (req, res) => {
+router6.delete("/:id", requireAdmin, async (req, res) => {
   try {
     const orderId = req.params.id;
     const existing = await getSqliteOrderById(orderId);
@@ -13275,7 +13833,7 @@ router5.delete("/:id", requireAdmin, async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router5.post("/sync", requireAdmin, async (req, res) => {
+router6.post("/sync", requireAdmin, async (req, res) => {
   try {
     const incomingOrders = Array.isArray(req.body.orders) ? req.body.orders : Array.isArray(req.body) ? req.body : [];
     await syncSqliteOrders(incomingOrders);
@@ -13286,80 +13844,80 @@ router5.post("/sync", requireAdmin, async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-var orders_default = router5;
+var orders_default = router6;
 
 // server/routes/suppliers.ts
-var import_express6 = require("express");
-var import_zod5 = require("zod");
-var router6 = (0, import_express6.Router)();
-router6.use(requireAdmin);
-var CreateSupplierSchema = import_zod5.z.object({
-  id: import_zod5.z.string().optional(),
-  code: import_zod5.z.string().optional(),
-  name: import_zod5.z.string().optional(),
-  company_name: import_zod5.z.string().optional(),
-  email: import_zod5.z.string().email().optional().or(import_zod5.z.literal("")),
-  phone: import_zod5.z.string().optional(),
-  address: import_zod5.z.string().optional(),
-  physical_address: import_zod5.z.string().optional(),
-  tax_id: import_zod5.z.string().optional(),
-  tax_pin: import_zod5.z.string().optional(),
-  currency: import_zod5.z.string().optional(),
-  status: import_zod5.z.enum(["Active", "Inactive", "Suspended"]).optional(),
-  payment_terms: import_zod5.z.string().optional(),
-  bank_name: import_zod5.z.string().optional(),
-  bank_account_number: import_zod5.z.string().optional(),
-  mpesa_number: import_zod5.z.string().optional(),
-  mpesa_account_name: import_zod5.z.string().optional(),
-  notes: import_zod5.z.string().optional()
+var import_express7 = require("express");
+var import_zod7 = require("zod");
+var router7 = (0, import_express7.Router)();
+router7.use(requireAdmin);
+var CreateSupplierSchema = import_zod7.z.object({
+  id: import_zod7.z.string().optional(),
+  code: import_zod7.z.string().optional(),
+  name: import_zod7.z.string().optional(),
+  company_name: import_zod7.z.string().optional(),
+  email: import_zod7.z.string().email().optional().or(import_zod7.z.literal("")),
+  phone: import_zod7.z.string().optional(),
+  address: import_zod7.z.string().optional(),
+  physical_address: import_zod7.z.string().optional(),
+  tax_id: import_zod7.z.string().optional(),
+  tax_pin: import_zod7.z.string().optional(),
+  currency: import_zod7.z.string().optional(),
+  status: import_zod7.z.enum(["Active", "Inactive", "Suspended"]).optional(),
+  payment_terms: import_zod7.z.string().optional(),
+  bank_name: import_zod7.z.string().optional(),
+  bank_account_number: import_zod7.z.string().optional(),
+  mpesa_number: import_zod7.z.string().optional(),
+  mpesa_account_name: import_zod7.z.string().optional(),
+  notes: import_zod7.z.string().optional()
 }).passthrough().refine((data) => Boolean(data.name || data.company_name), {
   message: "Supplier contact name or company name is required.",
   path: ["name"]
 });
-var SupplierProductSchema = import_zod5.z.object({
-  supplier: import_zod5.z.string().optional(),
-  supplierId: import_zod5.z.string().optional(),
-  product: import_zod5.z.string().optional(),
-  productId: import_zod5.z.string().optional(),
-  name: import_zod5.z.string().optional(),
-  product_name: import_zod5.z.string().optional(),
-  supplier_sku: import_zod5.z.string().optional(),
-  supplier_price: import_zod5.z.number().nonnegative().optional(),
-  agreed_cost_price: import_zod5.z.number().nonnegative().optional(),
-  costPrice: import_zod5.z.number().nonnegative().optional(),
-  selling_price: import_zod5.z.number().nonnegative().optional(),
-  sellingPrice: import_zod5.z.number().nonnegative().optional(),
-  moq: import_zod5.z.number().int().positive().optional(),
-  lead_time_days: import_zod5.z.number().int().nonnegative().optional(),
-  is_preferred: import_zod5.z.boolean().optional(),
-  is_primary_supplier: import_zod5.z.boolean().optional()
+var SupplierProductSchema = import_zod7.z.object({
+  supplier: import_zod7.z.string().optional(),
+  supplierId: import_zod7.z.string().optional(),
+  product: import_zod7.z.string().optional(),
+  productId: import_zod7.z.string().optional(),
+  name: import_zod7.z.string().optional(),
+  product_name: import_zod7.z.string().optional(),
+  supplier_sku: import_zod7.z.string().optional(),
+  supplier_price: import_zod7.z.number().nonnegative().optional(),
+  agreed_cost_price: import_zod7.z.number().nonnegative().optional(),
+  costPrice: import_zod7.z.number().nonnegative().optional(),
+  selling_price: import_zod7.z.number().nonnegative().optional(),
+  sellingPrice: import_zod7.z.number().nonnegative().optional(),
+  moq: import_zod7.z.number().int().positive().optional(),
+  lead_time_days: import_zod7.z.number().int().nonnegative().optional(),
+  is_preferred: import_zod7.z.boolean().optional(),
+  is_primary_supplier: import_zod7.z.boolean().optional()
 }).passthrough().refine((data) => Boolean(data.supplier || data.supplierId), {
   message: "Supplier ID is required.",
   path: ["supplier"]
 });
-var SupplierIntakeSchema = import_zod5.z.object({
-  supplier: import_zod5.z.string().optional(),
-  supplierId: import_zod5.z.string().optional(),
-  product: import_zod5.z.string().optional(),
-  productId: import_zod5.z.string().optional(),
-  product_name: import_zod5.z.string().min(1, "Product name is required."),
-  quantity_received: import_zod5.z.number().positive("Quantity received must be greater than zero."),
-  unit_cost: import_zod5.z.number().nonnegative().optional(),
-  total_cost: import_zod5.z.number().nonnegative().optional(),
-  batch_number: import_zod5.z.string().optional(),
-  expiry_date: import_zod5.z.string().optional(),
-  notes: import_zod5.z.string().optional()
+var SupplierIntakeSchema = import_zod7.z.object({
+  supplier: import_zod7.z.string().optional(),
+  supplierId: import_zod7.z.string().optional(),
+  product: import_zod7.z.string().optional(),
+  productId: import_zod7.z.string().optional(),
+  product_name: import_zod7.z.string().min(1, "Product name is required."),
+  quantity_received: import_zod7.z.number().positive("Quantity received must be greater than zero."),
+  unit_cost: import_zod7.z.number().nonnegative().optional(),
+  total_cost: import_zod7.z.number().nonnegative().optional(),
+  batch_number: import_zod7.z.string().optional(),
+  expiry_date: import_zod7.z.string().optional(),
+  notes: import_zod7.z.string().optional()
 }).passthrough();
-var SupplierPaymentSchema = import_zod5.z.object({
-  supplier: import_zod5.z.string().optional(),
-  supplierId: import_zod5.z.string().optional(),
-  amount: import_zod5.z.number().positive("Payment amount must be greater than zero."),
-  payment_method: import_zod5.z.string().min(1, "Payment method is required."),
-  reference_number: import_zod5.z.string().optional(),
-  payment_date: import_zod5.z.string().optional(),
-  notes: import_zod5.z.string().optional()
+var SupplierPaymentSchema = import_zod7.z.object({
+  supplier: import_zod7.z.string().optional(),
+  supplierId: import_zod7.z.string().optional(),
+  amount: import_zod7.z.number().positive("Payment amount must be greater than zero."),
+  payment_method: import_zod7.z.string().min(1, "Payment method is required."),
+  reference_number: import_zod7.z.string().optional(),
+  payment_date: import_zod7.z.string().optional(),
+  notes: import_zod7.z.string().optional()
 }).passthrough();
-router6.get(["/directory", "/directory/"], async (req, res) => {
+router7.get(["/directory", "/directory/"], async (req, res) => {
   try {
     const statusParam = req.query.status;
     const suppliers = await getAllSqliteSuppliers(statusParam);
@@ -13370,7 +13928,7 @@ router6.get(["/directory", "/directory/"], async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.get(["/directory/:id", "/directory/:id/"], async (req, res) => {
+router7.get(["/directory/:id", "/directory/:id/"], async (req, res) => {
   try {
     const supplier = await getSqliteSupplierById(req.params.id);
     if (!supplier) {
@@ -13383,7 +13941,7 @@ router6.get(["/directory/:id", "/directory/:id/"], async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.post(["/directory", "/directory/"], validateBody(CreateSupplierSchema), async (req, res) => {
+router7.post(["/directory", "/directory/"], validateBody(CreateSupplierSchema), async (req, res) => {
   try {
     const created = await saveSqliteSupplier(req.body);
     res.status(201).json(created);
@@ -13404,9 +13962,9 @@ var handleUpdateSupplier = async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 };
-router6.put(["/directory/:id", "/directory/:id/"], handleUpdateSupplier);
-router6.patch(["/directory/:id", "/directory/:id/"], handleUpdateSupplier);
-router6.delete(["/directory/:id", "/directory/:id/"], async (req, res) => {
+router7.put(["/directory/:id", "/directory/:id/"], handleUpdateSupplier);
+router7.patch(["/directory/:id", "/directory/:id/"], handleUpdateSupplier);
+router7.delete(["/directory/:id", "/directory/:id/"], async (req, res) => {
   try {
     await deleteSqliteSupplier(req.params.id);
     res.status(204).send();
@@ -13416,7 +13974,7 @@ router6.delete(["/directory/:id", "/directory/:id/"], async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.get(["/directory/:id/statement", "/directory/:id/statement/"], async (req, res) => {
+router7.get(["/directory/:id/statement", "/directory/:id/statement/"], async (req, res) => {
   try {
     const startDate = req.query.start_date;
     const endDate = req.query.end_date;
@@ -13428,7 +13986,7 @@ router6.get(["/directory/:id/statement", "/directory/:id/statement/"], async (re
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.get(["/products", "/products/"], async (req, res) => {
+router7.get(["/products", "/products/"], async (req, res) => {
   try {
     const supplierId = req.query.supplier_id || req.query.supplier;
     const products = await getAllSqliteSupplierProducts(supplierId);
@@ -13439,7 +13997,7 @@ router6.get(["/products", "/products/"], async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.post(["/products", "/products/"], validateBody(SupplierProductSchema), async (req, res) => {
+router7.post(["/products", "/products/"], validateBody(SupplierProductSchema), async (req, res) => {
   try {
     const created = await saveSqliteSupplierProduct(req.body);
     res.status(201).json(created);
@@ -13449,7 +14007,7 @@ router6.post(["/products", "/products/"], validateBody(SupplierProductSchema), a
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.get(["/intakes", "/intakes/"], async (req, res) => {
+router7.get(["/intakes", "/intakes/"], async (req, res) => {
   try {
     const supplierId = req.query.supplier_id || req.query.supplier;
     const intakes = await getAllSqliteSupplierIntakes(supplierId);
@@ -13460,7 +14018,7 @@ router6.get(["/intakes", "/intakes/"], async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.post(["/intakes", "/intakes/"], validateBody(SupplierIntakeSchema), async (req, res) => {
+router7.post(["/intakes", "/intakes/"], validateBody(SupplierIntakeSchema), async (req, res) => {
   try {
     const created = await saveSqliteSupplierIntake(req.body);
     res.status(201).json(created);
@@ -13470,7 +14028,7 @@ router6.post(["/intakes", "/intakes/"], validateBody(SupplierIntakeSchema), asyn
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.get(["/payments", "/payments/"], async (req, res) => {
+router7.get(["/payments", "/payments/"], async (req, res) => {
   try {
     const supplierId = req.query.supplier_id || req.query.supplier;
     const payments = await getAllSqliteSupplierPayments(supplierId);
@@ -13481,7 +14039,7 @@ router6.get(["/payments", "/payments/"], async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.post(["/payments", "/payments/"], validateBody(SupplierPaymentSchema), async (req, res) => {
+router7.post(["/payments", "/payments/"], validateBody(SupplierPaymentSchema), async (req, res) => {
   try {
     const created = await saveSqliteSupplierPayment(req.body);
     res.status(201).json(created);
@@ -13491,7 +14049,7 @@ router6.post(["/payments", "/payments/"], validateBody(SupplierPaymentSchema), a
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.get(["/analytics/dashboard", "/analytics/dashboard/"], async (_req, res) => {
+router7.get(["/analytics/dashboard", "/analytics/dashboard/"], async (_req, res) => {
   try {
     const metrics = await getSqliteSupplierDashboardAnalytics();
     res.json(metrics);
@@ -13501,7 +14059,7 @@ router6.get(["/analytics/dashboard", "/analytics/dashboard/"], async (_req, res)
     res.status(500).json({ success: false, error: message });
   }
 });
-router6.get(["/reports", "/reports/"], async (req, res) => {
+router7.get(["/reports", "/reports/"], async (req, res) => {
   try {
     const type = req.query.type || "outstanding_balances";
     const supplierId = req.query.supplier_id || req.query.supplier;
@@ -13515,56 +14073,56 @@ router6.get(["/reports", "/reports/"], async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-var suppliers_default = router6;
+var suppliers_default = router7;
 
 // server/routes/customers.ts
-var import_express7 = require("express");
-var import_zod6 = require("zod");
-var router7 = (0, import_express7.Router)();
-router7.use(requireAdmin);
-var CreateCustomerSchema = import_zod6.z.object({
-  name: import_zod6.z.string().optional(),
-  first_name: import_zod6.z.string().optional(),
-  last_name: import_zod6.z.string().optional(),
-  email: import_zod6.z.string().email().optional().or(import_zod6.z.literal("")),
-  phone: import_zod6.z.string().optional(),
-  company: import_zod6.z.string().optional(),
-  address: import_zod6.z.string().optional(),
-  city: import_zod6.z.string().optional(),
-  status: import_zod6.z.enum(["Active", "Inactive", "Lead", "VIP", "Archived"]).optional(),
-  tags: import_zod6.z.array(import_zod6.z.string()).optional(),
-  notes: import_zod6.z.string().optional(),
-  is_registered: import_zod6.z.boolean().optional()
+var import_express8 = require("express");
+var import_zod8 = require("zod");
+var router8 = (0, import_express8.Router)();
+router8.use(requireAdmin);
+var CreateCustomerSchema = import_zod8.z.object({
+  name: import_zod8.z.string().optional(),
+  first_name: import_zod8.z.string().optional(),
+  last_name: import_zod8.z.string().optional(),
+  email: import_zod8.z.string().email().optional().or(import_zod8.z.literal("")),
+  phone: import_zod8.z.string().optional(),
+  company: import_zod8.z.string().optional(),
+  address: import_zod8.z.string().optional(),
+  city: import_zod8.z.string().optional(),
+  status: import_zod8.z.enum(["Active", "Inactive", "Lead", "VIP", "Archived"]).optional(),
+  tags: import_zod8.z.array(import_zod8.z.string()).optional(),
+  notes: import_zod8.z.string().optional(),
+  is_registered: import_zod8.z.boolean().optional()
 }).refine((data) => Boolean(data.name || data.first_name || data.email), {
   message: "Customer name or email is required.",
   path: ["name"]
 });
-var CreateDealSchema = import_zod6.z.object({
-  customer: import_zod6.z.string().min(1, "Customer ID is required."),
-  title: import_zod6.z.string().min(1, "Deal title is required."),
-  value: import_zod6.z.number().nonnegative().optional(),
-  stage: import_zod6.z.string().optional(),
-  probability: import_zod6.z.number().min(0).max(100).optional(),
-  expected_close: import_zod6.z.string().optional(),
-  notes: import_zod6.z.string().optional()
+var CreateDealSchema = import_zod8.z.object({
+  customer: import_zod8.z.string().min(1, "Customer ID is required."),
+  title: import_zod8.z.string().min(1, "Deal title is required."),
+  value: import_zod8.z.number().nonnegative().optional(),
+  stage: import_zod8.z.string().optional(),
+  probability: import_zod8.z.number().min(0).max(100).optional(),
+  expected_close: import_zod8.z.string().optional(),
+  notes: import_zod8.z.string().optional()
 });
-var CreateInvoiceSchema = import_zod6.z.object({
-  customer: import_zod6.z.string().min(1, "Customer ID is required."),
-  amount: import_zod6.z.number().positive("Invoice amount must be greater than zero."),
-  invoice_number: import_zod6.z.string().optional(),
-  status: import_zod6.z.enum(["Paid", "Unpaid", "Overdue", "Cancelled"]).optional(),
-  due_date: import_zod6.z.string().optional(),
-  issue_date: import_zod6.z.string().optional(),
-  notes: import_zod6.z.string().optional()
+var CreateInvoiceSchema = import_zod8.z.object({
+  customer: import_zod8.z.string().min(1, "Customer ID is required."),
+  amount: import_zod8.z.number().positive("Invoice amount must be greater than zero."),
+  invoice_number: import_zod8.z.string().optional(),
+  status: import_zod8.z.enum(["Paid", "Unpaid", "Overdue", "Cancelled"]).optional(),
+  due_date: import_zod8.z.string().optional(),
+  issue_date: import_zod8.z.string().optional(),
+  notes: import_zod8.z.string().optional()
 });
-var CreateCustomerOrderLinkSchema = import_zod6.z.object({
-  customer: import_zod6.z.string().min(1, "Customer ID is required."),
-  order_id: import_zod6.z.string().min(1, "Order ID is required."),
-  order_number: import_zod6.z.string().optional(),
-  total_amount: import_zod6.z.number().nonnegative().optional(),
-  status: import_zod6.z.string().optional()
+var CreateCustomerOrderLinkSchema = import_zod8.z.object({
+  customer: import_zod8.z.string().min(1, "Customer ID is required."),
+  order_id: import_zod8.z.string().min(1, "Order ID is required."),
+  order_number: import_zod8.z.string().optional(),
+  total_amount: import_zod8.z.number().nonnegative().optional(),
+  status: import_zod8.z.string().optional()
 });
-router7.get("/", async (req, res) => {
+router8.get("/", async (req, res) => {
   try {
     const { search, status, is_registered } = req.query;
     let list = await getAllSqliteCustomers();
@@ -13587,7 +14145,7 @@ router7.get("/", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router7.get("/:id", async (req, res) => {
+router8.get("/:id", async (req, res) => {
   try {
     const customer = await getSqliteCustomerById(req.params.id);
     if (!customer) {
@@ -13599,7 +14157,7 @@ router7.get("/:id", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router7.post("/", validateBody(CreateCustomerSchema), async (req, res) => {
+router8.post("/", validateBody(CreateCustomerSchema), async (req, res) => {
   try {
     const saved = await saveSqliteCustomer(req.body);
     res.status(201).json(saved);
@@ -13618,9 +14176,9 @@ var handleUpdateCustomer = async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 };
-router7.put("/:id", handleUpdateCustomer);
-router7.patch("/:id", handleUpdateCustomer);
-router7.delete("/:id", async (req, res) => {
+router8.put("/:id", handleUpdateCustomer);
+router8.patch("/:id", handleUpdateCustomer);
+router8.delete("/:id", async (req, res) => {
   try {
     await deleteSqliteCustomer(req.params.id);
     res.status(204).send();
@@ -13629,7 +14187,7 @@ router7.delete("/:id", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router7.post("/deals", validateBody(CreateDealSchema), async (req, res) => {
+router8.post("/deals", validateBody(CreateDealSchema), async (req, res) => {
   try {
     const saved = await saveSqliteDeal(req.body);
     res.status(201).json(saved);
@@ -13638,7 +14196,7 @@ router7.post("/deals", validateBody(CreateDealSchema), async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router7.delete("/deals/:id", async (req, res) => {
+router8.delete("/deals/:id", async (req, res) => {
   try {
     await deleteSqliteDeal(req.params.id);
     res.status(204).send();
@@ -13647,7 +14205,7 @@ router7.delete("/deals/:id", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router7.post("/invoices", validateBody(CreateInvoiceSchema), async (req, res) => {
+router8.post("/invoices", validateBody(CreateInvoiceSchema), async (req, res) => {
   try {
     const saved = await saveSqliteInvoice(req.body);
     res.status(201).json(saved);
@@ -13656,7 +14214,7 @@ router7.post("/invoices", validateBody(CreateInvoiceSchema), async (req, res) =>
     res.status(500).json({ success: false, error: message });
   }
 });
-router7.delete("/invoices/:id", async (req, res) => {
+router8.delete("/invoices/:id", async (req, res) => {
   try {
     await deleteSqliteInvoice(req.params.id);
     res.status(204).send();
@@ -13665,7 +14223,7 @@ router7.delete("/invoices/:id", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router7.post("/customer-orders", validateBody(CreateCustomerOrderLinkSchema), async (req, res) => {
+router8.post("/customer-orders", validateBody(CreateCustomerOrderLinkSchema), async (req, res) => {
   try {
     const saved = await saveSqliteCustomerOrder(req.body);
     res.status(201).json(saved);
@@ -13674,13 +14232,13 @@ router7.post("/customer-orders", validateBody(CreateCustomerOrderLinkSchema), as
     res.status(500).json({ success: false, error: message });
   }
 });
-var customers_default = router7;
+var customers_default = router8;
 
 // server/routes/settings.ts
-var import_express8 = require("express");
-var import_crypto7 = __toESM(require("crypto"), 1);
+var import_express9 = require("express");
+var import_crypto10 = __toESM(require("crypto"), 1);
 init_mysql_db();
-var router8 = (0, import_express8.Router)();
+var router9 = (0, import_express9.Router)();
 var DEFAULT_SITE_SETTINGS = {
   general: {
     site_name: "Ropenix Collections",
@@ -13944,7 +14502,7 @@ async function getSqliteAuditLogs() {
   const logs = await getAppSetting("settings_audit_logs", null);
   return logs || [];
 }
-router8.get("/themes/presets", async (_req, res) => {
+router9.get("/themes/presets", async (_req, res) => {
   try {
     const presets = await getSqliteThemePresets();
     res.json(presets);
@@ -13952,7 +14510,7 @@ router8.get("/themes/presets", async (_req, res) => {
     res.json(INITIAL_THEME_PRESETS);
   }
 });
-router8.post("/themes/presets", requireAdmin, async (req, res) => {
+router9.post("/themes/presets", requireAdmin, async (req, res) => {
   try {
     const presetData = req.body;
     const presets = await getSqliteThemePresets();
@@ -13979,7 +14537,7 @@ router8.post("/themes/presets", requireAdmin, async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router8.post("/themes/presets/:id/activate", requireAdmin, async (req, res) => {
+router9.post("/themes/presets/:id/activate", requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
     const presets = await getSqliteThemePresets();
@@ -14015,7 +14573,7 @@ router8.post("/themes/presets/:id/activate", requireAdmin, async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router8.post("/themes/presets/:id/schedule", requireAdmin, async (req, res) => {
+router9.post("/themes/presets/:id/schedule", requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
     const { start_date, end_date } = req.body;
@@ -14034,7 +14592,7 @@ router8.post("/themes/presets/:id/schedule", requireAdmin, async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router8.delete("/themes/presets/:id", requireAdmin, async (req, res) => {
+router9.delete("/themes/presets/:id", requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
     const presets = await getSqliteThemePresets();
@@ -14046,7 +14604,7 @@ router8.delete("/themes/presets/:id", requireAdmin, async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router8.get("/backups/list", requireAdmin, async (_req, res) => {
+router9.get("/backups/list", requireAdmin, async (_req, res) => {
   try {
     const backups = await getSqliteBackups();
     res.json(backups);
@@ -14054,7 +14612,7 @@ router8.get("/backups/list", requireAdmin, async (_req, res) => {
     res.json(INITIAL_BACKUP_SNAPSHOTS);
   }
 });
-router8.post("/backups/create", requireAdmin, async (req, res) => {
+router9.post("/backups/create", requireAdmin, async (req, res) => {
   try {
     const { notes, admin_email } = req.body || {};
     const timestampStr = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
@@ -14066,7 +14624,7 @@ router8.post("/backups/create", requireAdmin, async (req, res) => {
       file_size_bytes: JSON.stringify(settings).length,
       backup_type: "manual",
       status: "completed",
-      checksum: import_crypto7.default.randomBytes(12).toString("hex"),
+      checksum: import_crypto10.default.randomBytes(12).toString("hex"),
       created_by: admin_email || "admin@ropenix.co.ke",
       notes: notes || "Manual admin snapshot",
       created_at: (/* @__PURE__ */ new Date()).toISOString()
@@ -14083,7 +14641,7 @@ router8.post("/backups/create", requireAdmin, async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router8.post("/backups/:id/restore", requireAdmin, async (req, res) => {
+router9.post("/backups/:id/restore", requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
     res.json({ success: true, message: `System state restored from snapshot ${id}.` });
@@ -14092,7 +14650,7 @@ router8.post("/backups/:id/restore", requireAdmin, async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router8.delete(["/backups/:id/delete", "/backups/:id"], requireAdmin, async (req, res) => {
+router9.delete(["/backups/:id/delete", "/backups/:id"], requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
     const backups = await getSqliteBackups();
@@ -14104,7 +14662,7 @@ router8.delete(["/backups/:id/delete", "/backups/:id"], requireAdmin, async (req
     res.status(500).json({ success: false, error: message });
   }
 });
-router8.get("/audit-logs/list", requireAdmin, async (req, res) => {
+router9.get("/audit-logs/list", requireAdmin, async (req, res) => {
   try {
     const section = req.query.section;
     const logs = await getSqliteAuditLogs();
@@ -14116,7 +14674,7 @@ router8.get("/audit-logs/list", requireAdmin, async (req, res) => {
     res.json([]);
   }
 });
-router8.post("/etims/test", requireAdmin, (req, res) => {
+router9.post("/etims/test", requireAdmin, (req, res) => {
   const { kra_pin, client_id, environment } = req.body || {};
   const pin = kra_pin || "P051987654Z";
   const inv = `ETIMS-INV-${(/* @__PURE__ */ new Date()).getFullYear()}09-00912`;
@@ -14149,7 +14707,7 @@ function redactSecretsFromSettings(settings) {
   }
   return clone;
 }
-router8.get("/", async (req, res) => {
+router9.get("/", async (req, res) => {
   try {
     const rawSettings = await getMysqlSiteSettings();
     const merged = mergeSiteSettings(rawSettings);
@@ -14187,9 +14745,9 @@ var handleUpdateSettingsSection = async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 };
-router8.put("/:section", requireAdmin, handleUpdateSettingsSection);
-router8.patch("/:section", requireAdmin, handleUpdateSettingsSection);
-router8.post("/:section", requireAdmin, handleUpdateSettingsSection);
+router9.put("/:section", requireAdmin, handleUpdateSettingsSection);
+router9.patch("/:section", requireAdmin, handleUpdateSettingsSection);
+router9.post("/:section", requireAdmin, handleUpdateSettingsSection);
 var handleUpdateAllSettings = async (req, res) => {
   try {
     const rawSettings = req.body || {};
@@ -14207,20 +14765,20 @@ var handleUpdateAllSettings = async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 };
-router8.put("/", requireAdmin, handleUpdateAllSettings);
-router8.patch("/", requireAdmin, handleUpdateAllSettings);
-router8.post("/", requireAdmin, handleUpdateAllSettings);
-var settings_default = router8;
+router9.put("/", requireAdmin, handleUpdateAllSettings);
+router9.patch("/", requireAdmin, handleUpdateAllSettings);
+router9.post("/", requireAdmin, handleUpdateAllSettings);
+var settings_default = router9;
 
 // server/routes/content.ts
-var import_express9 = require("express");
-var router9 = (0, import_express9.Router)();
+var import_express10 = require("express");
+var router10 = (0, import_express10.Router)();
 var customClothingRateLimiter = createRateLimiter({
   windowMs: 60 * 60 * 1e3,
   max: 10,
   message: "Too many custom clothing submissions from your connection. Please wait an hour before submitting again."
 });
-router9.get(["/settings", "/hero-banners/settings"], async (_req, res) => {
+router10.get(["/settings", "/hero-banners/settings"], async (_req, res) => {
   try {
     const settings = await getAppSetting("hero_slider_settings", { disableOnMobile: false, enabled: true });
     res.json({
@@ -14248,10 +14806,10 @@ var handleSaveHeroSliderSettings = async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 };
-router9.post(["/settings", "/hero-banners/settings"], requireAdmin, handleSaveHeroSliderSettings);
-router9.put(["/settings", "/hero-banners/settings"], requireAdmin, handleSaveHeroSliderSettings);
-router9.patch(["/settings", "/hero-banners/settings"], requireAdmin, handleSaveHeroSliderSettings);
-router9.get(["/", "/hero-banners"], async (req, res) => {
+router10.post(["/settings", "/hero-banners/settings"], requireAdmin, handleSaveHeroSliderSettings);
+router10.put(["/settings", "/hero-banners/settings"], requireAdmin, handleSaveHeroSliderSettings);
+router10.patch(["/settings", "/hero-banners/settings"], requireAdmin, handleSaveHeroSliderSettings);
+router10.get(["/", "/hero-banners"], async (req, res) => {
   try {
     const showAll = req.query.all === "true" || req.query.all === "1";
     let banners = await getAllSqliteHeroBanners();
@@ -14280,7 +14838,7 @@ router9.get(["/", "/hero-banners"], async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router9.post(["/reorder", "/hero-banners/reorder"], requireAdmin, async (req, res) => {
+router10.post(["/reorder", "/hero-banners/reorder"], requireAdmin, async (req, res) => {
   try {
     const orderList = req.body?.order || [];
     if (!Array.isArray(orderList)) {
@@ -14298,7 +14856,7 @@ router9.post(["/reorder", "/hero-banners/reorder"], requireAdmin, async (req, re
     res.status(500).json({ success: false, error: message });
   }
 });
-router9.post(["/", "/hero-banners"], requireAdmin, async (req, res) => {
+router10.post(["/", "/hero-banners"], requireAdmin, async (req, res) => {
   try {
     const rawBody = req.body || {};
     if (Array.isArray(rawBody._allSlides) && rawBody._allSlides.length > 0) {
@@ -14355,9 +14913,9 @@ var handleUpdateHeroBanner = async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 };
-router9.put(["/:id", "/hero-banners/:id"], requireAdmin, handleUpdateHeroBanner);
-router9.patch(["/:id", "/hero-banners/:id"], requireAdmin, handleUpdateHeroBanner);
-router9.delete(["/:id", "/hero-banners/:id"], requireAdmin, async (req, res) => {
+router10.put(["/:id", "/hero-banners/:id"], requireAdmin, handleUpdateHeroBanner);
+router10.patch(["/:id", "/hero-banners/:id"], requireAdmin, handleUpdateHeroBanner);
+router10.delete(["/:id", "/hero-banners/:id"], requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
     const current = await getAllSqliteHeroBanners();
@@ -14369,7 +14927,7 @@ router9.delete(["/:id", "/hero-banners/:id"], requireAdmin, async (req, res) => 
     res.status(500).json({ success: false, error: message });
   }
 });
-router9.get("/services/custom-clothing", async (req, res) => {
+router10.get("/services/custom-clothing", async (req, res) => {
   try {
     const { status, search } = req.query;
     const results = await getSqliteCustomClothingRequests({
@@ -14382,7 +14940,7 @@ router9.get("/services/custom-clothing", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router9.get("/services/custom-clothing/:id", async (req, res) => {
+router10.get("/services/custom-clothing/:id", async (req, res) => {
   try {
     const result = await getSqliteCustomClothingRequestById(req.params.id);
     if (!result) {
@@ -14394,7 +14952,7 @@ router9.get("/services/custom-clothing/:id", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router9.put("/services/custom-clothing/:id/status", requireAdmin, async (req, res) => {
+router10.put("/services/custom-clothing/:id/status", requireAdmin, async (req, res) => {
   try {
     const { status } = req.body || {};
     if (!status || typeof status !== "string") {
@@ -14410,7 +14968,7 @@ router9.put("/services/custom-clothing/:id/status", requireAdmin, async (req, re
     res.status(500).json({ success: false, error: message });
   }
 });
-router9.post("/services/custom-clothing", customClothingRateLimiter, async (req, res) => {
+router10.post("/services/custom-clothing", customClothingRateLimiter, async (req, res) => {
   try {
     const {
       fullName,
@@ -14465,7 +15023,7 @@ router9.post("/services/custom-clothing", customClothingRateLimiter, async (req,
     res.status(500).json({ success: false, error: message });
   }
 });
-router9.get("/wishlist", async (req, res) => {
+router10.get("/wishlist", async (req, res) => {
   try {
     const token = getAuthTokenFromRequest(req);
     const user = token ? await extractUserFromToken(token) : null;
@@ -14477,7 +15035,7 @@ router9.get("/wishlist", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router9.post("/wishlist", async (req, res) => {
+router10.post("/wishlist", async (req, res) => {
   try {
     const token = getAuthTokenFromRequest(req);
     const user = token ? await extractUserFromToken(token) : null;
@@ -14490,7 +15048,7 @@ router9.post("/wishlist", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router9.delete("/wishlist/:id", async (req, res) => {
+router10.delete("/wishlist/:id", async (req, res) => {
   try {
     const token = getAuthTokenFromRequest(req);
     const user = token ? await extractUserFromToken(token) : null;
@@ -14503,7 +15061,7 @@ router9.delete("/wishlist/:id", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router9.get("/cart", async (req, res) => {
+router10.get("/cart", async (req, res) => {
   try {
     const token = getAuthTokenFromRequest(req);
     const user = token ? await extractUserFromToken(token) : null;
@@ -14515,7 +15073,7 @@ router9.get("/cart", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router9.post("/cart", async (req, res) => {
+router10.post("/cart", async (req, res) => {
   try {
     const token = getAuthTokenFromRequest(req);
     const user = token ? await extractUserFromToken(token) : null;
@@ -14528,7 +15086,7 @@ router9.post("/cart", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router9.post("/cart/sync", async (req, res) => {
+router10.post("/cart/sync", async (req, res) => {
   try {
     const token = getAuthTokenFromRequest(req);
     const user = token ? await extractUserFromToken(token) : null;
@@ -14541,7 +15099,7 @@ router9.post("/cart/sync", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router9.delete("/cart", async (req, res) => {
+router10.delete("/cart", async (req, res) => {
   try {
     const token = getAuthTokenFromRequest(req);
     const user = token ? await extractUserFromToken(token) : null;
@@ -14553,28 +15111,28 @@ router9.delete("/cart", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-var content_default = router9;
+var content_default = router10;
 
 // server/routes/cart.ts
-var import_express10 = require("express");
-var import_zod7 = require("zod");
-var router10 = (0, import_express10.Router)();
-var CartValidateSchema = import_zod7.z.object({
-  items: import_zod7.z.array(
-    import_zod7.z.object({
-      productId: import_zod7.z.string().or(import_zod7.z.number()),
-      variantId: import_zod7.z.string().optional(),
-      selectedVariations: import_zod7.z.record(import_zod7.z.string(), import_zod7.z.any()).optional(),
-      quantity: import_zod7.z.number().optional().default(1),
-      clientPrice: import_zod7.z.number().optional(),
-      price: import_zod7.z.number().optional(),
-      name: import_zod7.z.string().optional()
+var import_express11 = require("express");
+var import_zod9 = require("zod");
+var router11 = (0, import_express11.Router)();
+var CartValidateSchema = import_zod9.z.object({
+  items: import_zod9.z.array(
+    import_zod9.z.object({
+      productId: import_zod9.z.string().or(import_zod9.z.number()),
+      variantId: import_zod9.z.string().optional(),
+      selectedVariations: import_zod9.z.record(import_zod9.z.string(), import_zod9.z.any()).optional(),
+      quantity: import_zod9.z.number().optional().default(1),
+      clientPrice: import_zod9.z.number().optional(),
+      price: import_zod9.z.number().optional(),
+      name: import_zod9.z.string().optional()
     }).passthrough()
   ).optional().default([]),
-  couponCode: import_zod7.z.string().optional(),
-  clientTotal: import_zod7.z.number().optional()
+  couponCode: import_zod9.z.string().optional(),
+  clientTotal: import_zod9.z.number().optional()
 });
-router10.post("/validate", async (req, res) => {
+router11.post("/validate", async (req, res) => {
   try {
     const parseResult = CartValidateSchema.safeParse(req.body);
     if (!parseResult.success) {
@@ -14616,12 +15174,12 @@ router10.post("/validate", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router10.get("/stream", (req, res) => {
+router11.get("/stream", (req, res) => {
   const rawProductIds = req.query.productIds || "";
   const initialProductIds = rawProductIds.split(",").map((s) => s.trim()).filter(Boolean);
   cartStreamManager.addClient(req, res, initialProductIds);
 });
-router10.post("/stream/subscribe", (req, res) => {
+router11.post("/stream/subscribe", (req, res) => {
   const { clientId, productIds } = req.body || {};
   if (!clientId || !Array.isArray(productIds)) {
     return res.status(400).json({ success: false, error: "clientId and productIds array are required." });
@@ -14629,7 +15187,7 @@ router10.post("/stream/subscribe", (req, res) => {
   const updated = cartStreamManager.updateSubscriptions(clientId, productIds);
   res.json({ success: updated, subscribedCount: productIds.length });
 });
-router10.get("/", async (req, res) => {
+router11.get("/", async (req, res) => {
   try {
     const token = getAuthTokenFromRequest(req);
     const user = token ? await extractUserFromToken(token) : null;
@@ -14641,7 +15199,7 @@ router10.get("/", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router10.post("/", async (req, res) => {
+router11.post("/", async (req, res) => {
   try {
     const token = getAuthTokenFromRequest(req);
     const user = token ? await extractUserFromToken(token) : null;
@@ -14654,7 +15212,7 @@ router10.post("/", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router10.post("/sync", async (req, res) => {
+router11.post("/sync", async (req, res) => {
   try {
     const token = getAuthTokenFromRequest(req);
     const user = token ? await extractUserFromToken(token) : null;
@@ -14667,7 +15225,7 @@ router10.post("/sync", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router10.delete("/", async (req, res) => {
+router11.delete("/", async (req, res) => {
   try {
     const token = getAuthTokenFromRequest(req);
     const user = token ? await extractUserFromToken(token) : null;
@@ -14679,36 +15237,36 @@ router10.delete("/", async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-var cart_default = router10;
+var cart_default = router11;
 
 // server/routes/reviews.ts
-var import_express11 = require("express");
-var import_zod8 = require("zod");
+var import_express12 = require("express");
+var import_zod10 = require("zod");
 init_mysql_db();
-var router11 = (0, import_express11.Router)();
+var router12 = (0, import_express12.Router)();
 var reviewRateLimiter = createRateLimiter({
   windowMs: 60 * 60 * 1e3,
   max: 15,
   message: "Review rate limit exceeded. Please try again later."
 });
-var CreateReviewSchema = import_zod8.z.object({
-  orderItemId: import_zod8.z.string().min(1, "Order Item ID is required."),
-  orderId: import_zod8.z.string().optional(),
-  rating: import_zod8.z.number().int().min(1, "Rating must be between 1 and 5.").max(5, "Rating must be between 1 and 5."),
-  title: import_zod8.z.string().max(120, "Title cannot exceed 120 characters.").optional(),
-  body: import_zod8.z.string().min(10, "Review must be at least 10 characters long.").max(2e3, "Review cannot exceed 2000 characters."),
-  mediaUrls: import_zod8.z.array(import_zod8.z.string()).max(5).optional(),
-  images: import_zod8.z.array(import_zod8.z.string()).max(5).optional()
+var CreateReviewSchema = import_zod10.z.object({
+  orderItemId: import_zod10.z.string().min(1, "Order Item ID is required."),
+  orderId: import_zod10.z.string().optional(),
+  rating: import_zod10.z.number().int().min(1, "Rating must be between 1 and 5.").max(5, "Rating must be between 1 and 5."),
+  title: import_zod10.z.string().max(120, "Title cannot exceed 120 characters.").optional(),
+  body: import_zod10.z.string().min(10, "Review must be at least 10 characters long.").max(2e3, "Review cannot exceed 2000 characters."),
+  mediaUrls: import_zod10.z.array(import_zod10.z.string()).max(5).optional(),
+  images: import_zod10.z.array(import_zod10.z.string()).max(5).optional()
 });
-var UpdateReviewSchema = import_zod8.z.object({
-  rating: import_zod8.z.number().int().min(1).max(5).optional(),
-  title: import_zod8.z.string().max(120).optional(),
-  body: import_zod8.z.string().min(10).max(2e3).optional()
+var UpdateReviewSchema = import_zod10.z.object({
+  rating: import_zod10.z.number().int().min(1).max(5).optional(),
+  title: import_zod10.z.string().max(120).optional(),
+  body: import_zod10.z.string().min(10).max(2e3).optional()
 });
-var AdminStatusSchema = import_zod8.z.object({
-  status: import_zod8.z.enum(["published", "hidden"])
+var AdminStatusSchema = import_zod10.z.object({
+  status: import_zod10.z.enum(["published", "hidden"])
 });
-router11.get(["/product/:productId", "/:productId/reviews", "/:productId/reviews/"], async (req, res) => {
+router12.get(["/product/:productId", "/:productId/reviews", "/:productId/reviews/"], async (req, res) => {
   try {
     const { productId } = req.params;
     const { rating, sort } = req.query;
@@ -14725,7 +15283,7 @@ router11.get(["/product/:productId", "/:productId/reviews", "/:productId/reviews
     res.status(500).json({ success: false, error: message });
   }
 });
-router11.get(["/eligibility/:orderItemId", "/order-item/:orderItemId/eligibility"], requireAuth, async (req, res) => {
+router12.get(["/eligibility/:orderItemId", "/order-item/:orderItemId/eligibility"], requireAuth, async (req, res) => {
   try {
     const user = req.user;
     const { orderItemId } = req.params;
@@ -14745,7 +15303,7 @@ router11.get(["/eligibility/:orderItemId", "/order-item/:orderItemId/eligibility
     res.status(500).json({ success: false, error: message });
   }
 });
-router11.post("/check-eligibility", requireAuth, async (req, res) => {
+router12.post("/check-eligibility", requireAuth, async (req, res) => {
   try {
     const user = req.user;
     const orderItemId = req.body?.orderItemId;
@@ -14768,7 +15326,7 @@ router11.post("/check-eligibility", requireAuth, async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router11.post("/", requireAuth, reviewRateLimiter, validateBody(CreateReviewSchema), async (req, res) => {
+router12.post("/", requireAuth, reviewRateLimiter, validateBody(CreateReviewSchema), async (req, res) => {
   try {
     const user = req.user;
     const { orderItemId, orderId, rating, title, body, mediaUrls, images } = req.body;
@@ -14800,19 +15358,19 @@ router11.post("/", requireAuth, reviewRateLimiter, validateBody(CreateReviewSche
     });
   }
 });
-router11.put("/:id", (_req, res) => {
+router12.put("/:id", (_req, res) => {
   return res.status(405).json({
     success: false,
     error: "Reviews are final once submitted and cannot be edited."
   });
 });
-router11.patch("/:id", (_req, res) => {
+router12.patch("/:id", (_req, res) => {
   return res.status(405).json({
     success: false,
     error: "Reviews are final once submitted and cannot be edited."
   });
 });
-router11.delete("/:id", requireAuth, async (req, res) => {
+router12.delete("/:id", requireAuth, async (req, res) => {
   try {
     const user = req.user;
     const { id } = req.params;
@@ -14831,7 +15389,7 @@ router11.delete("/:id", requireAuth, async (req, res) => {
     });
   }
 });
-router11.get("/admin/list", requireAdmin, async (req, res) => {
+router12.get("/admin/list", requireAdmin, async (req, res) => {
   try {
     const { status, limit, offset } = req.query;
     const result = await getMysqlAllReviewsForAdmin({
@@ -14848,7 +15406,7 @@ router11.get("/admin/list", requireAdmin, async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router11.put("/admin/:id/status", requireAdmin, validateBody(AdminStatusSchema), async (req, res) => {
+router12.put("/admin/:id/status", requireAdmin, validateBody(AdminStatusSchema), async (req, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
@@ -14866,16 +15424,16 @@ router11.put("/admin/:id/status", requireAdmin, validateBody(AdminStatusSchema),
     });
   }
 });
-var reviews_default = router11;
+var reviews_default = router12;
 
 // server/routes/payments.ts
-var import_express12 = require("express");
+var import_express13 = require("express");
 init_db();
 init_events();
 init_mysql_db();
-var router12 = (0, import_express12.Router)();
+var router13 = (0, import_express13.Router)();
 var MPESA_CODE_REGEX = /^[A-Z0-9]{8,12}$/i;
-router12.post(["/claim", "/claim/"], async (req, res) => {
+router13.post(["/claim", "/claim/"], async (req, res) => {
   try {
     const { orderId, mpesaCode, phoneNumber, amount, notes, customerName, customerEmail, customerPhone, items } = req.body || {};
     if (!orderId) {
@@ -14963,7 +15521,7 @@ router12.post(["/claim", "/claim/"], async (req, res) => {
     return res.status(500).json({ success: false, error: err?.message || "Failed to submit payment claim." });
   }
 });
-router12.get(["/order/:orderId", "/order/:orderId/"], async (req, res) => {
+router13.get(["/order/:orderId", "/order/:orderId/"], async (req, res) => {
   try {
     const submissions = await getPaymentSubmissionsForOrder(req.params.orderId);
     return res.json({ success: true, submissions });
@@ -14971,7 +15529,7 @@ router12.get(["/order/:orderId", "/order/:orderId/"], async (req, res) => {
     return res.status(500).json({ success: false, error: err?.message || "Failed to fetch payment submissions." });
   }
 });
-router12.get(["/admin/pending", "/admin/pending/"], requireAdmin, async (_req, res) => {
+router13.get(["/admin/pending", "/admin/pending/"], requireAdmin, async (_req, res) => {
   try {
     const pool = await getDbPool();
     const [rows] = await pool.query(`
@@ -14990,7 +15548,7 @@ router12.get(["/admin/pending", "/admin/pending/"], requireAdmin, async (_req, r
     return res.status(500).json({ success: false, error: err?.message || "Failed to fetch pending payments." });
   }
 });
-router12.post(["/admin/verify", "/admin/verify/"], requireAdmin, async (req, res) => {
+router13.post(["/admin/verify", "/admin/verify/"], requireAdmin, async (req, res) => {
   try {
     const { submissionId, orderId, action, verifiedAmount, adminNotes, verifiedBy = "Admin" } = req.body || {};
     if (!submissionId || !orderId || !action) {
@@ -15055,7 +15613,7 @@ router12.post(["/admin/verify", "/admin/verify/"], requireAdmin, async (req, res
     return res.status(500).json({ success: false, error: err?.message || "Failed to verify payment." });
   }
 });
-router12.post(["/admin/orders/:id/resend-paybill", "/admin/orders/:id/resend-paybill/"], requireAdmin, async (req, res) => {
+router13.post(["/admin/orders/:id/resend-paybill", "/admin/orders/:id/resend-paybill/"], requireAdmin, async (req, res) => {
   try {
     const orderId = req.params.id;
     const order = await fetchAuthoritativeOrderById(orderId) || await getMysqlOrderById(orderId);
@@ -15098,7 +15656,7 @@ router12.post(["/admin/orders/:id/resend-paybill", "/admin/orders/:id/resend-pay
     return res.status(500).json({ success: false, error: err?.message || "Failed to resend payment follow-up email." });
   }
 });
-router12.post("/mpesa/c2b-validation", async (req, res) => {
+router13.post("/mpesa/c2b-validation", async (req, res) => {
   try {
     const { BillRefNumber } = req.body || {};
     if (!BillRefNumber) {
@@ -15117,7 +15675,7 @@ router12.post("/mpesa/c2b-validation", async (req, res) => {
     return res.json({ ResultCode: 1, ResultDesc: err?.message || "Validation error" });
   }
 });
-router12.post("/mpesa/c2b-confirmation", async (req, res) => {
+router13.post("/mpesa/c2b-confirmation", async (req, res) => {
   try {
     const {
       TransID,
@@ -15178,6 +15736,14 @@ router12.post("/mpesa/c2b-confirmation", async (req, res) => {
         isGuest: isGuestOrder,
         userId: order.userId || order.user_id || null
       });
+      void sendOrderPurchaseCapi(
+        {
+          ...order,
+          customerPhone: phoneNumber || order.customerPhone || order.phone,
+          total: paidAmount || Number(order.total)
+        },
+        req
+      );
     }
     return res.json({ ResultCode: 0, ResultDesc: "Confirmation received successfully" });
   } catch (err) {
@@ -15185,7 +15751,7 @@ router12.post("/mpesa/c2b-confirmation", async (req, res) => {
     return res.json({ ResultCode: 0, ResultDesc: "Logged" });
   }
 });
-router12.post("/mpesa/stk-callback", async (req, res) => {
+router13.post("/mpesa/stk-callback", async (req, res) => {
   try {
     const callbackData = req.body?.Body?.stkCallback || req.body?.stkCallback || {};
     const {
@@ -15248,6 +15814,14 @@ router12.post("/mpesa/stk-callback", async (req, res) => {
             isGuest: isGuestOrder,
             userId: order.userId || order.user_id || null
           });
+          void sendOrderPurchaseCapi(
+            {
+              ...order,
+              customerPhone: phone || order.customerPhone || order.phone,
+              total: amount || Number(order.total)
+            },
+            req
+          );
         }
       }
     } else {
@@ -15259,7 +15833,7 @@ router12.post("/mpesa/stk-callback", async (req, res) => {
     return res.json({ ResultCode: 0, ResultDesc: "Handled" });
   }
 });
-router12.post(["/mpesa/stk-push", "/mpesa/stk-push/"], async (req, res) => {
+router13.post(["/mpesa/stk-push", "/mpesa/stk-push/"], async (req, res) => {
   try {
     const { orderId, phoneNumber, amount } = req.body || {};
     if (!orderId) {
@@ -15352,7 +15926,7 @@ router12.post(["/mpesa/stk-push", "/mpesa/stk-push/"], async (req, res) => {
     return res.status(500).json({ success: false, error: err?.message || "Failed to initiate M-Pesa STK Push." });
   }
 });
-router12.get(["/status/:orderId", "/status/:orderId/"], async (req, res) => {
+router13.get(["/status/:orderId", "/status/:orderId/"], async (req, res) => {
   try {
     const orderId = req.params.orderId;
     if (!orderId) {
@@ -15390,7 +15964,7 @@ router12.get(["/status/:orderId", "/status/:orderId/"], async (req, res) => {
     return res.status(500).json({ success: false, error: err?.message || "Failed to check payment status." });
   }
 });
-router12.post(["/simulate-confirm", "/simulate-confirm/"], async (req, res) => {
+router13.post(["/simulate-confirm", "/simulate-confirm/"], async (req, res) => {
   try {
     const { orderId, phoneNumber, amount, mpesaCode } = req.body || {};
     if (!orderId) {
@@ -15454,13 +16028,13 @@ router12.post(["/simulate-confirm", "/simulate-confirm/"], async (req, res) => {
     return res.status(500).json({ success: false, error: err?.message || "Simulation error" });
   }
 });
-var payments_default = router12;
+var payments_default = router13;
 
 // server/routes/newsletter.ts
-var import_express13 = require("express");
+var import_express14 = require("express");
 init_transporter();
 init_config();
-var router13 = (0, import_express13.Router)();
+var router14 = (0, import_express14.Router)();
 var newsletterSubscribersStore = [
   {
     id: "sub-seed-1",
@@ -15485,7 +16059,7 @@ var contactRateLimiter = createRateLimiter({
   max: 5,
   message: "Too many inquiries sent from your network. Please wait a bit before sending another message."
 });
-router13.post("/subscribe", newsletterRateLimiter, (req, res) => {
+router14.post("/subscribe", newsletterRateLimiter, (req, res) => {
   try {
     const { email, source, preferences } = req.body || {};
     if (!email || typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
@@ -15520,7 +16094,7 @@ router13.post("/subscribe", newsletterRateLimiter, (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router13.get("/subscribers", requireAdmin, (_req, res) => {
+router14.get("/subscribers", requireAdmin, (_req, res) => {
   try {
     res.json({
       success: true,
@@ -15584,10 +16158,10 @@ ${message}`
     res.status(500).json({ success: false, error: message });
   }
 };
-var newsletter_default = router13;
+var newsletter_default = router14;
 
 // server/routes/upload.ts
-var import_express14 = require("express");
+var import_express15 = require("express");
 var import_fs2 = __toESM(require("fs"), 1);
 var import_path2 = __toESM(require("path"), 1);
 init_image_storage();
@@ -15598,7 +16172,7 @@ try {
 } catch (_) {
   console.warn("[Upload Service] sharp not available, using raw buffer write.");
 }
-var router14 = (0, import_express14.Router)();
+var router15 = (0, import_express15.Router)();
 async function processImageWithSharp(input, maxWidth = 1600, maxHeight = 1600, quality = 82) {
   let imageBuffer;
   if (typeof input === "string") {
@@ -15654,13 +16228,30 @@ async function generateThumbnailWithSharp(input, size = 300, quality = 78) {
     dataUri: typeof input === "string" ? input : `data:${fallbackMime};base64,${imageBuffer.toString("base64")}`
   };
 }
-router14.get(["/status", "/cloudinary/status"], (_req, res) => {
+router15.get(["/status", "/cloudinary/status"], (_req, res) => {
+  const uploadsDir = (() => {
+    try {
+      return ensureUploadsDir();
+    } catch (e) {
+      return `ERROR: ${e?.message}`;
+    }
+  })();
   res.json({
     configured: false,
     externalCdn: false,
     storage: "local",
     sharpAvailable: Boolean(sharp2),
     source: "self_hosted",
+    uploadsDir,
+    uploadsDirExists: (() => {
+      try {
+        return require("fs").existsSync(uploadsDir);
+      } catch {
+        return false;
+      }
+    })(),
+    cwd: process.cwd(),
+    dirname: typeof __dirname !== "undefined" ? __dirname : "N/A",
     message: "High-performance self-hosted WebP image storage active on local server."
   });
 });
@@ -15686,7 +16277,7 @@ async function handleLocalImageUpload(input, prefix = "prod") {
     storage: "local"
   };
 }
-router14.post(["/", "/review", "/product", "/cloudinary"], async (req, res) => {
+router15.post(["/", "/review", "/product", "/cloudinary"], async (req, res) => {
   try {
     const { image, file, prefix = "prod" } = req.body || {};
     const input = image || file;
@@ -15721,7 +16312,7 @@ router14.post(["/", "/review", "/product", "/cloudinary"], async (req, res) => {
     return res.status(500).json({ success: false, error: message });
   }
 });
-router14.post("/optimize", async (req, res) => {
+router15.post("/optimize", async (req, res) => {
   try {
     const { image, file, maxWidth = 1600, quality = 82 } = req.body || {};
     const input = image || file;
@@ -15754,17 +16345,44 @@ router14.post("/optimize", async (req, res) => {
     return res.status(500).json({ success: false, error: message });
   }
 });
-router14.get("/library", async (_req, res) => {
+router15.get("/library", async (_req, res) => {
+  let uploadsDir = "";
   try {
-    const uploadsDir = ensureUploadsDir();
-    const allFiles = await import_fs2.default.promises.readdir(uploadsDir);
-    let products = [];
-    try {
-      products = await getMysqlProducts() || [];
-    } catch (dbErr) {
-      console.warn("[Upload Library] Could not query products for usage map:", dbErr);
-    }
-    const usageMap = {};
+    uploadsDir = ensureUploadsDir();
+  } catch (dirErr) {
+    return res.json({
+      success: true,
+      files: [],
+      totalCount: 0,
+      usedCount: 0,
+      unusedCount: 0,
+      _warning: `Could not resolve uploads directory: ${dirErr?.message}`
+    });
+  }
+  if (!import_fs2.default.existsSync(uploadsDir)) {
+    return res.json({ success: true, files: [], totalCount: 0, usedCount: 0, unusedCount: 0 });
+  }
+  let allFiles = [];
+  try {
+    allFiles = await import_fs2.default.promises.readdir(uploadsDir);
+  } catch (readdirErr) {
+    return res.json({
+      success: true,
+      files: [],
+      totalCount: 0,
+      usedCount: 0,
+      unusedCount: 0,
+      _warning: `Uploads directory not readable (${uploadsDir}): ${readdirErr?.message}`
+    });
+  }
+  let products = [];
+  try {
+    products = await getMysqlProducts() || [];
+  } catch (dbErr) {
+    console.warn("[Upload Library] Could not query products for usage map:", dbErr?.message);
+  }
+  const usageMap = {};
+  try {
     products.forEach((p) => {
       const pName = p.name || "Unnamed Product";
       const pId = String(p.id || "");
@@ -15795,52 +16413,47 @@ router14.get("/library", async (_req, res) => {
         Object.values(p.colorImages).forEach(inspectUrl);
       }
     });
-    const fileItems = await Promise.all(
-      allFiles.filter((file) => {
-        if (file.startsWith(".")) return false;
-        if (file.startsWith("thumb_")) return false;
-        const ext = import_path2.default.extname(file).toLowerCase();
-        return [".webp", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".avif"].includes(ext);
-      }).map(async (file) => {
-        const filePath = import_path2.default.join(uploadsDir, file);
-        try {
-          const stats = await import_fs2.default.promises.stat(filePath);
-          const ext = import_path2.default.extname(file).replace(".", "").toUpperCase();
-          const thumbName = `thumb_${file}`;
-          const hasThumb = import_fs2.default.existsSync(import_path2.default.join(uploadsDir, thumbName));
-          const usageInfo = usageMap[file.toLowerCase()] || usageMap[file] || { productNames: [], productIds: [] };
-          return {
-            id: file,
-            filename: file,
-            name: file.replace(/^prod_\d+_|^rev_\d+_|^opt_\d+_/, ""),
-            url: `/uploads/${file}`,
-            thumbnailUrl: hasThumb ? `/uploads/${thumbName}` : `/uploads/${file}`,
-            size: stats.size,
-            createdAt: stats.mtime.toISOString(),
-            extension: ext,
-            usedInProducts: usageInfo.productNames,
-            usedInProductIds: usageInfo.productIds,
-            isUsed: usageInfo.productNames.length > 0
-          };
-        } catch {
-          return null;
-        }
-      })
-    );
-    const validFiles = fileItems.filter(Boolean).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    return res.json({
-      success: true,
-      files: validFiles,
-      totalCount: validFiles.length,
-      usedCount: validFiles.filter((f) => f.isUsed).length,
-      unusedCount: validFiles.filter((f) => !f.isUsed).length
-    });
-  } catch (err) {
-    console.error("[Upload Library Error]:", err);
-    return res.status(500).json({ success: false, error: "Failed to retrieve media library files." });
+  } catch (mapErr) {
+    console.warn("[Upload Library] Error building usage map:", mapErr?.message);
   }
+  const fileResults = await Promise.allSettled(
+    allFiles.filter((file) => {
+      if (file.startsWith(".")) return false;
+      if (file.startsWith("thumb_")) return false;
+      const ext = import_path2.default.extname(file).toLowerCase();
+      return [".webp", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".avif"].includes(ext);
+    }).map(async (file) => {
+      const filePath = import_path2.default.join(uploadsDir, file);
+      const stats = await import_fs2.default.promises.stat(filePath);
+      const ext = import_path2.default.extname(file).replace(".", "").toUpperCase();
+      const thumbName = `thumb_${file}`;
+      const hasThumb = import_fs2.default.existsSync(import_path2.default.join(uploadsDir, thumbName));
+      const usageInfo = usageMap[file.toLowerCase()] || usageMap[file] || { productNames: [], productIds: [] };
+      return {
+        id: file,
+        filename: file,
+        name: file.replace(/^prod_\d+_|^rev_\d+_|^opt_\d+_/, ""),
+        url: `/uploads/${file}`,
+        thumbnailUrl: hasThumb ? `/uploads/${thumbName}` : `/uploads/${file}`,
+        size: stats.size,
+        createdAt: stats.mtime.toISOString(),
+        extension: ext,
+        usedInProducts: usageInfo.productNames,
+        usedInProductIds: usageInfo.productIds,
+        isUsed: usageInfo.productNames.length > 0
+      };
+    })
+  );
+  const validFiles = fileResults.filter((r) => r.status === "fulfilled").map((r) => r.value).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  return res.json({
+    success: true,
+    files: validFiles,
+    totalCount: validFiles.length,
+    usedCount: validFiles.filter((f) => f.isUsed).length,
+    unusedCount: validFiles.filter((f) => !f.isUsed).length
+  });
 });
-router14.delete("/file", async (req, res) => {
+router15.delete("/file", async (req, res) => {
   try {
     const { filename, filenames, url } = req.body || {};
     const uploadsDir = ensureUploadsDir();
@@ -15887,16 +16500,16 @@ router14.delete("/file", async (req, res) => {
     return res.status(500).json({ success: false, error: "Failed to delete file(s)." });
   }
 });
-var upload_default = router14;
+var upload_default = router15;
 
 // server/routes/emailPreferences.ts
-var import_express15 = require("express");
+var import_express16 = require("express");
 init_config();
 init_transporter();
 init_db();
 init_mysql_db();
-var router15 = (0, import_express15.Router)();
-router15.get(["/preferences", "/preferences/"], async (req, res) => {
+var router16 = (0, import_express16.Router)();
+router16.get(["/preferences", "/preferences/"], async (req, res) => {
   try {
     const email = (req.query.email || "").toLowerCase().trim();
     if (!email) {
@@ -15922,7 +16535,7 @@ router15.get(["/preferences", "/preferences/"], async (req, res) => {
     return res.status(500).json({ success: false, error: err?.message || "Failed to fetch email preferences." });
   }
 });
-router15.post(["/preferences", "/preferences/"], async (req, res) => {
+router16.post(["/preferences", "/preferences/"], async (req, res) => {
   try {
     const { email, allow_marketing, allow_review_requests, allow_abandoned_cart, allow_price_drop, unsubscribed_all } = req.body || {};
     if (!email) {
@@ -15958,7 +16571,7 @@ router15.post(["/preferences", "/preferences/"], async (req, res) => {
     return res.status(500).json({ success: false, error: err?.message || "Failed to update preferences." });
   }
 });
-router15.get(["/unsubscribe", "/unsubscribe/"], async (req, res) => {
+router16.get(["/unsubscribe", "/unsubscribe/"], async (req, res) => {
   try {
     const email = (req.query.email || "").toLowerCase().trim();
     if (!email) {
@@ -16016,7 +16629,7 @@ router15.get(["/unsubscribe", "/unsubscribe/"], async (req, res) => {
     return res.status(500).send(`Failed to process unsubscribe request: ${err?.message}`);
   }
 });
-router15.post(["/unsubscribe", "/unsubscribe/"], async (req, res) => {
+router16.post(["/unsubscribe", "/unsubscribe/"], async (req, res) => {
   try {
     const email = (req.body.email || "").toLowerCase().trim();
     if (!email || !email.includes("@")) {
@@ -16049,7 +16662,7 @@ router15.post(["/unsubscribe", "/unsubscribe/"], async (req, res) => {
     return res.status(500).json({ success: false, error: err?.message || "Failed to unsubscribe." });
   }
 });
-router15.get("/opt-out", requireAuth, async (req, res) => {
+router16.get("/opt-out", requireAuth, async (req, res) => {
   try {
     const user = req.user;
     const optedOut = await isMysqlUserOptedOutOfMarketing(user.email);
@@ -16062,7 +16675,7 @@ router15.get("/opt-out", requireAuth, async (req, res) => {
     res.status(500).json({ success: false, error: err?.message || "Failed to check opt-out status." });
   }
 });
-router15.post("/opt-out", requireAuth, async (req, res) => {
+router16.post("/opt-out", requireAuth, async (req, res) => {
   try {
     const user = req.user;
     const optOut = Boolean(req.body.optOut ?? req.body.marketing_emails_opt_out);
@@ -16077,7 +16690,7 @@ router15.post("/opt-out", requireAuth, async (req, res) => {
     res.status(500).json({ success: false, error: err?.message || "Failed to update opt-out status." });
   }
 });
-router15.post(["/resubscribe", "/resubscribe/"], async (req, res) => {
+router16.post(["/resubscribe", "/resubscribe/"], async (req, res) => {
   try {
     const email = (req.body.email || "").toLowerCase().trim();
     if (!email || !email.includes("@")) {
@@ -16108,7 +16721,7 @@ router15.post(["/resubscribe", "/resubscribe/"], async (req, res) => {
     return res.status(500).json({ success: false, error: err?.message || "Failed to resubscribe." });
   }
 });
-router15.get(["/unsubscribe-status", "/unsubscribe-status/"], async (req, res) => {
+router16.get(["/unsubscribe-status", "/unsubscribe-status/"], async (req, res) => {
   try {
     const email = (req.query.email || "").toLowerCase().trim();
     if (!email) {
@@ -16121,7 +16734,7 @@ router15.get(["/unsubscribe-status", "/unsubscribe-status/"], async (req, res) =
     return res.json({ email: "", unsubscribed: false });
   }
 });
-router15.get(["/unsubscribed-list", "/unsubscribed-list/"], async (_req, res) => {
+router16.get(["/unsubscribed-list", "/unsubscribed-list/"], async (_req, res) => {
   try {
     const pool = await getDbPool();
     const [rows] = await pool.query("SELECT email FROM email_preferences WHERE unsubscribed_all = 1");
@@ -16131,7 +16744,7 @@ router15.get(["/unsubscribed-list", "/unsubscribed-list/"], async (_req, res) =>
     return res.json({ count: 0, emails: [] });
   }
 });
-router15.get(["/config", "/config/"], (_req, res) => {
+router16.get(["/config", "/config/"], (_req, res) => {
   const config2 = getEmailConfig();
   return res.json({
     configured: Boolean(config2.smtp.pass),
@@ -16146,7 +16759,7 @@ router15.get(["/config", "/config/"], (_req, res) => {
     paybill: config2.paybill
   });
 });
-router15.get(["/validate-config", "/validate-config/"], async (_req, res) => {
+router16.get(["/validate-config", "/validate-config/"], async (_req, res) => {
   try {
     const config2 = getEmailConfig();
     const transporter = getMailTransporter();
@@ -16164,7 +16777,7 @@ router15.get(["/validate-config", "/validate-config/"], async (_req, res) => {
     });
   }
 });
-router15.post(["/send", "/send/"], async (req, res) => {
+router16.post(["/send", "/send/"], async (req, res) => {
   try {
     const { to, subject, html, text, category, isPromotional } = req.body || {};
     if (!to || !subject) {
@@ -16201,7 +16814,7 @@ router15.post(["/send", "/send/"], async (req, res) => {
     return res.status(500).json({ success: false, error: err?.message || "Failed to transmit email." });
   }
 });
-router15.post(["/diagnose-smtp", "/diagnose-smtp/"], async (req, res) => {
+router16.post(["/diagnose-smtp", "/diagnose-smtp/"], async (req, res) => {
   try {
     const { to } = req.body || {};
     const config2 = getEmailConfig();
@@ -16235,18 +16848,18 @@ router15.post(["/diagnose-smtp", "/diagnose-smtp/"], async (req, res) => {
     return res.status(500).json({ success: false, error: err?.message || "Diagnostic test failed." });
   }
 });
-var emailPreferences_default = router15;
+var emailPreferences_default = router16;
 
 // server/routes/emailDiagnostics.ts
-var import_express16 = require("express");
+var import_express17 = require("express");
 init_config();
 init_transporter();
 init_db();
 init_queue();
 init_mysql_db();
-var router16 = (0, import_express16.Router)();
-router16.use(requireAdmin);
-router16.get(["/stats", "/stats/"], async (_req, res) => {
+var router17 = (0, import_express17.Router)();
+router17.use(requireAdmin);
+router17.get(["/stats", "/stats/"], async (_req, res) => {
   try {
     const config2 = getEmailConfig();
     let queuedJobsCount = 0;
@@ -16294,7 +16907,7 @@ router16.get(["/stats", "/stats/"], async (_req, res) => {
     return res.status(500).json({ success: false, error: err?.message || "Failed to fetch email diagnostics." });
   }
 });
-router16.get(["/queue", "/queue/"], async (req, res) => {
+router17.get(["/queue", "/queue/"], async (req, res) => {
   try {
     const status = req.query.status;
     const limit = Number(req.query.limit) || 50;
@@ -16304,7 +16917,7 @@ router16.get(["/queue", "/queue/"], async (req, res) => {
     return res.status(500).json({ success: false, error: err?.message || "Failed to fetch email queue." });
   }
 });
-router16.post(["/flush-queue", "/flush-queue/"], async (_req, res) => {
+router17.post(["/flush-queue", "/flush-queue/"], async (_req, res) => {
   try {
     const processedCount = await processQueueBatch(20);
     return res.json({ success: true, message: `Successfully processed ${processedCount} queued email job(s).`, processedCount });
@@ -16312,7 +16925,7 @@ router16.post(["/flush-queue", "/flush-queue/"], async (_req, res) => {
     return res.status(500).json({ success: false, error: err?.message || "Failed to flush email queue." });
   }
 });
-router16.post(["/retry-failed", "/retry-failed/"], async (_req, res) => {
+router17.post(["/retry-failed", "/retry-failed/"], async (_req, res) => {
   try {
     const retriedCount = await retryFailedJobs();
     if (retriedCount > 0) {
@@ -16324,7 +16937,7 @@ router16.post(["/retry-failed", "/retry-failed/"], async (_req, res) => {
     return res.status(500).json({ success: false, error: err?.message || "Failed to retry failed email jobs." });
   }
 });
-router16.post(["/test", "/test/"], async (req, res) => {
+router17.post(["/test", "/test/"], async (req, res) => {
   try {
     const { toEmail } = req.body || {};
     const config2 = getEmailConfig();
@@ -16366,11 +16979,11 @@ router16.post(["/test", "/test/"], async (req, res) => {
     return res.status(500).json({ success: false, error: err?.message || "SMTP test failed." });
   }
 });
-var emailDiagnostics_default = router16;
+var emailDiagnostics_default = router17;
 
 // server/routes/system.ts
-var import_express17 = require("express");
-var import_crypto8 = __toESM(require("crypto"), 1);
+var import_express18 = require("express");
+var import_crypto11 = __toESM(require("crypto"), 1);
 init_mysql_db();
 
 // server/services/reviewReminderService.ts
@@ -16544,11 +17157,11 @@ async function processReviewReminders(options = {}) {
 }
 
 // server/routes/system.ts
-var router17 = (0, import_express17.Router)();
-router17.get("/health", (_req, res) => {
+var router18 = (0, import_express18.Router)();
+router18.get("/health", (_req, res) => {
   res.json({ status: "healthy", brand: "Ropenix", timestamp: (/* @__PURE__ */ new Date()).toISOString(), database: "MySQL" });
 });
-router17.get("/sqlite/status", async (_req, res) => {
+router18.get("/sqlite/status", async (_req, res) => {
   try {
     const status = await getDbStatus();
     res.json({
@@ -16560,7 +17173,7 @@ router17.get("/sqlite/status", async (_req, res) => {
     res.status(500).json({ error: message });
   }
 });
-router17.get("/mysql/status", async (_req, res) => {
+router18.get("/mysql/status", async (_req, res) => {
   try {
     const status = await getDbStatus();
     res.json(status);
@@ -16569,7 +17182,7 @@ router17.get("/mysql/status", async (_req, res) => {
     res.status(500).json({ error: message });
   }
 });
-router17.get("/postgres/status", async (_req, res) => {
+router18.get("/postgres/status", async (_req, res) => {
   try {
     const status = await getDbStatus();
     res.json({
@@ -16581,7 +17194,7 @@ router17.get("/postgres/status", async (_req, res) => {
     res.status(500).json({ error: message });
   }
 });
-router17.post("/sqlite/purge-all", requireAdmin, async (_req, res) => {
+router18.post("/sqlite/purge-all", requireAdmin, async (_req, res) => {
   try {
     await purgeAllMysqlData();
     await loadProductsCache(true);
@@ -16591,7 +17204,7 @@ router17.post("/sqlite/purge-all", requireAdmin, async (_req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router17.post("/sqlite/sync-push", requireAdmin, async (req, res) => {
+router18.post("/sqlite/sync-push", requireAdmin, async (req, res) => {
   try {
     const payload = req.body;
     if (!payload || typeof payload !== "object") {
@@ -16608,7 +17221,7 @@ router17.post("/sqlite/sync-push", requireAdmin, async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router17.get(["/system/backup-status", "/backup-status"], async (_req, res) => {
+router18.get(["/system/backup-status", "/backup-status"], async (_req, res) => {
   try {
     let lastBackupTime = await getAppSetting("last_database_backup_time", null);
     let lastBackupAt = await getAppSetting("last_database_backup_at", null);
@@ -16639,7 +17252,7 @@ router17.get(["/system/backup-status", "/backup-status"], async (_req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router17.post(["/system/record-backup", "/record-backup"], async (req, res) => {
+router18.post(["/system/record-backup", "/record-backup"], async (req, res) => {
   try {
     const { timestamp, type, notes, adminEmail, meta } = req.body || {};
     const parsedTime = Number(timestamp) || Date.now();
@@ -16670,7 +17283,7 @@ router17.post(["/system/record-backup", "/record-backup"], async (req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router17.get("/sqlite/sync-pull", optionalAuth, async (_req, res) => {
+router18.get("/sqlite/sync-pull", optionalAuth, async (_req, res) => {
   try {
     const data = await pullSyncData();
     res.json({ success: true, data });
@@ -16679,7 +17292,7 @@ router17.get("/sqlite/sync-pull", optionalAuth, async (_req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router17.post("/admin/expiry-check", requireAdmin, async (_req, res) => {
+router18.post("/admin/expiry-check", requireAdmin, async (_req, res) => {
   try {
     const result = await performExpiryBackgroundCheck(true);
     res.json({ success: true, ...result });
@@ -16688,7 +17301,7 @@ router17.post("/admin/expiry-check", requireAdmin, async (_req, res) => {
     res.status(500).json({ success: false, error: message });
   }
 });
-router17.post("/logs/client-error", (req, res) => {
+router18.post("/logs/client-error", (req, res) => {
   const { message, stack, url, userAgent } = req.body || {};
   console.warn(`[Client-Side Error Logged]: "${message}" at URL: ${url} (Agent: ${userAgent})`);
   if (stack) {
@@ -16696,7 +17309,7 @@ router17.post("/logs/client-error", (req, res) => {
   }
   res.json({ success: true, received: true });
 });
-router17.get("/courier/track", (req, res) => {
+router18.get("/courier/track", (req, res) => {
   try {
     const lookupId = (req.query.id || req.query.orderId || req.query.trackingNumber || "").toString().trim();
     if (!lookupId) {
@@ -16751,9 +17364,9 @@ function verifyInternalCronToken(req) {
   if (bufProvided.length !== bufConfigured.length) {
     return false;
   }
-  return import_crypto8.default.timingSafeEqual(bufProvided, bufConfigured);
+  return import_crypto11.default.timingSafeEqual(bufProvided, bufConfigured);
 }
-router17.post(["/internal/send-review-reminders", "/internal/send-review-reminders/"], async (req, res) => {
+router18.post(["/internal/send-review-reminders", "/internal/send-review-reminders/"], async (req, res) => {
   if (!verifyInternalCronToken(req)) {
     return res.status(401).json({
       success: false,
@@ -16780,14 +17393,68 @@ router17.post(["/internal/send-review-reminders", "/internal/send-review-reminde
     });
   }
 });
-var system_default = router17;
+var system_default = router18;
+
+// server/routes/analytics.ts
+var import_express19 = require("express");
+var router19 = (0, import_express19.Router)();
+var ALLOWED_CLIENT_EVENTS = /* @__PURE__ */ new Set([
+  "PageView",
+  "ViewContent",
+  "Search",
+  "AddToCart",
+  "AddToWishlist",
+  "InitiateCheckout",
+  "AddPaymentInfo",
+  "Purchase",
+  "Lead",
+  "CompleteRegistration"
+]);
+router19.post(["/meta-event", "/meta-event/"], async (req, res) => {
+  try {
+    const body = req.body || {};
+    const eventName = typeof body.eventName === "string" ? body.eventName.trim() : "";
+    if (!eventName || !ALLOWED_CLIENT_EVENTS.has(eventName)) {
+      return res.status(400).json({ success: false, error: "Invalid or unsupported eventName" });
+    }
+    const eventId = typeof body.eventId === "string" ? body.eventId.trim().slice(0, 128) : void 0;
+    const eventSourceUrl = typeof body.eventSourceUrl === "string" ? body.eventSourceUrl.trim().slice(0, 1024) : void 0;
+    const customData = body.customData && typeof body.customData === "object" ? body.customData : void 0;
+    const user = body.user && typeof body.user === "object" ? body.user : void 0;
+    void sendMetaCapiEvent({
+      eventName,
+      eventId,
+      eventSourceUrl,
+      customData,
+      user: {
+        email: user?.email,
+        phone: user?.phone,
+        firstName: user?.firstName,
+        lastName: user?.lastName,
+        fullName: user?.fullName,
+        externalId: user?.externalId,
+        fbp: body.fbp || user?.fbp,
+        fbc: body.fbc || user?.fbc
+      },
+      req
+    });
+    return res.status(202).json({ success: true, queued: true });
+  } catch (err) {
+    return res.status(202).json({ success: true, queued: false });
+  }
+});
+var analytics_default = router19;
 
 // server/index.ts
 var import_compression = __toESM(require("compression"), 1);
 
 // server/routes/feeds.ts
-var import_express18 = require("express");
-var router18 = (0, import_express18.Router)();
+var import_express20 = require("express");
+var router20 = (0, import_express20.Router)();
+router20.use((_req, res, next) => {
+  res.setHeader("X-Robots-Tag", "noindex, follow");
+  next();
+});
 function getBaseUrl(req) {
   const host = req.get("host") || "ropenix.co.ke";
   const protocol = req.secure || req.headers["x-forwarded-proto"] === "https" ? "https" : host.includes("localhost") ? "http" : "https";
@@ -16796,7 +17463,7 @@ function getBaseUrl(req) {
 }
 function cleanDescription(rawDesc) {
   if (!rawDesc || typeof rawDesc !== "string") {
-    return "Exclusive handcrafted fashion, luxury timepieces and bespoke apparel from Ropenix Collections.";
+    return "Curated fashion, bespoke tailoring, and everyday essentials from Ropenix Collections.";
   }
   const clean = rawDesc.replace(/<[^>]*>?/gm, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, " ").trim();
   return clean.substring(0, 5e3);
@@ -16810,6 +17477,109 @@ function resolveImageUrl(imgUrl, baseUrl) {
   }
   const normalized = imgUrl.startsWith("/") ? imgUrl : `/${imgUrl}`;
   return `${baseUrl}${normalized}`;
+}
+function mapGoogleProductCategory(category, subcategory) {
+  const combined = `${category || ""} ${subcategory || ""}`.toLowerCase();
+  if (/shoe|footwear|sneaker|heel|boot|sandal/.test(combined)) {
+    return "Apparel & Accessories > Shoes";
+  }
+  if (/bag|watch|jewelry|jewellery|accessor|belt|hat|sunglass/.test(combined)) {
+    return "Apparel & Accessories > Clothing Accessories";
+  }
+  if (/beauty|skin|cosmetic|fragrance|perfume|makeup|hair/.test(combined)) {
+    return "Health & Beauty > Personal Care";
+  }
+  if (/home|living|decor|kitchen|bedding|furniture/.test(combined)) {
+    return "Home & Garden";
+  }
+  if (/electronic|gadget|audio|phone|laptop|watch|tech/.test(combined)) {
+    return "Electronics";
+  }
+  if (/baby|kid|toddler|infant|maternity/.test(combined)) {
+    return "Baby & Toddler";
+  }
+  if (/sport|fitness|outdoor|gym/.test(combined)) {
+    return "Sporting Goods";
+  }
+  if (/food|beverage|snack|grocery|coffee|tea/.test(combined)) {
+    return "Food, Beverages & Tobacco";
+  }
+  return "Apparel & Accessories > Clothing";
+}
+function extractColorAndSize(prod) {
+  let color = "";
+  let size = "";
+  const colorOpts = prod.colorOptions || prod.color_options;
+  if (Array.isArray(colorOpts) && colorOpts.length > 0) {
+    color = colorOpts.map((c) => typeof c === "string" ? c : c?.name || c?.label || "").filter(Boolean).slice(0, 3).join("/");
+  }
+  const sizeOpts = prod.availableSizes || prod.available_sizes;
+  if (Array.isArray(sizeOpts) && sizeOpts.length > 0) {
+    size = sizeOpts.map((s) => String(s).trim()).filter(Boolean).slice(0, 5).join("/");
+  }
+  if ((!color || !size) && Array.isArray(prod.variations)) {
+    for (const v of prod.variations) {
+      const vName = String(v?.name || "").toLowerCase();
+      const vals = Array.isArray(v?.values) ? v.values : [];
+      if (!color && vName.includes("color") && vals.length > 0) {
+        color = vals.slice(0, 3).join("/");
+      }
+      if (!size && vName.includes("size") && vals.length > 0) {
+        size = vals.slice(0, 5).join("/");
+      }
+    }
+  }
+  return { color, size };
+}
+function buildNormalizedFeedItem(prod, baseUrl) {
+  const prodId = String(prod.id ?? prod.sku);
+  const title = prod.name || prod.title || "Untitled Product";
+  const desc = cleanDescription(prod.description || prod.shortDescription || prod.detailedDescription);
+  const link = `${baseUrl}/store?product=${encodeURIComponent(prodId)}`;
+  const primaryImg = resolveImageUrl(prod.imageUrl || prod.image_url || prod.images && prod.images[0] || prod.image, baseUrl);
+  const gallery = (Array.isArray(prod.images) ? prod.images : []).filter((img) => img && img !== prod.imageUrl && img !== prod.image).slice(0, 10).map((img) => resolveImageUrl(img, baseUrl));
+  const isAvailable = (prod.stock === null || prod.stock > 0 || prod.stockQty && prod.stockQty > 0) && prod.status === "Active";
+  const availability = isAvailable ? "in stock" : "out of stock";
+  const condition = "new";
+  const brand = prod.brand || "Ropenix Collections";
+  const productType = [prod.category, prod.subcategory].filter(Boolean).join(" > ") || "Fashion & Accessories";
+  const googleProductCategory = mapGoogleProductCategory(prod.category, prod.subcategory);
+  const mpn = prod.sku ? String(prod.sku) : `ROP-${prodId}`;
+  const gtin = prod.gtin || prod.barcode || "";
+  const identifierExists = gtin ? "yes" : "no";
+  const numericPrice = Number(prod.price) || 0;
+  const numericOrig = Number(prod.originalPrice || prod.previousPrice || 0);
+  const isOnSale = numericOrig > numericPrice && numericPrice > 0;
+  const currency = "KES";
+  const priceStr = isOnSale ? `${numericOrig.toFixed(2)} ${currency}` : `${numericPrice.toFixed(2)} ${currency}`;
+  const salePriceStr = isOnSale ? `${numericPrice.toFixed(2)} ${currency}` : "";
+  const customLabel0 = isOnSale ? "on_sale" : "regular_price";
+  const customLabel1 = prod.isFeatured || prod.featured ? "featured" : prod.isBestseller ? "bestseller" : "standard";
+  const customLabel2 = String(prod.category || "general").slice(0, 100);
+  const { color, size } = extractColorAndSize(prod);
+  return {
+    prodId,
+    title,
+    desc,
+    link,
+    primaryImg,
+    gallery,
+    availability,
+    condition,
+    brand,
+    productType,
+    googleProductCategory,
+    mpn,
+    gtin,
+    identifierExists,
+    priceStr,
+    salePriceStr,
+    customLabel0,
+    customLabel1,
+    customLabel2,
+    color,
+    size
+  };
 }
 function csvEscape(val) {
   if (val === null || val === void 0) return "";
@@ -16830,57 +17600,51 @@ async function getExportProducts() {
     return p.status !== "Draft" && p.status !== "Archived" && !p.isHidden && !p.isArchived;
   });
 }
-router18.get(["/meta.xml", "/facebook.xml", "/catalog.xml", "/products.xml"], async (req, res) => {
+router20.get(["/meta.xml", "/facebook.xml", "/catalog.xml", "/products.xml"], async (req, res) => {
   try {
     const baseUrl = getBaseUrl(req);
     const products = await getExportProducts();
-    const currency = "KES";
     let itemsXml = "";
     for (const prod of products) {
-      const prodId = prod.id || prod.sku;
-      const title = prod.name || prod.title || "Untitled Product";
-      const desc = cleanDescription(prod.description || prod.shortDescription || prod.detailedDescription);
-      const link = `${baseUrl}/store?product=${encodeURIComponent(prodId)}`;
-      const primaryImg = resolveImageUrl(prod.imageUrl || prod.images && prod.images[0] || prod.image, baseUrl);
-      const gallery = (Array.isArray(prod.images) ? prod.images : []).filter((img) => img && img !== prod.imageUrl && img !== prod.image).slice(0, 10);
+      const item = buildNormalizedFeedItem(prod, baseUrl);
       let additionalImagesXml = "";
-      for (const gImg of gallery) {
+      for (const gImg of item.gallery) {
         additionalImagesXml += `
-      <g:additional_image_link>${resolveImageUrl(gImg, baseUrl)}</g:additional_image_link>`;
+      <g:additional_image_link>${gImg}</g:additional_image_link>`;
       }
-      const isAvailable = (prod.stock > 0 || prod.stockQty && prod.stockQty > 0) && prod.status === "Active";
-      const availability = isAvailable ? "in stock" : "out of stock";
-      const condition = "new";
-      const brand = prod.brand || "Ropenix Collections";
-      const productType = [prod.category, prod.subcategory].filter(Boolean).join(" > ") || "Fashion & Accessories";
-      const numericPrice = Number(prod.price) || 0;
-      const numericOrig = Number(prod.originalPrice || prod.previousPrice || 0);
-      let priceStr = `${numericPrice.toFixed(2)} ${currency}`;
-      let salePriceStr = "";
-      if (numericOrig > numericPrice) {
-        priceStr = `${numericOrig.toFixed(2)} ${currency}`;
-        salePriceStr = `
-      <g:sale_price>${numericPrice.toFixed(2)} ${currency}</g:sale_price>`;
-      }
+      const salePriceXml = item.salePriceStr ? `
+      <g:sale_price>${item.salePriceStr}</g:sale_price>` : "";
+      const gtinXml = item.gtin ? `
+      <g:gtin>${cdata(String(item.gtin))}</g:gtin>` : "";
+      const colorXml = item.color ? `
+      <g:color>${cdata(item.color)}</g:color>` : "";
+      const sizeXml = item.size ? `
+      <g:size>${cdata(item.size)}</g:size>` : "";
       itemsXml += `
     <item>
-      <g:id>${cdata(String(prodId))}</g:id>
-      <g:title>${cdata(title)}</g:title>
-      <g:description>${cdata(desc)}</g:description>
-      <g:link>${link}</g:link>
-      <g:image_link>${primaryImg}</g:image_link>${additionalImagesXml}
-      <g:brand>${cdata(brand)}</g:brand>
-      <g:condition>${condition}</g:condition>
-      <g:availability>${availability}</g:availability>
-      <g:price>${priceStr}</g:price>${salePriceStr}
-      <g:product_type>${cdata(productType)}</g:product_type>
-      <g:item_group_id>${cdata(String(prodId))}</g:item_group_id>
+      <g:id>${cdata(item.prodId)}</g:id>
+      <g:title>${cdata(item.title)}</g:title>
+      <g:description>${cdata(item.desc)}</g:description>
+      <g:link>${item.link}</g:link>
+      <g:image_link>${item.primaryImg}</g:image_link>${additionalImagesXml}
+      <g:brand>${cdata(item.brand)}</g:brand>
+      <g:mpn>${cdata(item.mpn)}</g:mpn>${gtinXml}
+      <g:identifier_exists>${item.identifierExists}</g:identifier_exists>
+      <g:condition>${item.condition}</g:condition>
+      <g:availability>${item.availability}</g:availability>
+      <g:price>${item.priceStr}</g:price>${salePriceXml}
+      <g:google_product_category>${cdata(item.googleProductCategory)}</g:google_product_category>
+      <g:product_type>${cdata(item.productType)}</g:product_type>
+      <g:item_group_id>${cdata(item.prodId)}</g:item_group_id>${colorXml}${sizeXml}
+      <g:custom_label_0>${cdata(item.customLabel0)}</g:custom_label_0>
+      <g:custom_label_1>${cdata(item.customLabel1)}</g:custom_label_1>
+      <g:custom_label_2>${cdata(item.customLabel2)}</g:custom_label_2>
     </item>`;
     }
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss xmlns:g="http://base.google.com/ns/1.0" version="2.0">
   <channel>
-    <title>Ropenix Collections | Meta Product Catalog Feed</title>
+    <title>Ropenix Collections | Meta &amp; Google Product Catalog Feed</title>
     <link>${baseUrl}</link>
     <description>Dynamic real-time product feed for Meta Commerce Manager, Facebook Shop, Instagram Shopping and Google Merchant Center.</description>
     <lastBuildDate>${(/* @__PURE__ */ new Date()).toUTCString()}</lastBuildDate>${itemsXml}
@@ -16894,11 +17658,10 @@ router18.get(["/meta.xml", "/facebook.xml", "/catalog.xml", "/products.xml"], as
     res.status(500).send("Error generating XML feed.");
   }
 });
-router18.get(["/meta.csv", "/facebook.csv", "/catalog.csv", "/products.csv"], async (req, res) => {
+router20.get(["/meta.csv", "/facebook.csv", "/catalog.csv", "/products.csv"], async (req, res) => {
   try {
     const baseUrl = getBaseUrl(req);
     const products = await getExportProducts();
-    const currency = "KES";
     const headers = [
       "id",
       "title",
@@ -16911,44 +17674,42 @@ router18.get(["/meta.csv", "/facebook.csv", "/catalog.csv", "/products.csv"], as
       "image_link",
       "additional_image_link",
       "brand",
+      "mpn",
+      "identifier_exists",
+      "google_product_category",
       "product_type",
-      "item_group_id"
+      "item_group_id",
+      "color",
+      "size",
+      "custom_label_0",
+      "custom_label_1",
+      "custom_label_2"
     ];
     const rows = [headers.join(",")];
     for (const prod of products) {
-      const prodId = prod.id || prod.sku;
-      const title = prod.name || prod.title || "Untitled Product";
-      const desc = cleanDescription(prod.description || prod.shortDescription || prod.detailedDescription);
-      const link = `${baseUrl}/store?product=${encodeURIComponent(prodId)}`;
-      const primaryImg = resolveImageUrl(prod.imageUrl || prod.images && prod.images[0] || prod.image, baseUrl);
-      const gallery = (Array.isArray(prod.images) ? prod.images : []).filter((img) => img && img !== prod.imageUrl && img !== prod.image).slice(0, 10).map((img) => resolveImageUrl(img, baseUrl)).join(",");
-      const isAvailable = (prod.stock > 0 || prod.stockQty && prod.stockQty > 0) && prod.status === "Active";
-      const availability = isAvailable ? "in stock" : "out of stock";
-      const condition = "new";
-      const brand = prod.brand || "Ropenix Collections";
-      const productType = [prod.category, prod.subcategory].filter(Boolean).join(" > ") || "Fashion & Accessories";
-      const numericPrice = Number(prod.price) || 0;
-      const numericOrig = Number(prod.originalPrice || prod.previousPrice || 0);
-      let priceStr = `${numericPrice.toFixed(2)} ${currency}`;
-      let salePriceStr = "";
-      if (numericOrig > numericPrice) {
-        priceStr = `${numericOrig.toFixed(2)} ${currency}`;
-        salePriceStr = `${numericPrice.toFixed(2)} ${currency}`;
-      }
+      const item = buildNormalizedFeedItem(prod, baseUrl);
       const rowValues = [
-        csvEscape(prodId),
-        csvEscape(title),
-        csvEscape(desc),
-        csvEscape(availability),
-        csvEscape(condition),
-        csvEscape(priceStr),
-        csvEscape(salePriceStr),
-        csvEscape(link),
-        csvEscape(primaryImg),
-        csvEscape(gallery),
-        csvEscape(brand),
-        csvEscape(productType),
-        csvEscape(prodId)
+        csvEscape(item.prodId),
+        csvEscape(item.title),
+        csvEscape(item.desc),
+        csvEscape(item.availability),
+        csvEscape(item.condition),
+        csvEscape(item.priceStr),
+        csvEscape(item.salePriceStr),
+        csvEscape(item.link),
+        csvEscape(item.primaryImg),
+        csvEscape(item.gallery.join(",")),
+        csvEscape(item.brand),
+        csvEscape(item.mpn),
+        csvEscape(item.identifierExists),
+        csvEscape(item.googleProductCategory),
+        csvEscape(item.productType),
+        csvEscape(item.prodId),
+        csvEscape(item.color),
+        csvEscape(item.size),
+        csvEscape(item.customLabel0),
+        csvEscape(item.customLabel1),
+        csvEscape(item.customLabel2)
       ];
       rows.push(rowValues.join(","));
     }
@@ -16962,11 +17723,10 @@ router18.get(["/meta.csv", "/facebook.csv", "/catalog.csv", "/products.csv"], as
     res.status(500).send("Error generating CSV feed.");
   }
 });
-router18.get(["/meta.tsv", "/facebook.tsv"], async (req, res) => {
+router20.get(["/meta.tsv", "/facebook.tsv"], async (req, res) => {
   try {
     const baseUrl = getBaseUrl(req);
     const products = await getExportProducts();
-    const currency = "KES";
     const headers = [
       "id",
       "title",
@@ -16978,40 +17738,36 @@ router18.get(["/meta.tsv", "/facebook.tsv"], async (req, res) => {
       "link",
       "image_link",
       "brand",
-      "product_type"
+      "mpn",
+      "identifier_exists",
+      "google_product_category",
+      "product_type",
+      "item_group_id",
+      "custom_label_0",
+      "custom_label_1"
     ];
     const rows = [headers.join("	")];
+    const cleanTsv = (s) => (s || "").replace(/[\t\r\n]+/g, " ").trim();
     for (const prod of products) {
-      const prodId = prod.id || prod.sku;
-      const title = (prod.name || prod.title || "Untitled Product").replace(/[\t\r\n]+/g, " ");
-      const desc = cleanDescription(prod.description || prod.shortDescription).replace(/[\t\r\n]+/g, " ");
-      const link = `${baseUrl}/store?product=${encodeURIComponent(prodId)}`;
-      const primaryImg = resolveImageUrl(prod.imageUrl || prod.images && prod.images[0] || prod.image, baseUrl);
-      const isAvailable = (prod.stock > 0 || prod.stockQty && prod.stockQty > 0) && prod.status === "Active";
-      const availability = isAvailable ? "in stock" : "out of stock";
-      const condition = "new";
-      const brand = (prod.brand || "Ropenix Collections").replace(/[\t\r\n]+/g, " ");
-      const productType = ([prod.category, prod.subcategory].filter(Boolean).join(" > ") || "Fashion & Accessories").replace(/[\t\r\n]+/g, " ");
-      const numericPrice = Number(prod.price) || 0;
-      const numericOrig = Number(prod.originalPrice || prod.previousPrice || 0);
-      let priceStr = `${numericPrice.toFixed(2)} ${currency}`;
-      let salePriceStr = "";
-      if (numericOrig > numericPrice) {
-        priceStr = `${numericOrig.toFixed(2)} ${currency}`;
-        salePriceStr = `${numericPrice.toFixed(2)} ${currency}`;
-      }
+      const item = buildNormalizedFeedItem(prod, baseUrl);
       rows.push([
-        prodId,
-        title,
-        desc,
-        availability,
-        condition,
-        priceStr,
-        salePriceStr,
-        link,
-        primaryImg,
-        brand,
-        productType
+        cleanTsv(item.prodId),
+        cleanTsv(item.title),
+        cleanTsv(item.desc),
+        item.availability,
+        item.condition,
+        item.priceStr,
+        item.salePriceStr,
+        item.link,
+        item.primaryImg,
+        cleanTsv(item.brand),
+        cleanTsv(item.mpn),
+        item.identifierExists,
+        cleanTsv(item.googleProductCategory),
+        cleanTsv(item.productType),
+        cleanTsv(item.prodId),
+        item.customLabel0,
+        item.customLabel1
       ].join("	"));
     }
     res.setHeader("Content-Type", "text/tab-separated-values; charset=utf-8");
@@ -17023,7 +17779,7 @@ router18.get(["/meta.tsv", "/facebook.tsv"], async (req, res) => {
     res.status(500).send("Error generating TSV feed.");
   }
 });
-router18.get("/", async (req, res) => {
+router20.get("/", async (req, res) => {
   try {
     const baseUrl = getBaseUrl(req);
     const products = await getExportProducts();
@@ -17033,7 +17789,8 @@ router18.get("/", async (req, res) => {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Ropenix Collections - Meta & Google Catalog Feeds</title>
+  <meta name="robots" content="noindex, nofollow">
+  <title>Ropenix Collections - Meta &amp; Google Catalog Feeds</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 40px 20px; display: flex; justify-content: center; }
     .card { background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 32px; max-width: 720px; width: 100%; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3); }
@@ -17051,9 +17808,9 @@ router18.get("/", async (req, res) => {
 </head>
 <body>
   <div class="card">
-    <div class="badge">\u25CF Live & Synced (${products.length} Products Active)</div>
-    <h1>Meta & Google Product Catalog Data Feeds</h1>
-    <p>Use these dynamic URLs in Meta Commerce Manager (Facebook & Instagram Shopping) and Google Merchant Center. They update automatically whenever products or prices change.</p>
+    <div class="badge">\u25CF Live &amp; Synced (${products.length} Products Active)</div>
+    <h1>Meta &amp; Google Product Catalog Data Feeds</h1>
+    <p>Use these dynamic URLs in Meta Commerce Manager (Facebook &amp; Instagram Shopping) and Google Merchant Center. Product IDs match Pixel &amp; Conversions API <code>content_ids</code> automatically.</p>
 
     <div class="feed-item">
       <div class="feed-title">
@@ -17117,172 +17874,323 @@ router18.get("/", async (req, res) => {
         "image_link",
         "additional_image_link",
         "brand",
+        "mpn",
+        "identifier_exists",
+        "google_product_category",
         "product_type",
-        "item_group_id"
+        "item_group_id",
+        "color",
+        "size",
+        "custom_label_0",
+        "custom_label_1",
+        "custom_label_2"
       ]
     });
   } catch (err) {
     res.status(500).json({ success: false, error: "Could not load feed directory" });
   }
 });
-var feeds_default = router18;
+var feeds_default = router20;
+
+// server/routes/sitemap.ts
+var import_express21 = require("express");
+init_mysql_db();
+var router21 = (0, import_express21.Router)();
+var ALLOWED_PRODUCT_STATUSES = ["Active", "Out of Stock"];
+var STATIC_PAGES = [
+  "/",
+  "/store",
+  "/services",
+  "/blog",
+  "/contact",
+  "/privacy"
+];
+var cachedSitemap = null;
+var CACHE_TTL_MS = 60 * 60 * 1e3;
+function escapeXml(str) {
+  return str.replace(/[<>&'"]/g, (char) => {
+    switch (char) {
+      case "<":
+        return "&lt;";
+      case ">":
+        return "&gt;";
+      case "&":
+        return "&amp;";
+      case "'":
+        return "&apos;";
+      case '"':
+        return "&quot;";
+      default:
+        return char;
+    }
+  });
+}
+function formatIsoDate(dateVal) {
+  if (!dateVal) return null;
+  try {
+    const d = new Date(dateVal);
+    if (isNaN(d.getTime())) return null;
+    return d.toISOString();
+  } catch {
+    return null;
+  }
+}
+function extractValidImages(imageUrl, imagesRaw, baseUrl) {
+  const urls = [];
+  const candidates = [];
+  if (imageUrl && typeof imageUrl === "string") {
+    candidates.push(imageUrl);
+  }
+  if (imagesRaw) {
+    if (Array.isArray(imagesRaw)) {
+      candidates.push(...imagesRaw);
+    } else if (typeof imagesRaw === "string") {
+      const trimmed = imagesRaw.trim();
+      if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) {
+            candidates.push(...parsed);
+          }
+        } catch {
+          candidates.push(...trimmed.split(","));
+        }
+      } else {
+        candidates.push(...trimmed.split(","));
+      }
+    }
+  }
+  for (const raw of candidates) {
+    if (!raw || typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("data:")) continue;
+    let fullUrl = trimmed;
+    if (!fullUrl.startsWith("http://") && !fullUrl.startsWith("https://")) {
+      fullUrl = `${baseUrl}${fullUrl.startsWith("/") ? "" : "/"}${fullUrl}`;
+    }
+    if (!urls.includes(fullUrl)) {
+      urls.push(fullUrl);
+    }
+  }
+  return urls;
+}
+async function buildDynamicSitemap(baseUrl) {
+  const pool = await getDbPool();
+  const [productRows] = await pool.query(
+    `SELECT id, slug, name, imageUrl, images, status, updated_at, created_at 
+     FROM products 
+     WHERE status IN (?)
+     ORDER BY id ASC`,
+    [ALLOWED_PRODUCT_STATUSES]
+  );
+  const [categoryRows] = await pool.query(
+    `SELECT id, name, slug, updated_at 
+     FROM categories 
+     WHERE is_active = 1 
+     ORDER BY display_order ASC, name ASC`
+  );
+  let xml = `<?xml version="1.0" encoding="UTF-8"?>
+`;
+  xml += `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+`;
+  xml += `        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+`;
+  for (const pagePath of STATIC_PAGES) {
+    const pageLoc = pagePath === "/" ? `${baseUrl}/` : `${baseUrl}${pagePath}`;
+    xml += `  <url>
+`;
+    xml += `    <loc>${escapeXml(pageLoc)}</loc>
+`;
+    xml += `  </url>
+`;
+  }
+  if (Array.isArray(productRows)) {
+    for (const prod of productRows) {
+      if (!prod.id) continue;
+      const encodedId = encodeURIComponent(String(prod.id));
+      const loc = `${baseUrl}/store?product=${encodedId}`;
+      const lastmod = formatIsoDate(prod.updated_at) || formatIsoDate(prod.created_at);
+      xml += `  <url>
+`;
+      xml += `    <loc>${escapeXml(loc)}</loc>
+`;
+      if (lastmod) {
+        xml += `    <lastmod>${lastmod}</lastmod>
+`;
+      }
+      const prodImages = extractValidImages(prod.imageUrl, prod.images, baseUrl);
+      const prodTitle = prod.name ? escapeXml(String(prod.name)) : "Product Image";
+      for (const imgUrl of prodImages) {
+        xml += `    <image:image>
+`;
+        xml += `      <image:loc>${escapeXml(imgUrl)}</image:loc>
+`;
+        xml += `      <image:title>${prodTitle}</image:title>
+`;
+        xml += `    </image:image>
+`;
+      }
+      xml += `  </url>
+`;
+    }
+  }
+  if (Array.isArray(categoryRows)) {
+    for (const cat of categoryRows) {
+      if (!cat.name) continue;
+      const encodedCatName = encodeURIComponent(String(cat.name));
+      const loc = `${baseUrl}/store?category=${encodedCatName}`;
+      const lastmod = formatIsoDate(cat.updated_at);
+      xml += `  <url>
+`;
+      xml += `    <loc>${escapeXml(loc)}</loc>
+`;
+      if (lastmod) {
+        xml += `    <lastmod>${lastmod}</lastmod>
+`;
+      }
+      xml += `  </url>
+`;
+    }
+  }
+  xml += `</urlset>`;
+  return xml;
+}
+async function handleSitemapRequest(req, res) {
+  try {
+    const rawSiteUrl = process.env.SITE_URL || "https://ropenix.co.ke";
+    const baseUrl = rawSiteUrl.replace(/\/+$/, "");
+    const isRefreshRequested = req.query.refresh === "1" || req.query.refresh === "true";
+    if (!isRefreshRequested && cachedSitemap && Date.now() - cachedSitemap.timestamp < CACHE_TTL_MS) {
+      res.setHeader("Content-Type", "application/xml; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=3600");
+      res.setHeader("X-Sitemap-Cache", "HIT");
+      return res.status(200).send(cachedSitemap.xml);
+    }
+    const xml = await buildDynamicSitemap(baseUrl);
+    cachedSitemap = {
+      xml,
+      timestamp: Date.now()
+    };
+    res.setHeader("Content-Type", "application/xml; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.setHeader("X-Sitemap-Cache", "MISS");
+    return res.status(200).send(xml);
+  } catch (err) {
+    console.error("[Sitemap Error] Failed to generate dynamic sitemap.xml:", err);
+    return res.status(500).type("text/plain; charset=utf-8").send("Error generating dynamic sitemap.xml");
+  }
+}
+router21.get(["/sitemap.xml", "/sitemap-test.xml"], handleSitemapRequest);
+var sitemap_default = router21;
 
 // server/routes/seo.ts
-var import_express19 = require("express");
-var router19 = (0, import_express19.Router)();
-router19.get("/robots.txt", (_req, res) => {
-  const robotsTxt = `# Robots.txt for Ropenix Collections
-# https://ropenix.co.ke
+var import_express22 = require("express");
 
-User-agent: *
+// server/services/navSnapshot.ts
+function buildNavSnapshot(categories) {
+  const catLinks = categories.slice(0, 20).map(
+    (c) => `<li><a href="/store?category=${c.encodedName}">${escHtml(c.name)}</a></li>`
+  ).join("");
+  return `<div id="rop-ssr-nav" aria-hidden="true" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)"><nav aria-label="Site navigation"><a href="/">Home</a><a href="/store">Store</a><a href="/services">Services</a><a href="/blog">Journal</a><a href="/contact">Contact</a><a href="/privacy">Privacy</a>` + (catLinks ? `<ul aria-label="Product categories">${catLinks}</ul>` : "") + `</nav><footer><a href="/">Ropenix Collections</a><a href="/store">Shop</a><a href="/services">Bespoke Tailoring</a><a href="/blog">Journal</a><a href="/contact">Contact</a><a href="/privacy">Privacy Policy</a></footer></div>`;
+}
+function escHtml(str) {
+  return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+// server/services/productSnippet.ts
+var _cache = null;
+var CACHE_TTL = 3 * 60 * 1e3;
+function invalidateProductSnippetCache() {
+  _cache = null;
+}
+function escHtml2(str) {
+  return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function formatKes(price) {
+  return `KES ${Number(price).toLocaleString("en-KE", { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+}
+function buildListHtml(products, limit) {
+  const items = products.slice(0, limit).map(
+    (p) => `<li><a href="/store?product=${encodeURIComponent(String(p.id))}">${escHtml2(p.name)} \u2014 ${escHtml2(formatKes(p.price))}</a></li>`
+  ).join("");
+  return `<ul aria-label="Featured products">${items}</ul>`;
+}
+async function buildSnippets() {
+  const all = await loadProductsCache();
+  const active = Array.isArray(all) ? all.filter(
+    (p) => p.status !== "Draft" && p.status !== "Archived" && !p.isHidden && !p.isArchived
+  ).map((p) => ({
+    id: p.id,
+    name: String(p.title || p.name || ""),
+    price: Number(p.price || 0),
+    currency: String(p.currency || "KES")
+  })).filter((p) => p.name && p.id) : [];
+  const wrap = (inner) => `<div id="rop-ssr-products" aria-hidden="true" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">${inner}</div>`;
+  return {
+    home: wrap(buildListHtml(active, 12)),
+    store: wrap(buildListHtml(active, 24)),
+    ts: Date.now()
+  };
+}
+async function getProductSnippet(page) {
+  if (!_cache || Date.now() - _cache.ts > CACHE_TTL) {
+    try {
+      _cache = await buildSnippets();
+    } catch {
+      return "";
+    }
+  }
+  return _cache[page];
+}
+
+// server/routes/seo.ts
+init_mysql_db();
+var router22 = (0, import_express22.Router)();
+var _catCache = null;
+var CAT_CACHE_TTL = 5 * 60 * 1e3;
+async function getCachedCategories() {
+  if (_catCache && Date.now() - _catCache.ts < CAT_CACHE_TTL) return _catCache.names;
+  try {
+    const pool = await getDbPool();
+    const [rows] = await pool.query(
+      "SELECT name FROM categories WHERE is_active = 1 ORDER BY display_order ASC, name ASC LIMIT 20"
+    );
+    const names = Array.isArray(rows) ? rows.filter((r) => r.name).map((r) => ({
+      name: String(r.name),
+      encodedName: encodeURIComponent(String(r.name))
+    })) : [];
+    _catCache = { names, ts: Date.now() };
+    return names;
+  } catch {
+    return _catCache?.names ?? [];
+  }
+}
+function invalidateNavCache() {
+  _catCache = null;
+  invalidateProductSnippetCache();
+}
+registerSeoInvalidator(invalidateNavCache);
+router22.get("/robots.txt", (_req, res) => {
+  const robotsTxt = `User-agent: *
 Allow: /
 Allow: /store
 Allow: /services
 Allow: /blog
 Allow: /contact
 Allow: /privacy
-Allow: /track
-Allow: /feeds
-Allow: /feeds/
-Allow: /favicon.ico
-Allow: /favicon.svg
-Allow: /og-image.svg
-Allow: /og-image.png
-Allow: /og-image.jpg
-Allow: /site.webmanifest
 
+Disallow: /login
 Disallow: /admin
-Disallow: /admin/
 Disallow: /checkout
+Disallow: /cart
+Disallow: /account
 Disallow: /api/
-Disallow: /api/admin/
-Disallow: /api/orders/
-Disallow: /api/payment/
-Disallow: /unsubscribe
 
-Crawl-delay: 1
 Sitemap: https://ropenix.co.ke/sitemap.xml
 `;
   res.header("Content-Type", "text/plain; charset=utf-8");
   res.header("Cache-Control", "public, max-age=86400");
   res.send(robotsTxt);
-});
-router19.get("/sitemap.xml", async (req, res) => {
-  try {
-    const host = req.get("host") || "ropenix.co.ke";
-    const protocol = req.secure || req.headers["x-forwarded-proto"] === "https" ? "https" : "https";
-    const baseUrl = `${protocol}://${host.includes("localhost") || host.includes("127.0.0.1") ? "ropenix.co.ke" : host}`;
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    let xml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
-        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
-  <url>
-    <loc>${baseUrl}/</loc>
-    <lastmod>${now}</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>1.0</priority>
-  </url>
-  <url>
-    <loc>${baseUrl}/store</loc>
-    <lastmod>${now}</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>0.9</priority>
-  </url>
-  <url>
-    <loc>${baseUrl}/track</loc>
-    <lastmod>${now}</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>0.85</priority>
-  </url>
-  <url>
-    <loc>${baseUrl}/services</loc>
-    <lastmod>${now}</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.8</priority>
-  </url>
-  <url>
-    <loc>${baseUrl}/blog</loc>
-    <lastmod>${now}</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.8</priority>
-  </url>
-  <url>
-    <loc>${baseUrl}/contact</loc>
-    <lastmod>${now}</lastmod>
-    <changefreq>monthly</changefreq>
-    <priority>0.7</priority>
-  </url>
-  <url>
-    <loc>${baseUrl}/privacy</loc>
-    <lastmod>${now}</lastmod>
-    <changefreq>monthly</changefreq>
-    <priority>0.5</priority>
-  </url>
-`;
-    const products = await loadProductsCache();
-    if (Array.isArray(products) && products.length > 0) {
-      const activeProducts = products.filter((p) => p.status !== "Draft" && !p.isHidden && !p.isArchived);
-      for (const prod of activeProducts) {
-        const prodId = prod.id || prod.sku;
-        let prodDate = now;
-        try {
-          if (prod.updatedAt || prod.createdAt) {
-            prodDate = new Date(prod.updatedAt || prod.createdAt).toISOString();
-          }
-        } catch (_) {
-        }
-        const prodTitle = (prod.title || prod.name || "").replace(/[<>&'"]/g, (c) => {
-          switch (c) {
-            case "<":
-              return "&lt;";
-            case ">":
-              return "&gt;";
-            case "&":
-              return "&amp;";
-            case "'":
-              return "&apos;";
-            case '"':
-              return "&quot;";
-            default:
-              return c;
-          }
-        });
-        const prodImg = prod.imageUrl || prod.image_url || prod.images && prod.images[0] || prod.image;
-        const fullProdImg = prodImg && !prodImg.startsWith("http") ? `${baseUrl}${prodImg.startsWith("/") ? "" : "/"}${prodImg}` : prodImg;
-        xml += `  <url>
-    <loc>${baseUrl}/store?product=${encodeURIComponent(prodId)}</loc>
-    <lastmod>${prodDate}</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.85</priority>`;
-        if (fullProdImg && typeof fullProdImg === "string") {
-          xml += `
-    <image:image>
-      <image:loc>${fullProdImg.replace(/&/g, "&amp;")}</image:loc>
-      <image:title>${prodTitle}</image:title>
-    </image:image>`;
-        }
-        xml += `
-  </url>
-`;
-      }
-      const uniqueCategories = Array.from(new Set(activeProducts.map((p) => p.category).filter(Boolean)));
-      for (const cat of uniqueCategories) {
-        xml += `  <url>
-    <loc>${baseUrl}/store?category=${encodeURIComponent(cat)}</loc>
-    <lastmod>${now}</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.75</priority>
-  </url>
-`;
-      }
-    }
-    xml += `</urlset>`;
-    res.header("Content-Type", "application/xml; charset=utf-8");
-    res.header("Cache-Control", "public, max-age=3600, s-maxage=7200");
-    res.send(xml);
-  } catch (err) {
-    res.status(500).type("text/plain").send("Error generating sitemap");
-  }
 });
 function escapeAttr(str) {
   return str.replace(/[&<>"']/g, (m) => {
@@ -17302,57 +18210,139 @@ function escapeAttr(str) {
     }
   });
 }
+function buildProductMerchantSchemas(product, canonicalUrl, prodImg, cleanDesc, baseUrl) {
+  const prodName = product.title || product.name || "Curated Product";
+  const productSchema = {
+    "@context": "https://schema.org",
+    "@type": "Product",
+    productID: String(product.id),
+    name: prodName,
+    image: [prodImg],
+    description: cleanDesc,
+    sku: product.sku || `ROP-${product.id}`,
+    mpn: product.sku || `ROP-${product.id}`,
+    brand: {
+      "@type": "Brand",
+      name: product.brand || "Ropenix Collections"
+    },
+    offers: {
+      "@type": "Offer",
+      url: canonicalUrl,
+      priceCurrency: product.currency || "KES",
+      price: product.price || 0,
+      priceValidUntil: "2028-12-31",
+      itemCondition: "https://schema.org/NewCondition",
+      availability: product.stock === null || product.stock > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
+      seller: {
+        "@type": "Organization",
+        name: "Ropenix Collections",
+        url: baseUrl
+      },
+      shippingDetails: {
+        "@type": "OfferShippingDetails",
+        shippingRate: {
+          "@type": "MonetaryAmount",
+          value: "0",
+          currency: "KES"
+        },
+        shippingDestination: {
+          "@type": "DefinedRegion",
+          addressCountry: "KE"
+        },
+        deliveryTime: {
+          "@type": "ShippingDeliveryTime",
+          handlingTime: { "@type": "QuantitativeValue", minValue: 0, maxValue: 2, unitCode: "DAY" },
+          transitTime: { "@type": "QuantitativeValue", minValue: 1, maxValue: 5, unitCode: "DAY" }
+        }
+      },
+      hasMerchantReturnPolicy: {
+        "@type": "MerchantReturnPolicy",
+        applicableCountry: "KE",
+        returnPolicyCategory: "https://schema.org/MerchantReturnFiniteReturnWindow",
+        merchantReturnDays: 7,
+        returnMethod: "https://schema.org/ReturnByMail",
+        returnFees: "https://schema.org/FreeReturn"
+      }
+    }
+  };
+  if (Number(product.rating) > 0 && Number(product.reviewsCount) > 0) {
+    productSchema.aggregateRating = {
+      "@type": "AggregateRating",
+      ratingValue: Number(product.rating),
+      reviewCount: Number(product.reviewsCount),
+      bestRating: 5,
+      worstRating: 1
+    };
+  }
+  const breadcrumbItems = [
+    { "@type": "ListItem", position: 1, name: "Home", item: `${baseUrl}/` },
+    { "@type": "ListItem", position: 2, name: "Store", item: `${baseUrl}/store` }
+  ];
+  if (product.category) {
+    breadcrumbItems.push({
+      "@type": "ListItem",
+      position: 3,
+      name: String(product.category),
+      item: `${baseUrl}/store?category=${encodeURIComponent(String(product.category))}`
+    });
+    breadcrumbItems.push({
+      "@type": "ListItem",
+      position: 4,
+      name: prodName,
+      item: canonicalUrl
+    });
+  } else {
+    breadcrumbItems.push({
+      "@type": "ListItem",
+      position: 3,
+      name: prodName,
+      item: canonicalUrl
+    });
+  }
+  const breadcrumbsSchema = {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: breadcrumbItems
+  };
+  return [productSchema, breadcrumbsSchema];
+}
 async function resolveSeoMetadata(req) {
   const host = req.get("host") || "ropenix.co.ke";
-  const protocol = req.secure || req.headers["x-forwarded-proto"] === "https" ? "https" : "https";
-  const baseUrl = `${protocol}://${host.includes("localhost") || host.includes("127.0.0.1") ? "ropenix.co.ke" : host}`;
-  const path4 = req.path.toLowerCase();
+  const baseUrl = `https://${host.includes("localhost") || host.includes("127.0.0.1") ? "ropenix.co.ke" : host}`;
+  const path5 = req.path.toLowerCase().replace(/\/+$/, "") || "/";
   const defaultImage = `${baseUrl}/og-image.png`;
-  if (req.query.product) {
-    const prodParam = String(req.query.product).trim();
+  const storeSlugMatch = path5.match(/^\/store\/([^/]+)$/);
+  const prodParamRaw = req.query.product || req.query.productId || (storeSlugMatch ? decodeURIComponent(storeSlugMatch[1]) : "");
+  if (prodParamRaw) {
+    const prodParam = String(prodParamRaw).trim();
+    const prodParamLower = prodParam.toLowerCase();
     const products = await loadProductsCache();
-    const activeProducts = Array.isArray(products) ? products.filter((p) => p.status !== "Draft" && !p.isHidden && !p.isArchived) : [];
+    const activeProducts = Array.isArray(products) ? products.filter((p) => p.status !== "Draft" && p.status !== "Archived" && !p.isHidden && !p.isArchived) : [];
     const product = activeProducts.find(
-      (p) => String(p.id) === prodParam || String(p.sku).toLowerCase() === prodParam.toLowerCase()
+      (p) => String(p.id).toLowerCase() === prodParamLower || p.slug && String(p.slug).toLowerCase() === prodParamLower || p.sku && String(p.sku).toLowerCase() === prodParamLower
     );
     if (product) {
-      const prodName = product.title || product.name || "Curated Product";
-      const cleanDesc = (product.description || product.shortDescription || "").replace(/<[^>]*>?/gm, "").replace(/\s+/g, " ").trim().slice(0, 160) || `Buy ${prodName} on Ropenix Collections. Luxury bespoke tailoring, premium physical products, and verified delivery across Kenya.`;
-      const rawImg = product.imageUrl || product.image_url || product.image || product.galleryImages && product.galleryImages[0] || product.images && product.images[0] || defaultImage;
+      const prodName = String(product.title || product.name || "Curated Product");
+      const cleanDesc = String(product.description || product.shortDescription || "").replace(/<[^>]*>?/gm, "").replace(/\s+/g, " ").trim().slice(0, 160) || `Shop ${prodName} on Ropenix Collections. Curated luxury fashion, tailoring, and essentials with fast delivery across Kenya.`;
+      const rawImg = String(product.imageUrl || product.image_url || product.image || product.galleryImages && product.galleryImages[0] || product.images && product.images[0] || defaultImage);
       const prodImg = rawImg && !rawImg.startsWith("http") ? `${baseUrl}${rawImg.startsWith("/") ? "" : "/"}${rawImg}` : rawImg;
-      const canonicalUrl = `${baseUrl}/store?product=${encodeURIComponent(prodParam)}`;
-      const productSchema = {
-        "@context": "https://schema.org",
-        "@type": "Product",
-        name: prodName,
-        image: [prodImg],
-        description: cleanDesc,
-        sku: product.sku || `ROP-${product.id}`,
-        brand: {
-          "@type": "Brand",
-          name: product.brand || "Ropenix Collections"
-        },
-        offers: {
-          "@type": "Offer",
-          url: canonicalUrl,
-          priceCurrency: product.currency || "KES",
-          price: product.price || 0,
-          priceValidUntil: "2028-12-31",
-          itemCondition: "https://schema.org/NewCondition",
-          availability: product.stock === null || product.stock > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
-          seller: {
-            "@type": "Organization",
-            name: "Ropenix Collections",
-            url: baseUrl
-          }
-        }
-      };
+      const canonicalUrl = `${baseUrl}/store?product=${encodeURIComponent(String(product.id))}`;
+      const ogImageUrl = `${baseUrl}/og-images/products/${encodeURIComponent(String(product.id))}.png?name=${encodeURIComponent(prodName)}&image=${encodeURIComponent(prodImg)}&price=${Number(product.price || 0)}&currency=${encodeURIComponent(String(product.currency || "KES"))}&v=${encodeURIComponent(String(product.updated_at || product.price || ""))}`;
       return {
         title: `${prodName} | Ropenix Collections`,
         description: cleanDesc,
         canonical: canonicalUrl,
-        image: prodImg,
-        schema: productSchema
+        image: ogImageUrl,
+        ogType: "product",
+        schema: buildProductMerchantSchemas(product, canonicalUrl, prodImg, cleanDesc, baseUrl),
+        productMeta: {
+          retailerItemId: String(product.id),
+          priceAmount: Number(product.price || 0).toFixed(2),
+          priceCurrency: String(product.currency || "KES"),
+          availability: product.stock === null || Number(product.stock) > 0 ? "in stock" : "out of stock",
+          condition: "new",
+          brand: String(product.brand || "Ropenix Collections")
+        }
       };
     } else {
       return {
@@ -17364,57 +18354,80 @@ async function resolveSeoMetadata(req) {
       };
     }
   }
-  if (path4.startsWith("/admin") || path4.startsWith("/checkout") || path4.startsWith("/login") || path4.startsWith("/register")) {
+  const noindexPrefixes = [
+    "/admin",
+    "/checkout",
+    "/cart",
+    "/account",
+    "/user",
+    "/login",
+    "/register",
+    "/orders",
+    "/wishlist",
+    "/unsubscribe",
+    "/reset-password",
+    "/styleguide"
+  ];
+  if (noindexPrefixes.some((prefix) => path5 === prefix || path5.startsWith(`${prefix}/`))) {
     return {
-      title: "Portal | Ropenix Collections",
-      description: "Secure client portal and management services.",
-      canonical: `${baseUrl}${path4}`,
+      title: "Account & Portal | Ropenix Collections",
+      description: "Secure client portal and account services.",
+      canonical: `${baseUrl}${path5}`,
       image: defaultImage,
       noindex: true
     };
   }
-  if (path4 === "/store" && req.query.category) {
-    const cat = String(req.query.category).trim();
+  const categorySlugMatch = path5.match(/^\/category\/([^/]+)$/);
+  const rawCategory = req.query.category || (categorySlugMatch ? decodeURIComponent(categorySlugMatch[1]).replace(/-/g, " ") : "");
+  if ((path5 === "/store" || Boolean(categorySlugMatch)) && rawCategory) {
+    const cat = String(rawCategory).trim();
+    const categorySlug = cat.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 100);
+    const ogImageUrl = `${baseUrl}/og-images/categories/${categorySlug}.png?name=${encodeURIComponent(cat)}`;
     return {
-      title: `${cat} Collections | Ropenix Collections`,
-      description: `Explore our curated selection of ${cat} on Ropenix Collections. Master craftsmanship and verified quality.`,
+      title: `${cat} Collection | Ropenix Collections`,
+      description: `Shop our curated ${cat} collection on Ropenix Collections. Authentic craftsmanship and reliable delivery across Kenya.`,
       canonical: `${baseUrl}/store?category=${encodeURIComponent(cat)}`,
-      image: defaultImage
+      image: ogImageUrl
     };
   }
-  switch (path4) {
+  switch (path5) {
     case "/store":
+    case "/products":
+    case "/shop":
+    case "/catalog":
       return {
-        title: "Store & Curated Luxury Collections | Ropenix Collections",
-        description: "Explore Ropenix Collections: bespoke tailoring, luxury apparel, physical tools, and high-utility digital assets in Kenya.",
+        title: "Store & Curated Collections | Ropenix Collections",
+        description: "Browse the Ropenix Collections catalog: luxury fashion, bespoke tailoring, footwear, beauty, accessories, and everyday essentials in Kenya.",
         canonical: `${baseUrl}/store`,
         image: defaultImage
       };
     case "/services":
       return {
         title: "Bespoke Tailoring & Artisan Services | Ropenix Collections",
-        description: "Experience bespoke tailoring, custom garment fabrication, precision measurement fittings, and master styling consultations.",
+        description: "Experience bespoke tailoring, custom garment creation, precision measurement fittings, and styling consultations in Nairobi.",
         canonical: `${baseUrl}/services`,
         image: defaultImage
       };
     case "/blog":
+    case "/blogs":
       return {
-        title: "Style Journal, Fashion Guides & Tailoring Insights | Ropenix Collections",
-        description: "Read sartorial insights, bespoke tailoring care guides, luxury styling advice, and modern African textile heritage.",
+        title: "Style Journal, Tailoring Care & Fashion Guides | Ropenix Collections",
+        description: "Read sartorial insights, bespoke garment care guides, luxury styling advice, and modern African textile heritage.",
         canonical: `${baseUrl}/blog`,
         image: defaultImage
       };
     case "/track":
       return {
         title: "Real-Time Order Tracking & Courier Transit | Ropenix Collections",
-        description: "Track your Ropenix luxury orders with live dispatch updates, courier checkpoints, and estimated delivery times.",
+        description: "Track your Ropenix orders with live dispatch updates, courier checkpoints, and estimated delivery times.",
         canonical: `${baseUrl}/track`,
         image: defaultImage
       };
     case "/contact":
+    case "/about":
       return {
         title: "Contact Us & VIP Customer Concierge | Ropenix Collections",
-        description: "Get in touch with Ropenix concierge for support, bespoke tailoring appointments, and merchant partnership inquiries.",
+        description: "Get in touch with Ropenix concierge for support, bespoke tailoring appointments, and partnership inquiries.",
         canonical: `${baseUrl}/contact`,
         image: defaultImage
       };
@@ -17427,8 +18440,8 @@ async function resolveSeoMetadata(req) {
       };
     default:
       return {
-        title: "Ropenix Collections | Premium eCommerce & Affiliate Marketplace",
-        description: "Explore Ropenix Collections, Kenya's unified luxury eCommerce and affiliate marketplace featuring bespoke tailoring, curated physical products, and verified merchant tracking.",
+        title: "Ropenix Collections | Curated Luxury eCommerce & Bespoke Tailoring in Kenya",
+        description: "Discover everyday favourites chosen just for you at Ropenix Collections. Luxury fashion, bespoke tailoring, beauty, and lifestyle essentials with fast Kenya delivery.",
         canonical: `${baseUrl}/`,
         image: defaultImage
       };
@@ -17481,6 +18494,9 @@ async function renderHtmlWithSeo(rawHtml, req) {
       html = html.replace(/<\/head>/i, `  <link rel="canonical" href="${escapeAttr(meta.canonical)}" />
 </head>`);
     }
+    if (meta.ogType) {
+      html = html.replace(/(<meta\s+property=["']og:type["']\s+content=)[^>]*>/i, `<meta property="og:type" content="${escapeAttr(meta.ogType)}" />`);
+    }
     html = html.replace(/(<meta\s+property=["']og:title["']\s+content=)[^>]*>/i, `<meta property="og:title" content="${escapeAttr(meta.title)}" />`);
     html = html.replace(/(<meta\s+property=["']og:description["']\s+content=)[^>]*>/i, `<meta property="og:description" content="${escapeAttr(meta.description)}" />`);
     html = html.replace(/(<meta\s+property=["']og:url["']\s+content=)[^>]*>/i, `<meta property="og:url" content="${escapeAttr(meta.canonical)}" />`);
@@ -17490,9 +18506,32 @@ async function renderHtmlWithSeo(rawHtml, req) {
     html = html.replace(/(<meta\s+name=["']twitter:description["']\s+content=)[^>]*>/i, `<meta name="twitter:description" content="${escapeAttr(meta.description)}" />`);
     html = html.replace(/(<meta\s+name=["']twitter:url["']\s+content=)[^>]*>/i, `<meta name="twitter:url" content="${escapeAttr(meta.canonical)}" />`);
     html = html.replace(/(<meta\s+name=["']twitter:image["']\s+content=)[^>]*>/i, `<meta name="twitter:image" content="${escapeAttr(meta.image)}" />`);
+    const metaDomainToken = (process.env.META_DOMAIN_VERIFICATION || process.env.VITE_META_DOMAIN_VERIFICATION || "").trim();
+    if (metaDomainToken && !html.includes("facebook-domain-verification")) {
+      html = html.replace(
+        /<head>/i,
+        `<head>
+  <meta name="facebook-domain-verification" content="${escapeAttr(metaDomainToken)}" />`
+      );
+    }
     if (meta.noindex) {
       html = html.replace(/(<meta\s+name=["']robots["']\s+content=)[^>]*>/i, `<meta name="robots" content="noindex, nofollow" />`);
       html = html.replace(/(<meta\s+name=["']googlebot["']\s+content=)[^>]*>/i, `<meta name="googlebot" content="noindex, nofollow" />`);
+      html = html.replace(/(<meta\s+name=["']bingbot["']\s+content=)[^>]*>/i, `<meta name="bingbot" content="noindex, nofollow" />`);
+    }
+    if (meta.productMeta) {
+      const pm = meta.productMeta;
+      const productMetaTags = [
+        `  <meta property="product:retailer_item_id" content="${escapeAttr(pm.retailerItemId)}" />`,
+        `  <meta property="product:price:amount" content="${escapeAttr(pm.priceAmount)}" />`,
+        `  <meta property="product:price:currency" content="${escapeAttr(pm.priceCurrency)}" />`,
+        `  <meta property="product:availability" content="${escapeAttr(pm.availability)}" />`,
+        `  <meta property="product:condition" content="${escapeAttr(pm.condition)}" />`,
+        `  <meta property="product:brand" content="${escapeAttr(pm.brand)}" />`
+      ].join("\n");
+      html = html.replace(/<\/head>/i, `
+${productMetaTags}
+</head>`);
     }
     if (meta.schema) {
       const schemaScript = `
@@ -17503,12 +18542,387 @@ ${JSON.stringify(meta.schema, null, 2)}
 `;
       html = html.replace(/<\/head>/i, `${schemaScript}</head>`);
     }
+    if (!meta.noindex) {
+      try {
+        const cats = await getCachedCategories();
+        const navHtml = buildNavSnapshot(cats);
+        html = html.replace(
+          /(<div\s+id=["']root["'][^>]*>)/i,
+          `$1${navHtml}`
+        );
+      } catch {
+      }
+    }
+    if (!meta.noindex) {
+      const reqPath = req.path.toLowerCase().replace(/\/+$/, "") || "/";
+      let snippetPage = null;
+      if (reqPath === "/" || reqPath === "" || reqPath === "/home") snippetPage = "home";
+      else if (reqPath === "/store" || reqPath === "/products" || reqPath === "/shop") snippetPage = "store";
+      if (snippetPage && !req.query.product && !req.query.category) {
+        try {
+          const snippet = await getProductSnippet(snippetPage);
+          if (snippet) {
+            html = html.replace(
+              /(<div\s+id=["']root["'][^>]*>)/i,
+              `$1${snippet}`
+            );
+          }
+        } catch {
+        }
+      }
+    }
     return { html, status: 200 };
-  } catch (err) {
+  } catch {
     return { html: rawHtml, status: 200 };
   }
 }
-var seo_default = router19;
+var seo_default = router22;
+
+// server/routes/og-images.ts
+var import_express23 = require("express");
+
+// server/services/ogImageGenerator.ts
+var import_sharp = __toESM(require("sharp"), 1);
+var import_path3 = __toESM(require("path"), 1);
+var import_fs3 = __toESM(require("fs"), 1);
+var OG_IMAGE_CONFIG = {
+  width: 1200,
+  height: 630,
+  aspectRatio: 1.91
+};
+var CACHE_DIR = import_path3.default.join(process.cwd(), "public", "og-cache");
+function initOGCacheDir() {
+  try {
+    if (!import_fs3.default.existsSync(CACHE_DIR)) {
+      import_fs3.default.mkdirSync(CACHE_DIR, { recursive: true });
+    }
+  } catch (err) {
+    console.warn("[OG Image Generator] Failed to create cache directory:", err);
+  }
+}
+function escapeSvgText(text) {
+  return String(text || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+}
+function wrapTextLines(text, maxCharsPerLine, maxLines) {
+  const words = String(text || "").trim().split(/\s+/).filter(Boolean);
+  const lines = [];
+  let current = "";
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (candidate.length > maxCharsPerLine && current) {
+      lines.push(current);
+      current = word;
+      if (lines.length >= maxLines) break;
+    } else {
+      current = candidate;
+    }
+  }
+  if (current && lines.length < maxLines) {
+    lines.push(current);
+  }
+  if (words.length > 0 && lines.length === maxLines) {
+    const last = lines[maxLines - 1];
+    if (last.length > maxCharsPerLine - 3) {
+      lines[maxLines - 1] = `${last.slice(0, maxCharsPerLine - 3).trim()}...`;
+    }
+  }
+  return lines;
+}
+async function downloadImage(url) {
+  if (!url || typeof url !== "string") return null;
+  try {
+    if (url.startsWith("/uploads/") || url.includes("://ropenix.co.ke/uploads/")) {
+      const filename = import_path3.default.basename(url.split("?")[0]);
+      const uploadsDir = process.env.UPLOADS_DIR && import_path3.default.isAbsolute(process.env.UPLOADS_DIR) ? process.env.UPLOADS_DIR : import_path3.default.resolve(process.cwd(), "public", "uploads");
+      const localPath = import_path3.default.join(uploadsDir, filename);
+      if (import_fs3.default.existsSync(localPath)) {
+        return await import_fs3.default.promises.readFile(localPath);
+      }
+    }
+    const urlObj = new URL(url);
+    if (!["http:", "https:"].includes(urlObj.protocol)) return null;
+    const hostname = urlObj.hostname;
+    if (hostname === "localhost" || hostname === "127.0.0.1" || hostname.startsWith("192.168") || hostname.startsWith("10.")) {
+      return null;
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5e3);
+    try {
+      const response = await fetch(url, {
+        signal: controller.signal,
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; RopenixOGBot/1.0)" }
+      });
+      if (!response.ok) return null;
+      const buf = await response.arrayBuffer();
+      if (buf.byteLength > 5 * 1024 * 1024) return null;
+      return Buffer.from(buf);
+    } finally {
+      clearTimeout(timeout);
+    }
+  } catch {
+    return null;
+  }
+}
+async function generateHomepageOGImage() {
+  const svg = `
+  <svg width="1200" height="630" viewBox="0 0 1200 630" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#FAF8F5"/>
+        <stop offset="100%" stop-color="#F1EDE6"/>
+      </linearGradient>
+    </defs>
+    <rect width="1200" height="630" fill="url(#bg)"/>
+    <rect x="0" y="0" width="14" height="630" fill="#B4572F"/>
+    <circle cx="130" cy="130" r="44" fill="#1C1917"/>
+    <text x="130" y="143" text-anchor="middle" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="38" font-weight="600">R</text>
+    <text x="86" y="255" fill="#1C1917" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="68" font-weight="600">Ropenix Collections</text>
+    <text x="86" y="320" fill="#6E675F" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="28">Curated Luxury Fashion, Bespoke Tailoring &amp; Lifestyle</text>
+    <text x="86" y="405" fill="#1C1917" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="24">\u2022 Bespoke Tailoring   \u2022 Verified Delivery Across Kenya   \u2022 M-Pesa &amp; Card</text>
+    <rect x="0" y="558" width="1200" height="72" fill="#1C1917"/>
+    <text x="600" y="603" text-anchor="middle" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="24" letter-spacing="2">ROPENIX.CO.KE</text>
+  </svg>`;
+  return await (0, import_sharp.default)(Buffer.from(svg)).png().toBuffer();
+}
+async function generateProductOGImage(productName, productImage, price, currency) {
+  const titleLines = wrapTextLines(productName || "Curated Product", 24, 3);
+  const priceText = price !== void 0 && !isNaN(Number(price)) ? `${currency || "KES"} ${Number(price).toLocaleString()}` : "";
+  const titleSvg = titleLines.map((line, idx) => `<text x="590" y="${155 + idx * 54}" fill="#1C1917" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="42" font-weight="600">${escapeSvgText(line)}</text>`).join("\n");
+  const overlaySvg = `
+  <svg width="1200" height="630" viewBox="0 0 1200 630" xmlns="http://www.w3.org/2000/svg">
+    <rect width="1200" height="630" fill="#FFFFFF"/>
+    <rect x="36" y="36" width="490" height="558" rx="18" fill="#F8FAFC" stroke="#E5E7EB" stroke-width="2"/>
+    <rect x="590" y="72" width="160" height="32" rx="16" fill="#F9EFEA"/>
+    <text x="670" y="93" text-anchor="middle" fill="#B4572F" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="14" font-weight="600">ROPENIX STORE</text>
+    ${titleSvg}
+    <text x="590" y="365" fill="#6E675F" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="22">Authentic Quality \u2022 Fast Delivery Across Kenya</text>
+    ${priceText ? `<text x="590" y="445" fill="#B4572F" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="44" font-weight="700">${escapeSvgText(priceText)}</text>` : ""}
+    <rect x="590" y="505" width="230" height="58" rx="10" fill="#1C1917"/>
+    <text x="705" y="542" text-anchor="middle" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="20" font-weight="600">SHOP NOW</text>
+    <text x="1150" y="542" text-anchor="end" fill="#6E675F" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="18">ropenix.co.ke</text>
+  </svg>`;
+  const baseImage = (0, import_sharp.default)(Buffer.from(overlaySvg));
+  if (productImage) {
+    const rawBuf = await downloadImage(productImage);
+    if (rawBuf) {
+      try {
+        const fittedPhoto = await (0, import_sharp.default)(rawBuf).rotate().resize(458, 526, {
+          fit: "contain",
+          background: { r: 248, g: 250, b: 252, alpha: 1 }
+        }).png().toBuffer();
+        return await baseImage.composite([{ input: fittedPhoto, top: 52, left: 52 }]).png().toBuffer();
+      } catch (err) {
+        console.warn("[OG Image Generator] Product photo composite notice:", err);
+      }
+    }
+  }
+  return await baseImage.png().toBuffer();
+}
+async function generateCategoryOGImage(categoryName, _categoryImage) {
+  const safeName = escapeSvgText(categoryName || "Curated Collection");
+  const svg = `
+  <svg width="1200" height="630" viewBox="0 0 1200 630" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="catbg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#1C1917"/>
+        <stop offset="100%" stop-color="#3B2B23"/>
+      </linearGradient>
+    </defs>
+    <rect width="1200" height="630" fill="url(#catbg)"/>
+    <rect x="0" y="0" width="1200" height="10" fill="#B4572F"/>
+    <text x="600" y="210" text-anchor="middle" fill="#D98A63" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="22" letter-spacing="4">ROPENIX COLLECTIONS</text>
+    <text x="600" y="315" text-anchor="middle" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="68" font-weight="600">${safeName}</text>
+    <text x="600" y="385" text-anchor="middle" fill="#D6D3D1" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="26">Curated Collection \u2022 Kenya Delivery &amp; M-Pesa Checkout</text>
+    <rect x="480" y="460" width="240" height="60" rx="30" fill="#B4572F"/>
+    <text x="600" y="498" text-anchor="middle" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="20" font-weight="600">EXPLORE COLLECTION</text>
+  </svg>`;
+  return await (0, import_sharp.default)(Buffer.from(svg)).png().toBuffer();
+}
+async function generateSearchOGImage(query) {
+  const safeQuery = escapeSvgText(query || "Search Results");
+  const svg = `
+  <svg width="1200" height="630" viewBox="0 0 1200 630" xmlns="http://www.w3.org/2000/svg">
+    <rect width="1200" height="630" fill="#F8FAFC"/>
+    <rect width="1200" height="100" fill="#1C1917"/>
+    <text x="60" y="62" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="30" font-weight="600">Ropenix Store Search</text>
+    <text x="600" y="295" text-anchor="middle" fill="#1C1917" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="54" font-weight="600">"${safeQuery}"</text>
+    <text x="600" y="370" text-anchor="middle" fill="#6E675F" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="24">Explore matching items on Ropenix Collections</text>
+    <rect x="480" y="455" width="240" height="58" rx="10" fill="#B4572F"/>
+    <text x="600" y="492" text-anchor="middle" fill="#FFFFFF" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="20" font-weight="600">VIEW RESULTS</text>
+  </svg>`;
+  return await (0, import_sharp.default)(Buffer.from(svg)).png().toBuffer();
+}
+function getCacheKey(type, identifier) {
+  const sanitized = identifier.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 120);
+  return `og-${type}-${sanitized}.png`;
+}
+function getCachePath(type, identifier) {
+  return import_path3.default.join(CACHE_DIR, getCacheKey(type, identifier));
+}
+async function getCachedOGImage(type, identifier) {
+  try {
+    const cachePath = getCachePath(type, identifier);
+    if (import_fs3.default.existsSync(cachePath)) {
+      const stats = await import_fs3.default.promises.stat(cachePath);
+      const cacheAge = Date.now() - stats.mtimeMs;
+      if (cacheAge < 24 * 60 * 60 * 1e3) {
+        return await import_fs3.default.promises.readFile(cachePath);
+      }
+      try {
+        await import_fs3.default.promises.unlink(cachePath);
+      } catch {
+      }
+    }
+  } catch (err) {
+    console.warn("[OG Image Generator] Cache read error:", err);
+  }
+  return null;
+}
+async function setCachedOGImage(type, identifier, imageBuffer) {
+  try {
+    const cachePath = getCachePath(type, identifier);
+    await import_fs3.default.promises.writeFile(cachePath, imageBuffer);
+  } catch (err) {
+    console.warn("[OG Image Generator] Cache write error:", err);
+  }
+}
+
+// server/routes/og-images.ts
+init_mysql_db();
+var router23 = (0, import_express23.Router)();
+initOGCacheDir();
+function setOGImageHeaders(res) {
+  res.set({
+    "Content-Type": "image/png",
+    "Cache-Control": "public, max-age=86400, immutable",
+    // 24 hours
+    "ETag": `"og-${Date.now()}"`
+  });
+}
+function escapeSlug(slug) {
+  return slug.toLowerCase().replace(/[^a-z0-9-]/g, "").replace(/-+/g, "-").replace(/^-+|-+$/g, "").slice(0, 100);
+}
+router23.get("/home.png", async (_req, res) => {
+  try {
+    setOGImageHeaders(res);
+    const cached = await getCachedOGImage("home", "homepage");
+    if (cached) {
+      return res.send(cached);
+    }
+    const image = await generateHomepageOGImage();
+    await setCachedOGImage("home", "homepage", image);
+    res.send(image);
+  } catch (err) {
+    console.error("[OG Image Routes] Error generating homepage OG image:", err);
+    res.status(500).json({ error: "Failed to generate OG image" });
+  }
+});
+router23.get("/products/:productId.png", async (req, res) => {
+  try {
+    setOGImageHeaders(res);
+    const { productId } = req.params;
+    const versionSuffix = req.query.v || req.query.price || "";
+    const sanitizedId = escapeSlug(`${productId}${versionSuffix ? `-${String(versionSuffix)}` : ""}`);
+    const cached = await getCachedOGImage("product", sanitizedId);
+    if (cached) {
+      return res.send(cached);
+    }
+    let productName = req.query.name ? String(req.query.name) : "Product";
+    let productImage = req.query.image ? String(req.query.image) : null;
+    let price = req.query.price ? parseFloat(String(req.query.price)) : void 0;
+    const currency = req.query.currency ? String(req.query.currency) : "KES";
+    if (!req.query.name || !req.query.image) {
+      try {
+        const products = await loadProductsCache();
+        const activeProducts = Array.isArray(products) ? products.filter((p) => p.status !== "Draft" && !p.isHidden && !p.isArchived) : [];
+        const product = activeProducts.find(
+          (p) => String(p.id) === productId || String(p.sku).toLowerCase() === productId.toLowerCase()
+        );
+        if (product) {
+          productName = String(product.name || product.title || productName);
+          productImage = String(product.imageUrl || product.image_url || product.image || productImage);
+          if (product.price && !req.query.price) {
+            price = product.price;
+          }
+        }
+      } catch (err) {
+        console.warn("[OG Image Routes] Error loading product data:", err);
+      }
+    }
+    const image = await generateProductOGImage(productName, productImage, price, currency);
+    await setCachedOGImage("product", sanitizedId, image);
+    res.send(image);
+  } catch (err) {
+    console.error("[OG Image Routes] Error generating product OG image:", err);
+    res.status(500).json({ error: "Failed to generate product OG image" });
+  }
+});
+router23.get("/categories/:categorySlug.png", async (req, res) => {
+  try {
+    setOGImageHeaders(res);
+    const { categorySlug } = req.params;
+    const sanitizedSlug = escapeSlug(categorySlug);
+    const cached = await getCachedOGImage("category", sanitizedSlug);
+    if (cached) {
+      return res.send(cached);
+    }
+    let categoryName = req.query.name ? String(req.query.name) : categorySlug;
+    let categoryImage = req.query.image ? String(req.query.image) : null;
+    if (!req.query.name || !req.query.image) {
+      try {
+        const categories = await getMysqlCategories();
+        const category = Array.isArray(categories) ? categories.find(
+          (c) => c.slug === categorySlug || c.slug === sanitizedSlug || c.name.toLowerCase() === categorySlug.toLowerCase()
+        ) : null;
+        if (category) {
+          categoryName = category.name || categoryName;
+          categoryImage = category.imageUrl || category.image_url || category.image || categoryImage;
+        }
+      } catch (err) {
+        console.warn("[OG Image Routes] Error loading category data:", err);
+      }
+    }
+    const image = await generateCategoryOGImage(categoryName, categoryImage);
+    await setCachedOGImage("category", sanitizedSlug, image);
+    res.send(image);
+  } catch (err) {
+    console.error("[OG Image Routes] Error generating category OG image:", err);
+    res.status(500).json({ error: "Failed to generate category OG image" });
+  }
+});
+router23.get("/search.png", async (req, res) => {
+  try {
+    setOGImageHeaders(res);
+    const query = req.query.q ? String(req.query.q).slice(0, 100) : "Search Results";
+    const sanitizedQuery = escapeSlug(query);
+    const cached = await getCachedOGImage("search", sanitizedQuery);
+    if (cached) {
+      return res.send(cached);
+    }
+    const image = await generateSearchOGImage(query);
+    await setCachedOGImage("search", sanitizedQuery, image);
+    res.send(image);
+  } catch (err) {
+    console.error("[OG Image Routes] Error generating search OG image:", err);
+    res.status(500).json({ error: "Failed to generate search OG image" });
+  }
+});
+router23.get("/cache-info.json", async (_req, res) => {
+  try {
+    res.json({
+      cacheDir: "/public/og-cache",
+      maxAge: "24 hours",
+      imageFormat: "PNG",
+      dimensions: `${OG_IMAGE_CONFIG.width}x${OG_IMAGE_CONFIG.height}`,
+      aspectRatio: OG_IMAGE_CONFIG.aspectRatio,
+      generated: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  } catch (err) {
+    console.error("[OG Image Routes] Error getting cache info:", err);
+    res.status(500).json({ error: "Failed to get cache info" });
+  }
+});
+var og_images_default = router23;
 
 // server/index.ts
 var import_meta = {};
@@ -17516,7 +18930,7 @@ var getAppDirname = () => {
   try {
     if (typeof __dirname !== "undefined") return __dirname;
     if (typeof import_meta !== "undefined" && import_meta.url) {
-      return import_path3.default.dirname((0, import_url.fileURLToPath)(import_meta.url));
+      return import_path4.default.dirname((0, import_url.fileURLToPath)(import_meta.url));
     }
   } catch (_) {
   }
@@ -17533,7 +18947,7 @@ if (!process.env.NODE_ENV) {
 if (!process.env.EMAIL_DEV_MODE && process.env.NODE_ENV === "production") {
   process.env.EMAIL_DEV_MODE = "false";
 }
-var app = (0, import_express20.default)();
+var app = (0, import_express24.default)();
 var rawPort = process.env.PORT;
 var isNumericPort = rawPort && !isNaN(Number(rawPort));
 var PORT = isNumericPort ? Number(rawPort) : rawPort || 3e3;
@@ -17570,6 +18984,18 @@ app.use((_req, res, next) => {
   res.setHeader("Content-Security-Policy", cspDirectives.join("; "));
   next();
 });
+var REDIRECT_SKIP_PREFIXES = ["/api", "/uploads", "/assets", "/og-images"];
+app.use((req, res, next) => {
+  const url = req.path;
+  const qs = req.query && Object.keys(req.query).length ? "?" + new URLSearchParams(req.query).toString() : "";
+  if (url === "/home" || url === "/home/") {
+    return res.redirect(301, "/" + qs);
+  }
+  if (url.length > 1 && url.endsWith("/") && !REDIRECT_SKIP_PREFIXES.some((p) => url.startsWith(p))) {
+    return res.redirect(301, url.slice(0, -1) + qs);
+  }
+  next();
+});
 app.get(["/health", "/api/health"], async (_req, res) => {
   try {
     const dbStatus = await getDbStatus();
@@ -17599,18 +19025,39 @@ app.get(["/health", "/api/health"], async (_req, res) => {
     });
   }
 });
-app.use(import_express20.default.json({ limit: "50mb" }));
-app.use(import_express20.default.urlencoded({ limit: "50mb", extended: true }));
-var uploadsStaticDir = import_path3.default.resolve(process.cwd(), "public", "uploads");
-var uploadsCacheDir = import_path3.default.join(uploadsStaticDir, ".cache");
+app.use(import_express24.default.json({ limit: "50mb" }));
+app.use(import_express24.default.urlencoded({ limit: "50mb", extended: true }));
+var uploadsStaticDir = (() => {
+  const envPath = process.env.UPLOADS_DIR;
+  if (envPath && import_path4.default.isAbsolute(envPath)) {
+    console.log("[Image Server] Using persistent uploads directory from env:", envPath);
+    return envPath;
+  }
+  const defaultPath = import_path4.default.resolve(process.cwd(), "public", "uploads");
+  console.log("[Image Server] Using default uploads directory:", defaultPath);
+  return defaultPath;
+})();
+var uploadsCacheDir = (() => {
+  const envPath = process.env.UPLOADS_CACHE_DIR;
+  if (envPath) {
+    console.log("[Image Server] Using cache directory from env:", envPath);
+    return envPath;
+  }
+  const defaultPath = import_path4.default.join(uploadsStaticDir, ".cache");
+  console.log("[Image Server] Using default cache directory:", defaultPath);
+  return defaultPath;
+})();
 try {
-  if (!import_fs3.default.existsSync(uploadsStaticDir)) {
-    import_fs3.default.mkdirSync(uploadsStaticDir, { recursive: true });
+  if (!import_fs4.default.existsSync(uploadsStaticDir)) {
+    import_fs4.default.mkdirSync(uploadsStaticDir, { recursive: true });
+    console.log("[Image Server] Created uploads directory:", uploadsStaticDir);
   }
-  if (!import_fs3.default.existsSync(uploadsCacheDir)) {
-    import_fs3.default.mkdirSync(uploadsCacheDir, { recursive: true });
+  if (!import_fs4.default.existsSync(uploadsCacheDir)) {
+    import_fs4.default.mkdirSync(uploadsCacheDir, { recursive: true });
+    console.log("[Image Server] Created cache directory:", uploadsCacheDir);
   }
-} catch (_) {
+} catch (err) {
+  console.warn("[Image Server] Error creating directories:", err);
 }
 var sharpInstance = null;
 try {
@@ -17623,14 +19070,14 @@ app.get("/uploads/:filename", async (req, res, next) => {
   if (!filename || filename.includes("..") || filename.includes("/") || filename.includes("\\")) {
     return next();
   }
-  const parsed = import_path3.default.parse(filename);
-  let origPath = import_path3.default.join(uploadsStaticDir, filename);
-  if (!import_fs3.default.existsSync(origPath)) {
+  const parsed = import_path4.default.parse(filename);
+  let origPath = import_path4.default.join(uploadsStaticDir, filename);
+  if (!import_fs4.default.existsSync(origPath)) {
     const altExts = [".webp", ".jpg", ".jpeg", ".png"];
     let foundAlt = false;
     for (const ext of altExts) {
-      const altCandidate = import_path3.default.join(uploadsStaticDir, `${parsed.name}${ext}`);
-      if (import_fs3.default.existsSync(altCandidate)) {
+      const altCandidate = import_path4.default.join(uploadsStaticDir, `${parsed.name}${ext}`);
+      if (import_fs4.default.existsSync(altCandidate)) {
         origPath = altCandidate;
         foundAlt = true;
         break;
@@ -17640,23 +19087,21 @@ app.get("/uploads/:filename", async (req, res, next) => {
       return next();
     }
   }
-  if (/\.(png|jpe?g)$/i.test(filename)) {
-    const webpCompanion = import_path3.default.join(uploadsStaticDir, `${parsed.name}.webp`);
-    if (import_fs3.default.existsSync(webpCompanion)) {
-      res.setHeader("Content-Type", "image/webp");
-      res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-      return res.sendFile(webpCompanion);
-    }
-  }
-  if (origPath.endsWith(".webp")) {
-    res.setHeader("Content-Type", "image/webp");
-    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-    return res.sendFile(origPath);
-  }
   const rawW = req.query.w;
   const rawQ = req.query.q;
   const rawF = req.query.f;
   if (!rawW && !rawQ && !rawF) {
+    if (/\.(png|jpe?g)$/i.test(filename)) {
+      const webpCompanion = import_path4.default.join(uploadsStaticDir, `${parsed.name}.webp`);
+      if (import_fs4.default.existsSync(webpCompanion)) {
+        res.setHeader("Content-Type", "image/webp");
+        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        return res.sendFile(webpCompanion);
+      }
+    }
+    if (origPath.endsWith(".webp")) {
+      res.setHeader("Content-Type", "image/webp");
+    }
     res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
     return res.sendFile(origPath);
   }
@@ -17669,8 +19114,8 @@ app.get("/uploads/:filename", async (req, res, next) => {
     const targetQ = rawQ ? Math.max(40, Math.min(95, parseInt(rawQ, 10) || 80)) : 80;
     const targetFormat = rawF === "png" ? "png" : rawF === "jpg" || rawF === "jpeg" ? "jpeg" : "webp";
     const cacheKey = `${parsed.name}_w${targetW || "orig"}_q${targetQ}.${targetFormat}`;
-    const cachedFilePath = import_path3.default.join(uploadsCacheDir, cacheKey);
-    if (import_fs3.default.existsSync(cachedFilePath)) {
+    const cachedFilePath = import_path4.default.join(uploadsCacheDir, cacheKey);
+    if (import_fs4.default.existsSync(cachedFilePath)) {
       res.setHeader("Content-Type", `image/${targetFormat}`);
       res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
       res.setHeader("Vary", "Accept, Width");
@@ -17691,7 +19136,7 @@ app.get("/uploads/:filename", async (req, res, next) => {
       pipeline = pipeline.jpeg({ quality: targetQ, mozjpeg: true });
     }
     const outputBuffer = await pipeline.toBuffer();
-    import_fs3.default.promises.writeFile(cachedFilePath, outputBuffer).catch(() => {
+    import_fs4.default.promises.writeFile(cachedFilePath, outputBuffer).catch(() => {
     });
     res.setHeader("Content-Type", `image/${targetFormat}`);
     res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
@@ -17703,13 +19148,13 @@ app.get("/uploads/:filename", async (req, res, next) => {
     return res.sendFile(origPath);
   }
 });
-app.use("/uploads", import_express20.default.static(uploadsStaticDir, { maxAge: "365d", immutable: true }));
+app.use("/uploads", import_express24.default.static(uploadsStaticDir, { maxAge: "365d", immutable: true }));
 app.use("/auth", auth_default);
 app.use("/api/auth", auth_default);
 app.use("/api/users", users_default);
 app.use("/api/products", products_default);
 app.use("/api/categories", categories_default);
-app.use("/api/inventory", products_default);
+app.use("/api/inventory", inventory_default);
 app.use("/api/orders", orders_default);
 app.use("/api/admin/refunds", orders_default);
 app.use("/api/suppliers", suppliers_default);
@@ -17732,9 +19177,24 @@ app.use("/api/admin/email", emailDiagnostics_default);
 app.use("/api/upload", upload_default);
 app.use("/api/newsletter", newsletter_default);
 app.post(["/api/contact", "/api/contact/"], handleContactForm);
+app.use("/api/analytics", analytics_default);
 app.use("/api", system_default);
 app.use("/feeds", feeds_default);
 app.use("/api/feeds", feeds_default);
+app.get("/meta-catalog.xml", (req, res, next) => {
+  req.url = "/meta.xml";
+  feeds_default(req, res, next);
+});
+app.get("/meta-catalog.csv", (req, res, next) => {
+  req.url = "/meta.csv";
+  feeds_default(req, res, next);
+});
+app.get("/meta-catalog.tsv", (req, res, next) => {
+  req.url = "/meta.tsv";
+  feeds_default(req, res, next);
+});
+app.use("/", sitemap_default);
+app.use("/og-images", og_images_default);
 app.use("/", seo_default);
 app.use(errorHandler);
 async function startServer() {
@@ -17755,29 +19215,29 @@ async function startServer() {
   });
   const resolveDistPath = () => {
     const candidates = [
-      import_path3.default.resolve(appDir, "dist"),
-      import_path3.default.resolve(process.cwd(), "dist"),
-      import_path3.default.resolve(appDir, "..", "dist"),
-      import_path3.default.resolve(appDir),
-      import_path3.default.resolve(process.cwd())
+      import_path4.default.resolve(appDir, "dist"),
+      import_path4.default.resolve(process.cwd(), "dist"),
+      import_path4.default.resolve(appDir, "..", "dist"),
+      import_path4.default.resolve(appDir),
+      import_path4.default.resolve(process.cwd())
     ];
     for (const candidate of candidates) {
-      if (import_fs3.default.existsSync(import_path3.default.join(candidate, "index.html")) && import_fs3.default.existsSync(import_path3.default.join(candidate, "assets"))) {
+      if (import_fs4.default.existsSync(import_path4.default.join(candidate, "index.html")) && import_fs4.default.existsSync(import_path4.default.join(candidate, "assets"))) {
         return candidate;
       }
     }
-    if (import_fs3.default.existsSync(import_path3.default.resolve(process.cwd(), "dist", "index.html"))) {
-      return import_path3.default.resolve(process.cwd(), "dist");
+    if (import_fs4.default.existsSync(import_path4.default.resolve(process.cwd(), "dist", "index.html"))) {
+      return import_path4.default.resolve(process.cwd(), "dist");
     }
-    return import_path3.default.resolve(process.cwd(), "dist");
+    return import_path4.default.resolve(process.cwd(), "dist");
   };
   const serveStaticProductionAssets = () => {
     const distPath = resolveDistPath();
-    const assetsPath = import_path3.default.join(distPath, "assets");
-    if (import_fs3.default.existsSync(assetsPath)) {
+    const assetsPath = import_path4.default.join(distPath, "assets");
+    if (import_fs4.default.existsSync(assetsPath)) {
       app.use(
         "/assets",
-        import_express20.default.static(assetsPath, {
+        import_express24.default.static(assetsPath, {
           maxAge: "1y",
           immutable: true,
           setHeaders: (res, filePath) => {
@@ -17791,7 +19251,7 @@ async function startServer() {
       );
     }
     app.use(
-      import_express20.default.static(distPath, {
+      import_express24.default.static(distPath, {
         maxAge: "1h",
         setHeaders: (res, filePath) => {
           if (filePath.endsWith(".webmanifest")) {
@@ -17806,10 +19266,10 @@ async function startServer() {
     );
     app.get("*", async (req, res) => {
       res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-      const indexPath = import_path3.default.join(distPath, "index.html");
-      if (import_fs3.default.existsSync(indexPath)) {
+      const indexPath = import_path4.default.join(distPath, "index.html");
+      if (import_fs4.default.existsSync(indexPath)) {
         try {
-          const rawHtml = await import_fs3.default.promises.readFile(indexPath, "utf-8");
+          const rawHtml = await import_fs4.default.promises.readFile(indexPath, "utf-8");
           const { html, status } = await renderHtmlWithSeo(rawHtml, req);
           res.status(status).setHeader("Content-Type", "text/html; charset=utf-8").send(html);
         } catch (_) {
@@ -17843,9 +19303,9 @@ async function startServer() {
       app.use(async (req, res, next) => {
         if (req.method === "GET" && !req.path.startsWith("/api") && !req.path.startsWith("/@") && !req.path.includes(".") && (req.headers.accept?.includes("text/html") || req.headers.accept === "*/*")) {
           try {
-            const templatePath = import_path3.default.resolve(process.cwd(), "index.html");
-            if (import_fs3.default.existsSync(templatePath)) {
-              let template = await import_fs3.default.promises.readFile(templatePath, "utf-8");
+            const templatePath = import_path4.default.resolve(process.cwd(), "index.html");
+            if (import_fs4.default.existsSync(templatePath)) {
+              let template = await import_fs4.default.promises.readFile(templatePath, "utf-8");
               template = await viteInstance.transformIndexHtml(req.originalUrl || req.url, template);
               const { html, status } = await renderHtmlWithSeo(template, req);
               return res.status(status).setHeader("Content-Type", "text/html; charset=utf-8").send(html);
@@ -17981,10 +19441,48 @@ var server_default2 = server_default;
  * @license
  * SPDX-License-Identifier: Apache-2.0
  * 
+ * Server Product Utilities & Helpers
+ */
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ * 
+ * Product In-Memory Caching and Normalization Service
+ */
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ * 
+ * Categories Management Router
+ */
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ * 
+ * Inventory Management Router
+ */
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ * 
+ * Primary Products Router
+ */
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ * 
  * Order Status Workflow Engine for MySQL
  * Strict Payment Lifecycles: M-Pesa (Prepaid) vs Cash on Delivery (COD)
  * Handles Transitions, Validation, MySQL Transactions, Audit History,
  * Conditional Refund Claims, and Inventory Restocking.
+ */
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Meta Conversions API (CAPI) Server-Side Event Dispatcher
+ * Sends deduplicated server-side conversion events to Graph API v21.0
+ * with SHA-256 hashed customer PII, fbp/fbc browser cookies, IP, and User-Agent.
  */
 /**
  * @license
@@ -18021,10 +19519,42 @@ var server_default2 = server_default;
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
+ *
+ * First-party Analytics & Meta CAPI Bridge Route
+ * Mirrors browser Meta Pixel events server-side with matching event_id
+ * for reliable conversion attribution despite ad blockers & iOS ITP.
+ */
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ *
  * Dynamic Product Catalog Feeds
  * Supports Meta (Facebook & Instagram Shopping / Advantage+ Catalog Ads)
  * and Google Merchant Center (RSS 2.0 / XML, CSV, and TSV formats).
+ */
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ * 
+ * Dynamic XML Sitemap Generator
+ * Conforms strictly to sitemaps.org protocol & Google Search Console specifications.
+ * Queries MySQL directly, extracts absolute image metadata, parses real updated_at timestamps,
+ * and maintains a 1-hour in-memory cache to preserve database resources.
+ */
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Open Graph Image Generation System (100% Pure Sharp + SVG Compositing)
+ * Zero dependency on native `canvas` libraries, ensuring reliable execution
+ * on cPanel / Phusion Passenger / Linux / Windows hosts.
+ */
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ * 
+ * Open Graph Image Routes
+ * Serves dynamically generated OG images for social media sharing
  */
 /**
  * @license

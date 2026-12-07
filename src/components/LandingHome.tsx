@@ -28,6 +28,7 @@ import {
 } from '../utils/imageUtils';
 import { HeroBannerSlider } from './HeroBannerSlider';
 import BestSellersNewArrivalsCarousel from './BestSellersNewArrivalsCarousel';
+import FeaturedProductsSection from './FeaturedProductsSection';
 import DailyOffersSection from './DailyOffersSection';
 import BestSellingByCategory from './BestSellingByCategory';
 import SaleProducts from './SaleProducts';
@@ -521,6 +522,19 @@ export default function LandingHome({
         </Container>
       </Section>
 
+      {/* 4B. ADMIN-FEATURED PRODUCTS SHOWCASE (Placed immediately after Weekly Curation / Trending & New In) */}
+      <FeaturedProductsSection
+        products={featuredProducts}
+        onProductClick={onProductClick}
+        setCurrentTab={setCurrentTab}
+        currency={currency}
+        onAddToCart={onAddToCart}
+        cart={cart}
+        wishlist={wishlist}
+        onToggleWishlist={onToggleWishlist}
+        onViewCart={() => setCurrentTab('checkout')}
+      />
+
       {/* 5. INTERACTIVE LOOKBOOK & EDITORIAL CAMPAIGN BANNER */}
       {lookbookProducts.length > 0 && activeLookbookProduct && (
         <Section spacing="lg" tone="subtle" bordered="both">
@@ -578,11 +592,10 @@ export default function LandingHome({
                 <div className="space-y-3">
                   <Badge variant="accentSoft">The Seasonal Lookbook</Badge>
                   <Heading level="h2">
-                    Minimalist Form &amp; Everyday Utility
+                    Discover everyday favourites chosen just for you.
                   </Heading>
                   <Text variant="body" tone="muted" weight="light">
-                    Curated essentials crafted with timeless materials and understated
-                    elegance to elevate everyday living.
+                    Simple, stylish, and made to fit your lifestyle.
                   </Text>
                 </div>
 

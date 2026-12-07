@@ -111,6 +111,13 @@ async function run() {
 
   // Copy dist
   copyRecursive(path.join(ROOT_DIR, 'dist'), path.join(nodeDir, 'dist'));
+  // Also copy server.cjs to root of nodeDir for setups pointing directly to server.cjs
+  if (fs.existsSync(path.join(ROOT_DIR, 'dist', 'server.cjs'))) {
+    fs.copyFileSync(path.join(ROOT_DIR, 'dist', 'server.cjs'), path.join(nodeDir, 'server.cjs'));
+  }
+  if (fs.existsSync(path.join(ROOT_DIR, 'dist', 'server.cjs.map'))) {
+    fs.copyFileSync(path.join(ROOT_DIR, 'dist', 'server.cjs.map'), path.join(nodeDir, 'server.cjs.map'));
+  }
   // Copy public
   copyRecursive(path.join(ROOT_DIR, 'public'), path.join(nodeDir, 'public'));
   // Copy app.cjs (cPanel Passenger startup file)

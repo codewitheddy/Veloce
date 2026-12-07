@@ -6,6 +6,63 @@
 import React, { useState } from 'react';
 import { BookOpen, User, Calendar, ArrowLeft, Heart, Sparkles, Share2 } from 'lucide-react';
 import { BlogPost } from '../types';
+import { useSEO } from '../hooks/useSEO';
+
+function BlogPostSEO({ post }: { post: BlogPost }) {
+  const canonicalUrl = `https://ropenix.co.ke/blog?blog=${encodeURIComponent(String(post.id))}`;
+  const cleanExcerpt = (post.excerpt || post.content || '')
+    .replace(/<[^>]*>?/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+
+  useSEO({
+    title: `${post.title} | Ropenix Journal`,
+    description: cleanExcerpt || `Read "${post.title}" on the Ropenix Collections Style Journal.`,
+    keywords: `${post.category}, ${post.title}, Ropenix Collections, Kenya fashion journal`,
+    canonicalUrl,
+    ogType: 'article',
+    ogImage: post.imageUrl || undefined,
+    ogImageAlt: post.title,
+    jsonLd: [
+      {
+        '@context': 'https://schema.org',
+        '@type': 'BlogPosting',
+        headline: post.title,
+        description: cleanExcerpt,
+        image: post.imageUrl ? [post.imageUrl] : undefined,
+        datePublished: post.date,
+        author: {
+          '@type': 'Person',
+          name: post.author || 'Ropenix Editorial',
+        },
+        publisher: {
+          '@type': 'Organization',
+          name: 'Ropenix Collections',
+          logo: {
+            '@type': 'ImageObject',
+            url: 'https://ropenix.co.ke/logo.png',
+          },
+        },
+        mainEntityOfPage: {
+          '@type': 'WebPage',
+          '@id': canonicalUrl,
+        },
+      },
+      {
+        '@context': 'https://schema.org',
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: 'https://ropenix.co.ke/' },
+          { '@type': 'ListItem', position: 2, name: 'Journal', item: 'https://ropenix.co.ke/blog' },
+          { '@type': 'ListItem', position: 3, name: post.title, item: canonicalUrl },
+        ],
+      },
+    ],
+  });
+
+  return null;
+}
 
 interface BlogPanelProps {
   blogs: BlogPost[];
@@ -62,6 +119,7 @@ export default function BlogPanel({ blogs }: BlogPanelProps) {
   if (selectedBlog) {
     return (
       <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
+        <BlogPostSEO post={selectedBlog} />
         <button
           onClick={() => setSelectedBlog(null)}
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors uppercase font-display mb-6 cursor-pointer"
@@ -106,11 +164,10 @@ export default function BlogPanel({ blogs }: BlogPanelProps) {
             <div className="flex items-center gap-2">
               <button
                 onClick={(e) => handleLike(selectedBlog.id, e)}
-                className={`flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs transition-colors cursor-pointer ${
-                  likedMap[selectedBlog.id]
-                    ? 'border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 font-semibold'
-                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-gray-500 dark:text-slate-400 hover:text-rose-600'
-                }`}
+                className={`flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs transition-colors cursor-pointer ${likedMap[selectedBlog.id]
+                  ? 'border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 font-semibold'
+                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-gray-500 dark:text-slate-400 hover:text-rose-600'
+                  }`}
               >
                 <Heart className={`h-4.5 w-4.5 ${likedMap[selectedBlog.id] ? 'fill-rose-500 text-rose-500' : ''}`} />
                 <span>{likesCount[selectedBlog.id] || 0}</span>
@@ -139,9 +196,9 @@ export default function BlogPanel({ blogs }: BlogPanelProps) {
               <Sparkles className="h-5 w-5" />
             </div>
             <div>
-              <p className="text-xs font-bold text-gray-800 dark:text-white uppercase font-display">A Note on Transparency</p>
+              <p className="text-xs font-bold text-gray-800 dark:text-white uppercase font-display">Ropenix Editorial Standards</p>
               <p className="text-[11px] text-gray-500 dark:text-slate-400 font-extralight mt-0.5 leading-relaxed">
-                Our publication only reviews workspace machinery with pristine ergonomics. When we include outbound tracking markers, we may collect split commissions directly from merchants. This funds our testing workshop and guarantees ad-free publication loops.
+                Every piece featured in our journal is thoughtfully reviewed by our Nairobi studio for fabric quality, enduring design, and everyday utility.
               </p>
             </div>
           </div>

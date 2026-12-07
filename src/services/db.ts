@@ -65,7 +65,9 @@ export const productsDbService = {
   getAll: async (params?: Record<string, any>): Promise<Product[]> => {
     try {
       const response = await dbAxios.get('/products', { params });
-      return Array.isArray(response.data) ? response.data : (response.data?.products || []);
+      return Array.isArray(response.data)
+        ? response.data
+        : (response.data?.results || response.data?.products || []);
     } catch (error) {
       console.error('[db.ts] Failed to fetch products from DB:', error);
       throw error;

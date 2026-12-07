@@ -45,9 +45,13 @@ export function getOptimizedImageUrl(
     if (typeof quality === 'number' && quality > 72) quality = 70;
   }
 
-  // 1. Local uploaded assets (/uploads/...) -> serve static asset directly without slow dynamic query parameters
+  // 1. Local uploaded raster assets (/uploads/...) -> resize & serve WebP via Sharp endpoint when width specified
   if (url.includes('/uploads/')) {
-    return url.split('?')[0].split('#')[0];
+    const cleanUploadUrl = url.split('?')[0].split('#')[0];
+    if (/\.(png|jpe?g|webp)$/i.test(cleanUploadUrl) && !isSlowConnection()) {
+      return `${cleanUploadUrl}?w=${width}&q=${quality}&f=webp`;
+    }
+    return cleanUploadUrl;
   }
 
   // 2. Unsplash Images (lightweight dimensions)
@@ -88,14 +92,16 @@ export function generateSrcSet(
 ): string {
   if (!url || typeof url !== 'string' || !url.trim() || url.startsWith('data:')) return '';
 
-  // On slow connections or local static uploads, do not generate multiple srcset candidates.
-  // This ensures the mobile browser directly downloads the single, lightweight asset with zero probe overhead.
-  if (isSlowConnection() || url.includes('/uploads/')) {
+  // On slow connections do not generate multiple srcset candidates.
+  // This ensures the mobile browser directly downloads a single lightweight asset.
+  if (isSlowConnection()) {
     return '';
   }
 
-  // Only generate srcset if the service actually supports dynamic resizing parameters
-  const isDynamicScalable = url.includes('images.unsplash.com') || url.includes('cloudinary.com');
+  // Only generate srcset if the service supports dynamic resizing parameters
+  const cleanUrl = url.split('?')[0];
+  const isLocalScalableUpload = cleanUrl.includes('/uploads/') && /\.(png|jpe?g|webp)$/i.test(cleanUrl);
+  const isDynamicScalable = isLocalScalableUpload || url.includes('images.unsplash.com') || url.includes('cloudinary.com');
   if (!isDynamicScalable) {
     return '';
   }

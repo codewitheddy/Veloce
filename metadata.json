@@ -1,6 +1,8 @@
 {
-  "name": "Affiliate & Commerce Platform",
-  "description": "A premium, unified affiliate marketing dashboard and eCommerce marketplace featuring physical products, digital downloads, professional services, and high-conversion affiliate tracking.",
+  "name": "Ropenix Collections | Online Shopping Store in Kenya",
+  "description": "Shop online at Ropenix Collections Kenya for quality and affordable fashion, shoes, clothing, accessories, and everyday essentials. Discover a variety of products at competitive prices.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

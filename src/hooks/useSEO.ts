@@ -16,6 +16,14 @@ export interface SEOConfig {
   twitterCard?: 'summary' | 'summary_large_image';
   robots?: string;
   jsonLd?: Record<string, any> | Array<Record<string, any>> | null;
+  productMeta?: {
+    retailerItemId: string;
+    priceAmount: string;
+    priceCurrency: string;
+    availability: 'in stock' | 'out of stock';
+    condition: 'new';
+    brand: string;
+  } | null;
 }
 
 const DEFAULT_BASE_TITLE = 'Ropenix Collections | Premium eCommerce & Affiliate Marketplace';
@@ -83,6 +91,28 @@ export function useSEO(config: SEOConfig) {
     setMetaTag('name', 'twitter:description', config.description || DEFAULT_DESCRIPTION);
     setMetaTag('name', 'twitter:image', config.ogImage || DEFAULT_OG_IMAGE);
 
+    // 5b. Meta Product OpenGraph Microdata Tags
+    const productMetaProps = [
+      'product:retailer_item_id',
+      'product:price:amount',
+      'product:price:currency',
+      'product:availability',
+      'product:condition',
+      'product:brand',
+    ];
+    if (config.productMeta) {
+      setMetaTag('property', 'product:retailer_item_id', config.productMeta.retailerItemId);
+      setMetaTag('property', 'product:price:amount', config.productMeta.priceAmount);
+      setMetaTag('property', 'product:price:currency', config.productMeta.priceCurrency);
+      setMetaTag('property', 'product:availability', config.productMeta.availability);
+      setMetaTag('property', 'product:condition', config.productMeta.condition);
+      setMetaTag('property', 'product:brand', config.productMeta.brand);
+    } else {
+      for (const prop of productMetaProps) {
+        document.querySelector(`meta[property="${prop}"]`)?.remove();
+      }
+    }
+
     // 6. JSON-LD Dynamic Structured Data
     const scriptId = 'dynamic-seo-jsonld';
     let scriptElement = document.getElementById(scriptId) as HTMLScriptElement | null;
@@ -108,6 +138,7 @@ export function useSEO(config: SEOConfig) {
     config.ogImageAlt,
     config.twitterCard,
     config.robots,
-    JSON.stringify(config.jsonLd)
+    JSON.stringify(config.jsonLd),
+    JSON.stringify(config.productMeta || null)
   ]);
 }

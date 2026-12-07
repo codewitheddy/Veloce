@@ -369,6 +369,8 @@ export const mapBackendProductToFrontend = (item: any): any => {
         ? parseJsonArray(item.features)
         : (typeof item.features === 'string' && item.features.trim() ? item.features.split('\n').map((s: string) => s.trim()).filter(Boolean) : [])),
     status: item.status || 'Active',
+    isFeatured: Boolean(item.isFeatured === true || item.is_featured === true || item.isFeatured === 1 || item.is_featured === 1 || item.isFeatured === '1' || item.is_featured === '1'),
+    is_featured: Boolean(item.isFeatured === true || item.is_featured === true || item.isFeatured === 1 || item.is_featured === 1 || item.isFeatured === '1' || item.is_featured === '1'),
     hasVariants: hasVarComputed,
     has_variants: hasVarComputed,
     hasSizeGuide: (() => {
@@ -582,6 +584,8 @@ export const productService = {
       category: productData.category || 'General',
       type: productData.type || 'physical',
       status: productData.status || 'Active',
+      isFeatured: Boolean(productData.isFeatured ?? productData.is_featured),
+      is_featured: Boolean(productData.isFeatured ?? productData.is_featured),
       image_url: primaryImg,
       imageUrl: primaryImg,
       images: finalImagesList,
@@ -635,6 +639,12 @@ export const productService = {
       ...(originalPriceVal !== undefined ? { original_price: originalPriceVal, previousPrice: originalPriceVal } : {}),
       ...(finalImagesVal !== undefined ? { images: finalImagesVal, gallery_images: finalImagesVal } : {}),
       ...(primaryImg !== undefined ? { image_url: primaryImg, imageUrl: primaryImg } : {}),
+      ...((productData.isFeatured !== undefined || productData.is_featured !== undefined)
+        ? {
+            isFeatured: Boolean(productData.isFeatured ?? productData.is_featured),
+            is_featured: Boolean(productData.isFeatured ?? productData.is_featured),
+          }
+        : {}),
       options: productData.options !== undefined ? productData.options : undefined,
       color_images: productData.colorImages || productData.color_images || undefined,
       colorImages: productData.colorImages || productData.color_images || undefined,

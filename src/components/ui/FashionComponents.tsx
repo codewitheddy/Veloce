@@ -9,7 +9,7 @@ import { Checkbox } from './FormControls';
 import { Icon } from './Icon';
 import { Image } from './Image';
 import { Heading, Text } from './Typography';
-import { useSiteSettings } from '../../context/SiteSettingsContext';
+import { SiteSettingsContext, useSiteSettings } from '../../context/SiteSettingsContext';
 import { 
   DEFAULT_SIZE_GUIDE_SETTINGS, 
   DEFAULT_WOMEN_COLUMNS, 
@@ -17,6 +17,12 @@ import {
 } from '../../services/siteSettingsApi';
 import { SizeGuideSettings, SizeGuideColumnDef } from '../../types/siteSettings';
 import { convertMarkdownTablesToHtml } from '../../utils/formatDescription';
+
+// Safe hook that returns null instead of throwing when used outside SiteSettingsProvider
+function useSiteSettingsSafe() {
+  const ctx = React.useContext(SiteSettingsContext);
+  return ctx ?? null;
+}
 
 /* ==========================================================================
    1. STOCK INDICATOR ("Only 2 left")
@@ -237,12 +243,11 @@ export interface SizeGuideContentProps {
 }
 
 export const renderCustomGuide = (raw?: string): string => {
-  if (!raw) return '';
+  if (!raw || typeof raw !== 'string' || !raw.trim()) return '';
   let text = convertMarkdownTablesToHtml(raw);
   text = text.replace(/^### (.*$)/gim, '<h5 class="text-xs uppercase tracking-wider font-medium text-stone-900 dark:text-stone-100 mt-2.5 mb-1">$1</h5>');
   text = text.replace(/\*\*([^*]+)\*\*/g, '<span class="font-medium text-stone-900 dark:text-stone-100">$1</span>');
-  text = text.replace(/^\* (.*$)/gim, '<div class="flex items-start gap-1.5 ml-1 my-0.5"><span class="text-amber-500 select-none">•</span><span>$1</span></div>');
-  text = text.replace(/^- (.*$)/gim, '<div class="flex items-start gap-1.5 ml-1 my-0.5"><span class="text-amber-500 select-none">•</span><span>$1</span></div>');
+  text = text.replace(/^\s*(\*|\-)\s+(.*$)/gim, '<div class="flex items-start gap-1.5 ml-1 my-0.5"><span class="text-amber-500 select-none">•</span><span>$2</span></div>');
   return text;
 };
 
@@ -259,14 +264,9 @@ export const SizeGuideContent: React.FC<SizeGuideContentProps> = ({
   const [sizeSystem, setSizeSystem] = useState<'uk' | 'us' | 'eu'>('uk');
   const [gender, setGender] = useState<'women' | 'men'>(initialGender);
 
-  // Safely read from SiteSettingsContext if within provider
-  let contextSizeGuide: SizeGuideSettings | undefined = undefined;
-  try {
-    const ctx = useSiteSettings();
-    contextSizeGuide = ctx?.settings?.size_guide;
-  } catch {
-    // Outside SiteSettingsProvider fallback
-  }
+  // Safely read from SiteSettingsContext if within provider (no try/catch around hooks)
+  const siteCtx = useSiteSettingsSafe();
+  const contextSizeGuide: SizeGuideSettings | undefined = siteCtx?.settings?.size_guide;
 
   const [activeGuide, setActiveGuide] = useState<SizeGuideSettings>(() => {
     if (contextSizeGuide) return contextSizeGuide;
@@ -300,22 +300,40 @@ export const SizeGuideContent: React.FC<SizeGuideContentProps> = ({
     return () => window.removeEventListener('ropenix_size_guide_updated', handleUpdate);
   }, []);
 
-  const womenChart = activeGuide?.women && activeGuide.women.length > 0 ? activeGuide.women : WOMEN_SIZE_CHART;
-  const menChart = activeGuide?.men && activeGuide.men.length > 0 ? activeGuide.men : MEN_SIZE_CHART;
-  const trouserChart = activeGuide?.trousers && activeGuide.trousers.length > 0 ? activeGuide.trousers : TROUSER_LENGTH_CHART;
-  const instructions = activeGuide?.instructions || DEFAULT_SIZE_GUIDE_SETTINGS.instructions;
+  const normalizedAvailableSizes: string[] = React.useMemo(() => {
+    if (!availableSizes) return [];
+    if (Array.isArray(availableSizes)) return availableSizes.filter(Boolean);
+    if (typeof availableSizes === 'string') {
+      try {
+        const parsed = JSON.parse(availableSizes);
+        if (Array.isArray(parsed)) return parsed.filter(Boolean);
+      } catch {}
+      return (availableSizes as string).split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    return [];
+  }, [availableSizes]);
 
-  const womenColumns: SizeGuideColumnDef[] = activeGuide?.womenColumns && activeGuide.womenColumns.length > 0
+  const womenChart = Array.isArray(activeGuide?.women) && activeGuide.women.length > 0 ? activeGuide.women : WOMEN_SIZE_CHART;
+  const menChart = Array.isArray(activeGuide?.men) && activeGuide.men.length > 0 ? activeGuide.men : MEN_SIZE_CHART;
+  const trouserChart = Array.isArray(activeGuide?.trousers) && activeGuide.trousers.length > 0 ? activeGuide.trousers : TROUSER_LENGTH_CHART;
+  const instructions = (activeGuide?.instructions && typeof activeGuide.instructions === 'object')
+    ? { ...DEFAULT_SIZE_GUIDE_SETTINGS.instructions, ...activeGuide.instructions }
+    : DEFAULT_SIZE_GUIDE_SETTINGS.instructions;
+
+  const rawWomenColumns = Array.isArray(activeGuide?.womenColumns) && activeGuide.womenColumns.length > 0
     ? activeGuide.womenColumns
     : DEFAULT_WOMEN_COLUMNS;
 
-  const menColumns: SizeGuideColumnDef[] = activeGuide?.menColumns && activeGuide.menColumns.length > 0
+  const rawMenColumns = Array.isArray(activeGuide?.menColumns) && activeGuide.menColumns.length > 0
     ? activeGuide.menColumns
     : DEFAULT_MEN_COLUMNS;
 
-  const womenMeasurementCols = womenColumns.filter((c) => c.key !== 'uk' && c.key !== 'us' && c.key !== 'eu');
-  const menMeasurementCols = menColumns.filter((c) => c.key !== 'uk' && c.key !== 'us' && c.key !== 'eu');
-  const customInstructions = activeGuide?.customInstructions || [];
+  const womenColumns: SizeGuideColumnDef[] = Array.isArray(rawWomenColumns) ? rawWomenColumns : DEFAULT_WOMEN_COLUMNS;
+  const menColumns: SizeGuideColumnDef[] = Array.isArray(rawMenColumns) ? rawMenColumns : DEFAULT_MEN_COLUMNS;
+
+  const womenMeasurementCols = womenColumns.filter((c) => c && c.key !== 'uk' && c.key !== 'us' && c.key !== 'eu');
+  const menMeasurementCols = menColumns.filter((c) => c && c.key !== 'uk' && c.key !== 'us' && c.key !== 'eu');
+  const customInstructions = Array.isArray(activeGuide?.customInstructions) ? activeGuide.customInstructions : [];
 
   const toggleSizeSystem = () => {
     if (sizeSystem === 'uk') setSizeSystem('us');
@@ -354,13 +372,13 @@ export const SizeGuideContent: React.FC<SizeGuideContentProps> = ({
       )}
 
       {/* Available Sizes Chips (when provided) */}
-      {availableSizes && availableSizes.length > 0 && (
+      {normalizedAvailableSizes.length > 0 && (
         <div className="bg-surface-subtle/50 dark:bg-stone-900/40 p-4 rounded-xl border border-border space-y-2">
           <span className="font-medium text-xs text-foreground block uppercase tracking-wider font-mono">
             Available Sizing Options
           </span>
           <div className="flex flex-wrap gap-2">
-            {availableSizes.map((s) => (
+            {normalizedAvailableSizes.map((s) => (
               <span
                 key={s}
                 className="px-3 py-1 bg-surface text-foreground border border-border text-xs font-medium rounded-lg font-mono shadow-2xs"
@@ -729,7 +747,7 @@ export const FilterPanel: React.FC<FilterPanelProps> = ({
           {activeChips.map((chip) => (
             <Tag
               key={`${chip.groupId}-${chip.value}`}
-              active
+              active={true}
               onRemove={() => onToggle(chip.groupId, chip.value)}
             >
               {chip.label}

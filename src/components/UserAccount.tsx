@@ -70,6 +70,7 @@ import { usersApi } from '../api/users';
 import { ordersApi, mapBackendOrderToFrontend } from '../api/orders';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import { trackCompleteRegistration } from '../lib/analytics';
 
 interface UserAccountProps {
   orders: Order[];
@@ -654,6 +655,11 @@ export default function UserAccount({
         setIsVerifyingOtp(false);
         setOtpDigits(['', '', '', '', '', '']);
         setLoginPass('');
+        void trackCompleteRegistration('email_otp', {
+          email: otpEmail,
+          phone: res.user.phone || phone,
+          fullName: userName,
+        });
 
         const pendingId = localStorage.getItem('veloce_pending_wishlist_product_id');
         if (pendingId) {

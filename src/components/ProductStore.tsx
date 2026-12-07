@@ -34,7 +34,7 @@ import RecentlyViewedSlider from './RecentlyViewedSlider';
 import ProductCard from './ProductCard';
 import BrandPreloader from './BrandPreloader';
 import { formatRichDescription, cleanDescriptionExcerpt } from '../utils/formatDescription';
-import { trackViewItemList, trackViewItem } from '../lib/analytics';
+import { trackViewItemList, trackViewItem, trackSearch } from '../lib/analytics';
 
 interface ProductStoreProps {
   products: Product[];
@@ -384,7 +384,7 @@ export default function ProductStore({
     }
     if (String(selectedProduct.id) !== lastTrackedItemIdRef.current) {
       lastTrackedItemIdRef.current = String(selectedProduct.id);
-      trackViewItem(selectedProduct, selectedVars);
+      void trackViewItem(selectedProduct, selectedVars); // Fire and forget
     }
   }, [selectedProduct, selectedVars]);
 
@@ -770,6 +770,23 @@ export default function ProductStore({
     const startIndex = (currentPage - 1) * itemsPerPage;
     return sortedAndFilteredProducts.slice(startIndex, startIndex + itemsPerPage);
   }, [sortedAndFilteredProducts, currentPage, itemsPerPage]);
+
+  // GA4 & Meta Pixel Ecommerce Event: search (debounced catalog search)
+  const lastTrackedSearchRef = React.useRef<string>('');
+  React.useEffect(() => {
+    const cleanQuery = search.trim();
+    if (cleanQuery.length < 2) {
+      lastTrackedSearchRef.current = '';
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (lastTrackedSearchRef.current !== cleanQuery.toLowerCase()) {
+        lastTrackedSearchRef.current = cleanQuery.toLowerCase();
+        void trackSearch(cleanQuery, filteredProducts.slice(0, 10).map((p) => String(p.id)));
+      }
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [search, filteredProducts]);
 
   // GA4 Ecommerce Event: view_item_list (catalog view)
   const lastTrackedListRef = React.useRef<string>('');
@@ -1401,13 +1418,17 @@ export default function ProductStore({
                   {(() => {
                     const variationGroups = getUnifiedProductVariationGroups(selectedProduct);
                     if (variationGroups.length === 0) return null;
-                    const storeCatType = getCategoryType(selectedProduct?.category || '');
+                    const sizeGroupIdx = variationGroups.findIndex((g) => g.name.toLowerCase().includes('size'));
+                    const nonColorGroupIdx = variationGroups.findIndex((g) => !g.isColor);
+                    const inlineSizeGuideGroupIdx =
+                      sizeGroupIdx !== -1 ? sizeGroupIdx : nonColorGroupIdx !== -1 ? nonColorGroupIdx : 0;
 
                     return (
                       <div className="border-t border-indigo-50/50 dark:border-gray-800/50 pt-5 flex flex-col gap-4">
-                        {variationGroups.map((group) => {
+                        {variationGroups.map((group, groupIdx) => {
                           const optKey = group.key;
                           const isColorOption = group.isColor;
+                          const showInlineSizeGuide = isSizeGuideActive && groupIdx === inlineSizeGuideGroupIdx;
                           const currentVal =
                             selectedVars[optKey] ||
                             selectedVars[group.name] ||
@@ -1428,7 +1449,7 @@ export default function ProductStore({
                                       Color-matched gallery
                                     </span>
                                   )}
-                                  {isSizeGuideActive && (group.name.toLowerCase().includes('size') || !variationGroups.some((g) => g.name.toLowerCase().includes('size')) || (isFashionProduct && !isColorOption)) && (
+                                  {showInlineSizeGuide && (
                                     <button
                                       type="button"
                                       onClick={() => setIsSizeGuideOpen(true)}
@@ -1519,9 +1540,11 @@ export default function ProductStore({
                     );
                   })()}
 
-                  {/* Sizing & Size Guide Quick Trigger (Strictly respects admin size guide disable toggle) */}
+                  {/* Sizing & Size Guide Quick Trigger (Shown only when variant options didn't already render the inline Size Guide link) */}
                   {(() => {
                     if (!isSizeGuideActive) return null;
+                    const variationGroups = getUnifiedProductVariationGroups(selectedProduct);
+                    if (variationGroups.length > 0) return null;
 
                     return (
                       <div className="border-t border-indigo-50/50 dark:border-gray-800/50 pt-4">
@@ -1867,35 +1890,53 @@ export default function ProductStore({
                   {/* Clothes, Wearables & Sizing Specs */}
                   {((catType === 'clothing' || isFashionProduct || (Array.isArray(selectedProduct.availableSizes) && selectedProduct.availableSizes.length > 0) || selectedProduct.material || selectedProduct.careInstructions || (selectedProduct.colorOptions && selectedProduct.colorOptions.length > 0)) && catType !== 'food' && catType !== 'beauty') && (
                     <div className="space-y-3">
-                      {selectedProduct.availableSizes && selectedProduct.availableSizes.length > 0 && (
-                        <div>
-                          <span className="font-medium text-xs text-slate-700 dark:text-slate-300 block mb-1">Available Sizes:</span>
-                          <div className="flex flex-wrap gap-1.5">
-                            {selectedProduct.availableSizes.map((s) => (
-                              <span key={s} className="px-2.5 py-1 bg-indigo-50 dark:bg-indigo-950 text-indigo-900 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800 text-xs font-medium rounded-lg font-mono">
-                                {s}
-                              </span>
-                            ))}
+                      {(() => {
+                        const rawSizes: any = (selectedProduct as any).availableSizes ?? (selectedProduct as any).available_sizes;
+                        const sizesList: string[] = Array.isArray(rawSizes)
+                          ? rawSizes
+                          : (typeof rawSizes === 'string' && rawSizes.trim()
+                            ? rawSizes.split(',').map((s: string) => s.trim()).filter(Boolean)
+                            : []);
+                        if (sizesList.length === 0) return null;
+                        return (
+                          <div>
+                            <span className="font-medium text-xs text-slate-700 dark:text-slate-300 block mb-1">Available Sizes:</span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {sizesList.map((s) => (
+                                <span key={s} className="px-2.5 py-1 bg-indigo-50 dark:bg-indigo-950 text-indigo-900 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800 text-xs font-medium rounded-lg font-mono">
+                                  {s}
+                                </span>
+                              ))}
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        );
+                      })()}
 
                       {selectedProduct.material && (
                         <p className="text-xs"><span className="font-medium text-slate-900 dark:text-white">Material:</span> {selectedProduct.material}</p>
                       )}
 
-                      {selectedProduct.colorOptions && selectedProduct.colorOptions.length > 0 && (
-                        <div>
-                          <span className="font-medium text-xs text-slate-700 dark:text-slate-300 block mb-1">Color Options:</span>
-                          <div className="flex flex-wrap gap-1">
-                            {selectedProduct.colorOptions.map((c) => (
-                              <span key={c} className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[11px] rounded font-medium">
-                                {c}
-                              </span>
-                            ))}
+                      {(() => {
+                        const rawColors: any = (selectedProduct as any).colorOptions ?? (selectedProduct as any).color_options;
+                        const colorsList: string[] = Array.isArray(rawColors)
+                          ? rawColors
+                          : (typeof rawColors === 'string' && rawColors.trim()
+                            ? rawColors.split(',').map((c: string) => c.trim()).filter(Boolean)
+                            : []);
+                        if (colorsList.length === 0) return null;
+                        return (
+                          <div>
+                            <span className="font-medium text-xs text-slate-700 dark:text-slate-300 block mb-1">Color Options:</span>
+                            <div className="flex flex-wrap gap-1">
+                              {colorsList.map((c) => (
+                                <span key={c} className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[11px] rounded font-medium">
+                                  {c}
+                                </span>
+                              ))}
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        );
+                      })()}
 
                       {selectedProduct.careInstructions && (
                         <p className="text-xs text-slate-600 dark:text-slate-400"><span className="font-medium">Care Instructions:</span> {selectedProduct.careInstructions}</p>
@@ -2531,7 +2572,7 @@ export default function ProductStore({
           </div>
 
           {/* Actual Filter Controls */}
-          <div className={`${isMobileFiltersOpen ? 'grid grid-cols-1 sm:grid-cols-2 gap-4' : 'hidden'} lg:flex lg:flex-col lg:gap-5 lg:sticky lg:top-32 lg:max-h-[calc(100vh-9rem)] lg:overflow-y-auto custom-tab-scroll lg:pr-1 self-start`}>
+          <div className={`${isMobileFiltersOpen ? 'grid grid-cols-1 sm:grid-cols-2 gap-4' : 'hidden'} lg:flex lg:flex-col lg:gap-5 lg:sticky lg:top-32 lg:max-h-[calc(100vh-9rem)] lg:overflow-y-auto no-scrollbar lg:pr-1 self-start`}>
             
             {/* Search Input widget */}
             <div className="rounded-xl border border-gray-150 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 shadow-3xs">
@@ -2631,6 +2672,7 @@ export default function ProductStore({
                       key={typeItem.id}
                       onClick={() => {
                         setActiveType(typeItem.id as any);
+                        setIsMobileFiltersOpen(false);
                         if (onFilterTypeChange) {
                           onFilterTypeChange(typeItem.id as any);
                         }
@@ -2805,6 +2847,7 @@ export default function ProductStore({
                           setActiveCategory('All');
                           setActiveSubcategory('All');
                           setCurrentPage(1);
+                          setIsMobileFiltersOpen(false);
                           if (onCategoryChange) {
                             onCategoryChange('All', 'All');
                           }
@@ -2850,6 +2893,7 @@ export default function ProductStore({
                             setActiveSubcategory('All');
                             setCurrentPage(1);
                             setExpandedCategories((prev) => ({ ...prev, [cat]: true }));
+                            setIsMobileFiltersOpen(false);
                             if (onCategoryChange) {
                               onCategoryChange(cat, 'All');
                             }
@@ -2907,6 +2951,7 @@ export default function ProductStore({
                               setActiveCategory(cat);
                               setActiveSubcategory('All');
                               setCurrentPage(1);
+                              setIsMobileFiltersOpen(false);
                               if (onCategoryChange) {
                                 onCategoryChange(cat, 'All');
                               }
@@ -2941,6 +2986,7 @@ export default function ProductStore({
                                   setActiveCategory(cat);
                                   setActiveSubcategory(sub);
                                   setCurrentPage(1);
+                                  setIsMobileFiltersOpen(false);
                                   if (onCategoryChange) {
                                     onCategoryChange(cat, sub);
                                   }
@@ -2978,6 +3024,7 @@ export default function ProductStore({
               <button
                 onClick={() => {
                   setActiveType('wishlist');
+                  setIsMobileFiltersOpen(false);
                   if (onFilterTypeChange) {
                     onFilterTypeChange('wishlist');
                   }

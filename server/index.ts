@@ -41,6 +41,7 @@ import authRouter from './routes/auth';
 import usersRouter from './routes/users';
 import productsRouter, { loadProductsCache } from './routes/products';
 import categoriesRouter from './routes/categories';
+import inventoryRouter from './routes/inventory';
 import ordersRouter from './routes/orders';
 import suppliersRouter from './routes/suppliers';
 import customersRouter from './routes/customers';
@@ -54,9 +55,12 @@ import uploadRouter from './routes/upload';
 import emailPreferencesRouter from './routes/emailPreferences';
 import emailDiagnosticsRouter from './routes/emailDiagnostics';
 import systemRouter from './routes/system';
+import analyticsRouter from './routes/analytics';
 import compression from 'compression';
 import feedsRouter from './routes/feeds';
+import sitemapRouter from './routes/sitemap';
 import seoRouter, { renderHtmlWithSeo } from './routes/seo';
+import ogImagesRouter from './routes/og-images';
 
 dotenv.config();
 
@@ -117,6 +121,37 @@ app.use((_req, res, next) => {
   next();
 });
 
+// ============================================================================
+// Canonical Redirects
+// /home and /home/ → /  (301)
+// Trailing slash removal on all non-root paths (except /api, /uploads, /assets)
+// HTTPS + www enforcement is handled upstream in .htaccess / Phusion Passenger.
+// ============================================================================
+const REDIRECT_SKIP_PREFIXES = ['/api', '/uploads', '/assets', '/og-images'];
+
+app.use((req: Request, res: Response, next) => {
+  const url = req.path;
+  const qs = req.query && Object.keys(req.query).length
+    ? '?' + new URLSearchParams(req.query as Record<string, string>).toString()
+    : '';
+
+  // /home or /home/ → /
+  if (url === '/home' || url === '/home/') {
+    return res.redirect(301, '/' + qs);
+  }
+
+  // Remove trailing slash on any other path, skip asset/api prefixes and root
+  if (
+    url.length > 1 &&
+    url.endsWith('/') &&
+    !REDIRECT_SKIP_PREFIXES.some((p) => url.startsWith(p))
+  ) {
+    return res.redirect(301, url.slice(0, -1) + qs);
+  }
+
+  next();
+});
+
 // 3. Lightweight Health Check Monitor Endpoint
 app.get(['/health', '/api/health'], async (_req: Request, res: Response) => {
   try {
@@ -153,16 +188,45 @@ app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
 // Static uploads directory & high-performance dynamic image resizer
-const uploadsStaticDir = path.resolve(process.cwd(), 'public', 'uploads');
-const uploadsCacheDir = path.join(uploadsStaticDir, '.cache');
+/**
+ * Resolves upload directory with environment variable support for cPanel persistence.
+ * Production: Set UPLOADS_DIR env var to absolute path outside app directory
+ * Development: Defaults to public/uploads (safe to delete/recreate on each build)
+ */
+const uploadsStaticDir = (() => {
+  const envPath = process.env.UPLOADS_DIR;
+  if (envPath && path.isAbsolute(envPath)) {
+    console.log('[Image Server] Using persistent uploads directory from env:', envPath);
+    return envPath;
+  }
+  const defaultPath = path.resolve(process.cwd(), 'public', 'uploads');
+  console.log('[Image Server] Using default uploads directory:', defaultPath);
+  return defaultPath;
+})();
+
+const uploadsCacheDir = (() => {
+  const envPath = process.env.UPLOADS_CACHE_DIR;
+  if (envPath) {
+    console.log('[Image Server] Using cache directory from env:', envPath);
+    return envPath;
+  }
+  const defaultPath = path.join(uploadsStaticDir, '.cache');
+  console.log('[Image Server] Using default cache directory:', defaultPath);
+  return defaultPath;
+})();
+
 try {
   if (!fs.existsSync(uploadsStaticDir)) {
     fs.mkdirSync(uploadsStaticDir, { recursive: true });
+    console.log('[Image Server] Created uploads directory:', uploadsStaticDir);
   }
   if (!fs.existsSync(uploadsCacheDir)) {
     fs.mkdirSync(uploadsCacheDir, { recursive: true });
+    console.log('[Image Server] Created cache directory:', uploadsCacheDir);
   }
-} catch (_) {}
+} catch (err) {
+  console.warn('[Image Server] Error creating directories:', err);
+}
 
 let sharpInstance: any = null;
 try {
@@ -198,29 +262,23 @@ app.get('/uploads/:filename', async (req: Request, res: Response, next) => {
     }
   }
 
-  // 2. If a legacy .png or .jpg is requested, and a .webp companion exists, serve the lightweight .webp directly
-  if (/\.(png|jpe?g)$/i.test(filename)) {
-    const webpCompanion = path.join(uploadsStaticDir, `${parsed.name}.webp`);
-    if (fs.existsSync(webpCompanion)) {
-      res.setHeader('Content-Type', 'image/webp');
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      return res.sendFile(webpCompanion);
-    }
-  }
-
-  // 3. If file is already a .webp, serve immediately with 1-year immutable cache (no Sharp overhead)
-  if (origPath.endsWith('.webp')) {
-    res.setHeader('Content-Type', 'image/webp');
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-    return res.sendFile(origPath);
-  }
-
   const rawW = req.query.w as string | undefined;
   const rawQ = req.query.q as string | undefined;
   const rawF = req.query.f as string | undefined;
 
-  // If no resizing or format conversion is requested, serve original with long-term immutable cache
+  // 2. If no resizing or format conversion is requested, serve lightweight .webp companion or original
   if (!rawW && !rawQ && !rawF) {
+    if (/\.(png|jpe?g)$/i.test(filename)) {
+      const webpCompanion = path.join(uploadsStaticDir, `${parsed.name}.webp`);
+      if (fs.existsSync(webpCompanion)) {
+        res.setHeader('Content-Type', 'image/webp');
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        return res.sendFile(webpCompanion);
+      }
+    }
+    if (origPath.endsWith('.webp')) {
+      res.setHeader('Content-Type', 'image/webp');
+    }
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     return res.sendFile(origPath);
   }
@@ -289,7 +347,7 @@ app.use('/api/auth', authRouter);
 app.use('/api/users', usersRouter);
 app.use('/api/products', productsRouter);
 app.use('/api/categories', categoriesRouter);
-app.use('/api/inventory', productsRouter);
+app.use('/api/inventory', inventoryRouter);
 app.use('/api/orders', ordersRouter);
 app.use('/api/admin/refunds', ordersRouter);
 app.use('/api/suppliers', suppliersRouter);
@@ -312,9 +370,16 @@ app.use('/api/admin/email', emailDiagnosticsRouter);
 app.use('/api/upload', uploadRouter);
 app.use('/api/newsletter', newsletterRouter);
 app.post(['/api/contact', '/api/contact/'], handleContactForm);
+app.use('/api/analytics', analyticsRouter);
 app.use('/api', systemRouter);
 app.use('/feeds', feedsRouter);
 app.use('/api/feeds', feedsRouter);
+// Ensure legacy root catalog URLs always serve the live dynamic feeds (instead of stale static files)
+app.get('/meta-catalog.xml', (req, res, next) => { req.url = '/meta.xml'; feedsRouter(req, res, next); });
+app.get('/meta-catalog.csv', (req, res, next) => { req.url = '/meta.csv'; feedsRouter(req, res, next); });
+app.get('/meta-catalog.tsv', (req, res, next) => { req.url = '/meta.tsv'; feedsRouter(req, res, next); });
+app.use('/', sitemapRouter);
+app.use('/og-images', ogImagesRouter);
 app.use('/', seoRouter);
 
 // Global Error Handler

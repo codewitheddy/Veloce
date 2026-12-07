@@ -1,29 +1,40 @@
-# Robots.txt for Ropenix Collections eCommerce & Affiliate Platform
+# Robots.txt for Ropenix Collections
 # https://ropenix.co.ke
 
 User-agent: *
 Allow: /
 Allow: /store
+Allow: /category/
 Allow: /services
 Allow: /blog
 Allow: /contact
 Allow: /privacy
+Allow: /favicon.ico
 Allow: /favicon.svg
-Allow: /og-image.svg
+Allow: /logo.png
 Allow: /og-image.png
 Allow: /og-image.jpg
 Allow: /site.webmanifest
 
-# Disallow private administrative & checkout paths
+# Disallow administrative, account, auth & checkout paths
 Disallow: /admin
 Disallow: /admin/
 Disallow: /checkout
-Disallow: /api/admin/
-Disallow: /api/orders/
-Disallow: /api/payment/
+Disallow: /cart
+Disallow: /account
+Disallow: /user
+Disallow: /login
+Disallow: /register
+Disallow: /orders
+Disallow: /wishlist
+Disallow: /styleguide
+Disallow: /api/
 Disallow: /unsubscribe
+Disallow: /reset-password
 
-# Crawl Delay & Sitemap
-Crawl-delay: 1
+# Disallow sort/filter/pagination query parameters to conserve crawl budget
+Disallow: /*?*sort=
+Disallow: /*?*filter=
+Disallow: /*?*page=
+
 Sitemap: https://ropenix.co.ke/sitemap.xml
-

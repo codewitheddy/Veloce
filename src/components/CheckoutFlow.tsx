@@ -81,9 +81,11 @@ import { CartChangeNoticeBanner } from './CartChangeNotice';
 import RecentlyViewedSlider from './RecentlyViewedSlider';
 import {
   trackViewCart,
+  trackInitiateCheckout,
   trackBeginCheckout,
   trackAddPaymentInfo,
   trackPurchase,
+  getMetaCookies,
 } from '../lib/analytics';
 
 export interface WarehouseHub {
@@ -866,28 +868,12 @@ export default function CheckoutFlow({
     }
   }, [cart, activeStep, total]);
 
-  // Meta Pixel Ecommerce Event: InitiateCheckout (once when checkout page loads with cart items)
+  // Meta Pixel + CAPI Ecommerce Event: InitiateCheckout (once when checkout page loads with cart items)
   const hasTrackedInitiateCheckoutRef = React.useRef<boolean>(false);
   useEffect(() => {
     if (cart.length > 0 && !hasTrackedInitiateCheckoutRef.current) {
       hasTrackedInitiateCheckoutRef.current = true;
-      const content_ids = cart
-        .filter(Boolean)
-        .map((ci) => String(ci.product?.id ?? (ci as any).productId ?? 'item'));
-      const num_items = cart.reduce((acc, ci) => acc + (Number(ci.quantity) || 1), 0);
-
-      if (typeof window !== 'undefined' && typeof (window as any).fbq === 'function') {
-        try {
-          (window as any).fbq('track', 'InitiateCheckout', {
-            content_ids,
-            num_items,
-            value: Number(total) || 0,
-            currency: 'KES',
-          });
-        } catch (err) {
-          console.warn('[Meta Pixel] InitiateCheckout tracking notice:', err);
-        }
-      }
+      void trackInitiateCheckout(cart, total);
     }
   }, [cart, total]);
 
@@ -896,14 +882,14 @@ export default function CheckoutFlow({
   useEffect(() => {
     if (cart.length > 0 && activeStep >= 2 && !hasTrackedBeginCheckoutRef.current) {
       hasTrackedBeginCheckoutRef.current = true;
-      trackBeginCheckout(cart, total);
+      void trackBeginCheckout(cart, total); // Fire and forget, don't await (non-blocking)
     }
   }, [cart, activeStep, total]);
 
   // Helper to select payment method and dispatch add_payment_info
   const handleSelectPaymentMethod = (method: 'mpesa' | 'cod') => {
     setPaymentMethod(method);
-    trackAddPaymentInfo(cart, total, method === 'mpesa' ? 'M-Pesa' : 'Cash on Delivery');
+    void trackAddPaymentInfo(cart, total, method === 'mpesa' ? 'M-Pesa' : 'Cash on Delivery'); // Fire and forget
   };
 
   // Coupon Handlers
@@ -1123,7 +1109,7 @@ export default function CheckoutFlow({
     }
     setStepError('');
     // GA4 Ecommerce Event: add_payment_info
-    trackAddPaymentInfo(cart, total, paymentMethod === 'mpesa' ? 'M-Pesa' : 'Cash on Delivery');
+    void trackAddPaymentInfo(cart, total, paymentMethod === 'mpesa' ? 'M-Pesa' : 'Cash on Delivery'); // Fire and forget
     setActiveStep(4);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -1241,7 +1227,8 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
       const trimmedEmail = customerEmail.trim();
       const trimmedPhone = customerPhone.trim() || mpesaPhone.trim();
 
-      const newOrder: Order = {
+      const metaCookies = getMetaCookies();
+      const newOrder: Order & { _meta?: Record<string, string | undefined> } = {
         id: 'ord-' + (1000 + Math.floor(Math.random() * 9000)),
         customerName: trimmedName,
         customerEmail: trimmedEmail,
@@ -1274,6 +1261,11 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
         paymentStatus: 'unpaid',
         paymentReference: mpesaTransactionCode.trim() || undefined,
         mpesaPhone: mpesaPhone.trim() || trimmedPhone || undefined,
+        _meta: {
+          fbp: metaCookies.fbp,
+          fbc: metaCookies.fbc,
+          eventSourceUrl: typeof window !== 'undefined' ? window.location.href : undefined,
+        },
       };
 
       await onPlaceOrder(newOrder);
@@ -1295,7 +1287,7 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
 
       // Dispatch GA4 & Meta Pixel Purchase immediately upon order creation
       try {
-        trackPurchase(newOrder);
+        void trackPurchase(newOrder); // Fire and forget
       } catch (err) {
         console.warn('[Analytics] Immediate purchase dispatch notice:', err);
       }
@@ -1351,7 +1343,7 @@ function OrderSuccessMetaPixelTracker({ order }: OrderSuccessMetaPixelTrackerPro
     if (hasTrackedPurchaseRef.current) return;
     if (!order || !order.id) return;
     hasTrackedPurchaseRef.current = true;
-    trackPurchase(order);
+    void trackPurchase(order); // Fire and forget
   }, [order]);
 
   return null;

@@ -2,37 +2,67 @@
 <html lang="en" dir="ltr">
 
 <head>
-  <!-- Google tag (gtag.js) -->
-  <script async src="https://www.googletagmanager.com/gtag/js?id=G-XY15BE6DS1"></script>
+  <!-- Google tag (gtag.js) with Consent Mode v2 -->
   <script>
     window.dataLayer = window.dataLayer || [];
-    function gtag(){dataLayer.push(arguments);}
+    function gtag() { dataLayer.push(arguments); }
+    gtag('consent', 'default', {
+      analytics_storage: 'granted',
+      ad_storage: 'granted',
+      ad_user_data: 'granted',
+      ad_personalization: 'granted',
+      wait_for_update: 500
+    });
     gtag('js', new Date());
     gtag('config', 'G-XY15BE6DS1', { send_page_view: false });
   </script>
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-XY15BE6DS1"></script>
 
   <!-- Meta Pixel Code -->
   <script>
-  !function(f,b,e,v,n,t,s)
-  {if(f.fbq)return;n=f.fbq=function(){n.callMethod?
-  n.callMethod.apply(n,arguments):n.queue.push(arguments)};
-  if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';
-  n.queue=[];t=b.createElement(e);t.async=!0;
-  t.src=v;t.onerror=function(){};s=b.getElementsByTagName(e)[0];
-  s.parentNode.insertBefore(t,s)}(window, document,'script',
-  'https://connect.facebook.net/en_US/fbevents.js');
-  fbq('init', '1146121417764208');
-  fbq('track', 'PageView');
+    !function (f, b, e, v, n, t, s) {
+      if (f.fbq) return; n = f.fbq = function () {
+        n.callMethod ?
+        n.callMethod.apply(n, arguments) : n.queue.push(arguments)
+      };
+      if (!f._fbq) f._fbq = n; n.push = n; n.loaded = !0; n.version = '2.0';
+      n.queue = []; t = b.createElement(e); t.async = !0;
+      t.src = v; s = b.getElementsByTagName(e)[0];
+      s.parentNode.insertBefore(t, s)
+    }(window, document, 'script',
+      'https://connect.facebook.net/en_US/fbevents.js');
+    fbq('init', '1146121417764208');
+    fbq('track', 'PageView');
   </script>
   <!-- End Meta Pixel Code -->
+
+  <!-- Service Worker Cleanup: unregisters legacy/broken service workers and purges stale caches without reloading -->
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistrations().then(function (registrations) {
+        for (var i = 0; i < registrations.length; i++) {
+          registrations[i].unregister();
+        }
+      }).catch(function () {});
+      if ('caches' in window) {
+        caches.keys().then(function (keys) {
+          for (var j = 0; j < keys.length; j++) {
+            caches.delete(keys[j]);
+          }
+        }).catch(function () {});
+      }
+    }
+  </script>
 
   <!-- Primary Meta Tags -->
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
   <title>Ropenix Collections | Premium eCommerce &amp; Affiliate Marketplace</title>
-  <meta name="title" content="Ropenix Collections | Premium eCommerce &amp; Affiliate Marketplace" />
-  <meta name="description" content="Explore Ropenix Collections, Kenya's unified luxury eCommerce and affiliate marketplace featuring bespoke tailoring, curated physical products, high-utility digital assets, and verified merchant tracking." />
-  <meta name="keywords" content="eCommerce, affiliate marketplace, bespoke tailoring, digital downloads, luxury apparel, online shopping Kenya, Ropenix Collections, Ropenix, workspace machinery, verified merchant" />
+  <meta name="title" content="Ropenix Collections | Online Shopping Store in Kenya – Luxury Fashion, Tailoring &amp; Lifestyle" />
+  <meta name="description"
+    content="Explore Ropenix Collections, Kenya's curated luxury eCommerce and bespoke tailoring store. Shop apparel, footwear, beauty, accessories, digital assets, and custom craftsmanship with fast delivery across Kenya." />
+  <meta name="keywords"
+    content="Ropenix Collections, online shopping Kenya, luxury fashion Kenya, bespoke tailoring Nairobi, buy clothes online Kenya, buy shoes online Kenya, accessories Kenya, beauty and fragrances Kenya, lifestyle essentials Nairobi, custom garments Kenya, digital assets Kenya" />
   <meta name="author" content="Ropenix Collections by Ropenix Investments Limited" />
   <meta name="application-name" content="Ropenix Collections" />
   <meta name="generator" content="Ropenix Collections Platform Engine" />
@@ -55,7 +85,8 @@
   <meta property="og:site_name" content="Ropenix Collections" />
   <meta property="og:url" content="https://ropenix.co.ke/" />
   <meta property="og:title" content="Ropenix Collections | Premium eCommerce &amp; Affiliate Marketplace" />
-  <meta property="og:description" content="Explore Ropenix Collections, Kenya's unified luxury eCommerce and affiliate marketplace featuring bespoke tailoring, curated physical products, high-utility digital assets, and verified merchant tracking." />
+  <meta property="og:description"
+    content="Explore Ropenix Collections, Kenya's unified luxury eCommerce and affiliate marketplace featuring bespoke tailoring, curated physical products, high-utility digital assets, and verified merchant tracking." />
   <meta property="og:image" content="https://ropenix.co.ke/og-image.png" />
   <meta property="og:image:secure_url" content="https://ropenix.co.ke/og-image.png" />
   <meta property="og:image:type" content="image/png" />
@@ -70,7 +101,8 @@
   <meta name="twitter:creator" content="@ropenix_ke" />
   <meta name="twitter:url" content="https://ropenix.co.ke/" />
   <meta name="twitter:title" content="Ropenix Collections | Premium eCommerce &amp; Affiliate Marketplace" />
-  <meta name="twitter:description" content="Explore Ropenix Collections, Kenya's unified luxury eCommerce and affiliate marketplace featuring bespoke tailoring, curated physical products, and verified merchant tracking." />
+  <meta name="twitter:description"
+    content="Explore Ropenix Collections, Kenya's unified luxury eCommerce and affiliate marketplace featuring bespoke tailoring, curated physical products, and verified merchant tracking." />
   <meta name="twitter:image" content="https://ropenix.co.ke/og-image.png" />
   <meta name="twitter:image:alt" content="Ropenix Collections Platform" />
 
@@ -87,11 +119,13 @@
   <link rel="dns-prefetch" href="https://images.unsplash.com" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&family=Poppins:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap"
+    rel="stylesheet" />
 
   <!-- Early Theme & Font Bootstrap (Zero Flash) -->
   <script>
-    (function() {
+    (function () {
       try {
         var raw = localStorage.getItem('ropenix_site_settings_cache') || localStorage.getItem('veloce_site_settings_cache');
         if (raw) {
@@ -124,7 +158,7 @@
             }
           }
         }
-      } catch (e) {}
+      } catch (e) { }
     })();
   </script>
 
@@ -136,9 +170,9 @@
     "name": "Ropenix Collections",
     "legalName": "Ropenix Investments Limited",
     "url": "https://ropenix.co.ke",
-    "logo": "https://ropenix.co.ke/favicon.svg",
+    "logo": "https://ropenix.co.ke/logo.png",
     "image": "https://ropenix.co.ke/og-image.png",
-    "description": "Kenya's unified luxury eCommerce and affiliate marketplace featuring bespoke tailoring, curated physical products, and verified merchant tracking.",
+    "description": "Kenya's curated luxury eCommerce and bespoke tailoring store featuring handcrafted apparel, footwear, beauty, lifestyle essentials, and digital assets.",
     "telephone": "+254-182-180-965",
     "email": "concierge@ropenix.co.ke",
     "address": {
@@ -189,18 +223,24 @@
     }
   }
   </script>
-  <script type="module" crossorigin src="/assets/index-BKdM5zBo.js"></script>
-  <link rel="stylesheet" crossorigin href="/assets/index-CI1wsdaK.css">
+  <script type="module" crossorigin src="/assets/index-DZOHQjkr.js"></script>
+  <link rel="modulepreload" crossorigin href="/assets/react-vendor-BlLCpuTL.js">
+  <link rel="modulepreload" crossorigin href="/assets/query-vendor-3v7bXWfr.js">
+  <link rel="modulepreload" crossorigin href="/assets/ui-vendor-1dGWBt0S.js">
+  <link rel="modulepreload" crossorigin href="/assets/charts-vendor-D-WGYCVt.js">
+  <link rel="stylesheet" crossorigin href="/assets/index-e9LztE89.css">
 </head>
 
 <body class="bg-white text-slate-900">
   <!-- Meta Pixel noscript fallback -->
   <noscript><img height="1" width="1" style="display:none"
-    src="https://www.facebook.com/tr?id=1146121417764208&ev=PageView&noscript=1" alt="Meta Pixel" /></noscript>
+      src="https://www.facebook.com/tr?id=1146121417764208&ev=PageView&noscript=1" alt="Meta Pixel" /></noscript>
   <div id="root"></div>
-  
+
   <!-- Google Translate Element & Global Website Auto-Translation Bridge -->
-  <div id="google_translate_element" class="notranslate" translate="no" style="position:fixed;top:-9999px;left:-9999px;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none;z-index:-9999;"></div>
+  <div id="google_translate_element" class="notranslate" translate="no"
+    style="position:fixed;top:-9999px;left:-9999px;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none;z-index:-9999;">
+  </div>
   <script type="text/javascript">
     function purgeGoogleTranslateCookies() {
       try {
@@ -215,8 +255,8 @@
           }
         }
         var paths = ['/', '', window.location.pathname];
-        domains.forEach(function(dom) {
-          paths.forEach(function(pth) {
+        domains.forEach(function (dom) {
+          paths.forEach(function (pth) {
             var base = 'googtrans=; expires=Thu, 01 Jan 1970 00:00:00 UTC; Max-Age=0; path=' + pth;
             if (dom) {
               document.cookie = base + '; domain=' + dom + ';';
@@ -225,15 +265,33 @@
             }
           });
         });
-      } catch (e) {}
+      } catch (e) { }
     }
 
-    (function() {
+    function loadGoogleTranslateScript(cb) {
+      if (document.getElementById('google-translate-script')) {
+        if (typeof cb === 'function') cb();
+        return;
+      }
+      var s = document.createElement('script');
+      s.id = 'google-translate-script';
+      s.type = 'text/javascript';
+      s.src = 'https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';
+      s.async = true;
+      s.defer = true;
+      if (typeof cb === 'function') {
+        s.onload = cb;
+      }
+      document.body.appendChild(s);
+    }
+    window.loadGoogleTranslateScript = loadGoogleTranslateScript;
+
+    (function () {
       // Sync initial saved language with Google Translate cookie BEFORE element.js loads
       try {
         var savedLang = localStorage.getItem('veloce_language');
         if (!savedLang || savedLang === 'en') {
-          // If preference is English or unset, guarantee googtrans is completely purged before Google Translate loads
+          // If preference is English or unset, guarantee googtrans is completely purged
           purgeGoogleTranslateCookies();
         } else {
           var gtLang = savedLang === 'zh' ? 'zh-CN' : savedLang;
@@ -241,8 +299,10 @@
           if (window.location.hostname && window.location.hostname !== 'localhost') {
             document.cookie = "googtrans=/en/" + gtLang + "; domain=." + window.location.hostname + "; path=/;";
           }
+          // Only lazy load Google Translate if a non-English language is active
+          loadGoogleTranslateScript();
         }
-      } catch (e) {}
+      } catch (e) { }
     })();
 
     function googleTranslateElementInit() {
@@ -259,7 +319,6 @@
       }
     }
   </script>
-  <script type="text/javascript" src="https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit" async defer></script>
 </body>
 
 </html>

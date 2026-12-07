@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { META_PIXEL_ID } from '../lib/analytics';
+import { META_PIXEL_ID, trackMetaEvent } from '../lib/analytics';
 
 export { META_PIXEL_ID };
 
@@ -106,14 +106,8 @@ export default function MetaPixelTracker({ currentTab }: MetaPixelTrackerProps =
       return;
     }
 
-    // 3. On every later change of location.pathname or location.search, call fbq PageView safely
-    if (typeof window !== 'undefined' && typeof (window as any).fbq === 'function') {
-      try {
-        (window as any).fbq('track', 'PageView');
-      } catch (err) {
-        console.warn('[Meta Pixel] PageView tracking notice:', err);
-      }
-    }
+    // 3. On every later change of location.pathname or location.search, fire deduplicated PageView
+    void trackMetaEvent('PageView');
 
     lastTabRef.current = currentTab;
   }, [location.pathname, location.search, currentTab]);

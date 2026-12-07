@@ -422,13 +422,14 @@ export default function Header({
         <div className="w-full max-w-[1440px] mx-auto flex items-center justify-between gap-2 sm:gap-4 lg:gap-5 xl:gap-8">
           {/* Brand Logo: VELOCE / ROPENIX */}
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              onClick={() => setCurrentTab('home')}
+            <a
+              href="/"
+              onClick={(e) => { e.preventDefault(); setCurrentTab('home'); }}
               className="flex items-center gap-1.5 cursor-pointer text-left focus:outline-none select-none group"
             >
               <VeloceLogo size="sm" className="sm:hidden" light={false} />
               <VeloceLogo size="md" className="hidden sm:flex" light={false} />
-            </button>
+            </a>
           </div>
 
           {/* Center Search Bar with Integrated Primary CTA Button */}
@@ -587,39 +588,33 @@ export default function Header({
                     </p>
                   </div>
 
-                  <button
-                    onClick={() => {
-                      setCurrentTab('track');
-                      setIsUserMenuOpen(false);
-                    }}
+                  <a
+                    href="/track"
+                    onClick={(e) => { e.preventDefault(); setCurrentTab('track'); setIsUserMenuOpen(false); }}
                     className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors cursor-pointer"
                   >
                     <Truck className="w-4 h-4 text-emerald-500 shrink-0" />
                     <span>{t('trackOrders')}</span>
-                  </button>
+                  </a>
 
-                  <button
-                    onClick={() => {
-                      setCurrentTab('user');
-                      setIsUserMenuOpen(false);
-                    }}
+                  <a
+                    href="/account"
+                    onClick={(e) => { e.preventDefault(); setCurrentTab('user'); setIsUserMenuOpen(false); }}
                     className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors cursor-pointer"
                   >
                     <User className="w-4 h-4 text-indigo-500 shrink-0" />
                     <span>{isAuthenticated ? t('customerProfile') : 'Sign In / Register'}</span>
-                  </button>
+                  </a>
 
                   {isAuthenticated && user?.role === 'admin' && (
-                    <button
-                      onClick={() => {
-                        setCurrentTab('admin');
-                        setIsUserMenuOpen(false);
-                      }}
+                    <a
+                      href="/admin"
+                      onClick={(e) => { e.preventDefault(); setCurrentTab('admin'); setIsUserMenuOpen(false); }}
                       className="w-full text-left px-3 py-2 rounded-lg hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center gap-2 text-xs font-bold text-indigo-600 dark:text-indigo-400 transition-colors cursor-pointer"
                     >
                       <LayoutDashboard className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
                       <span>Admin Dashboard</span>
-                    </button>
+                    </a>
                   )}
 
                   {isAuthenticated && (
@@ -818,7 +813,7 @@ export default function Header({
       </div>
 
       {/* 3. CATEGORY & SPECIALS SUB-NAVBAR */}
-      <div className="w-full max-w-full bg-slate-50/90 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 px-2.5 sm:px-6 lg:px-8 py-1.5 select-none shadow-2xs overflow-hidden">
+      <div className="hidden sm:block w-full max-w-full bg-slate-50/90 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 px-2.5 sm:px-6 lg:px-8 py-1.5 select-none shadow-2xs overflow-hidden">
         <div className="w-full max-w-[1440px] mx-auto flex items-center justify-between gap-1.5 sm:gap-3 lg:gap-4 py-0.5">
           {/* Left Category Button & Navigation Links */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1">
@@ -1078,8 +1073,8 @@ export default function Header({
 
             {/* Scrollable Categories List */}
             <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-white dark:bg-slate-900">
-              {/* Quick Actions (Borderless, Outline-Free Pills) */}
-              <div className="grid grid-cols-2 gap-2">
+              {/* Quick Actions (Full width on mobile, stacked 1 per row) */}
+              <div className="grid grid-cols-1 gap-2">
                 <button
                   type="button"
                   onClick={() => handleCategoryClick()}
@@ -1098,63 +1093,65 @@ export default function Header({
                 </button>
               </div>
 
-              {/* Departments List with Seamless, Borderless Rows */}
+              {/* Departments List with Seamless, Borderless Rows - 1 per row on mobile */}
               <div className="space-y-1">
                 <p className="text-[10px] uppercase font-mono tracking-wider text-slate-400 dark:text-slate-500 px-2 mb-1.5">
                   Departments ({rootCategories.length})
                 </p>
                 {rootCategories.length > 0 ? (
-                  rootCategories.map((rootCat) => {
-                    const childSubs = storedCategories.filter(
-                      (c) => c.parentId === rootCat.id && c.status === 'Active'
-                    );
-                    const isExpanded = !!expandedCategories[rootCat.id];
-                    return (
-                      <div
-                        key={rootCat.id}
-                        className="rounded-xl overflow-hidden transition-colors"
-                      >
-                        <div className="flex items-center justify-between py-2 px-3 rounded-xl hover:bg-slate-100/70 dark:hover:bg-slate-800/60 active:bg-slate-100 dark:active:bg-slate-800 transition-colors">
-                          <button
-                            type="button"
-                            onClick={() => handleCategoryClick(rootCat.name)}
-                            className="flex-1 text-left text-xs font-medium text-slate-800 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer truncate outline-none focus:outline-none"
-                          >
-                            {rootCat.name}
-                          </button>
-                          {childSubs.length > 0 && (
+                  <div className="grid grid-cols-1 gap-1">
+                    {rootCategories.map((rootCat) => {
+                      const childSubs = storedCategories.filter(
+                        (c) => c.parentId === rootCat.id && c.status === 'Active'
+                      );
+                      const isExpanded = !!expandedCategories[rootCat.id];
+                      return (
+                        <div
+                          key={rootCat.id}
+                          className="rounded-xl overflow-hidden transition-colors"
+                        >
+                          <div className="flex items-center justify-between py-2 px-3 rounded-xl hover:bg-slate-100/70 dark:hover:bg-slate-800/60 active:bg-slate-100 dark:active:bg-slate-800 transition-colors">
                             <button
                               type="button"
-                              onClick={(e) => toggleCategoryExpanded(rootCat.id, e)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/50 dark:hover:text-slate-200 dark:hover:bg-slate-700/50 transition-colors cursor-pointer ml-1.5 shrink-0 outline-none focus:outline-none"
-                              aria-label={`Toggle ${rootCat.name} subcategories`}
+                              onClick={() => handleCategoryClick(rootCat.name)}
+                              className="flex-1 text-left text-xs font-medium text-slate-800 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer truncate outline-none focus:outline-none"
                             >
-                              {isExpanded ? (
-                                <ChevronDown className="w-4 h-4 text-indigo-600 dark:text-indigo-400 stroke-[1.5]" />
-                              ) : (
-                                <ChevronRight className="w-4 h-4 stroke-[1.5]" />
-                              )}
+                              {rootCat.name}
                             </button>
+                            {childSubs.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={(e) => toggleCategoryExpanded(rootCat.id, e)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/50 dark:hover:text-slate-200 dark:hover:bg-slate-700/50 transition-colors cursor-pointer ml-1.5 shrink-0 outline-none focus:outline-none"
+                                aria-label={`Toggle ${rootCat.name} subcategories`}
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="w-4 h-4 text-indigo-600 dark:text-indigo-400 stroke-[1.5]" />
+                                ) : (
+                                  <ChevronRight className="w-4 h-4 stroke-[1.5]" />
+                                )}
+                              </button>
+                            )}
+                          </div>
+                          {childSubs.length > 0 && isExpanded && (
+                            <div className="bg-slate-50/70 dark:bg-slate-850/60 rounded-xl my-1 py-1.5 px-2 space-y-0.5 animate-in slide-in-from-top-1 duration-150">
+                              {childSubs.map((sub) => (
+                                <button
+                                  key={sub.id}
+                                  type="button"
+                                  onClick={() => handleCategoryClick(rootCat.name, sub.name)}
+                                  className="w-full text-left py-2 px-2.5 rounded-lg text-xs font-normal text-slate-600 dark:text-slate-400 hover:text-indigo-600 hover:bg-white dark:hover:bg-slate-800 transition-colors flex items-center justify-between cursor-pointer outline-none focus:outline-none"
+                                >
+                                  <span className="truncate">{sub.name}</span>
+                                  <ChevronRight className="w-3 h-3 text-slate-300 dark:text-slate-600 shrink-0 ml-1" />
+                                </button>
+                              ))}
+                            </div>
                           )}
                         </div>
-                        {childSubs.length > 0 && isExpanded && (
-                          <div className="bg-slate-50/70 dark:bg-slate-850/60 rounded-xl my-1 py-1.5 px-2 space-y-0.5 animate-in slide-in-from-top-1 duration-150">
-                            {childSubs.map((sub) => (
-                              <button
-                                key={sub.id}
-                                type="button"
-                                onClick={() => handleCategoryClick(rootCat.name, sub.name)}
-                                className="w-full text-left py-2 px-2.5 rounded-lg text-xs font-normal text-slate-600 dark:text-slate-400 hover:text-indigo-600 hover:bg-white dark:hover:bg-slate-800 transition-colors flex items-center justify-between cursor-pointer outline-none focus:outline-none"
-                              >
-                                <span className="truncate">{sub.name}</span>
-                                <ChevronRight className="w-3 h-3 text-slate-300 dark:text-slate-600 shrink-0 ml-1" />
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })
+                      );
+                    })}
+                  </div>
                 ) : (
                   <div className="py-6 text-center text-xs text-slate-400 font-light italic">
                     No categories configured yet.
@@ -1247,55 +1244,55 @@ export default function Header({
                 <p className="text-[10px] uppercase font-mono tracking-wider text-slate-400 dark:text-slate-500 px-1 mb-2">
                   Navigation
                 </p>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => { setCurrentTab('home'); setIsMobileMenuOpen(false); }}
-                    className={`p-3 rounded-xl border text-left text-xs font-medium transition-all cursor-pointer flex flex-col gap-1.5 shadow-3xs ${
+                <div className="grid grid-cols-1 gap-2">
+                  <a
+                    href="/"
+                    onClick={(e) => { e.preventDefault(); setCurrentTab('home'); setIsMobileMenuOpen(false); }}
+                    className={`w-full p-3 rounded-xl text-left text-xs font-medium transition-all cursor-pointer flex flex-row items-center gap-3 ${
                       currentTab === 'home'
-                        ? 'border-indigo-600 bg-indigo-50/60 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
-                        : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 hover:border-slate-300'
+                        ? 'bg-indigo-50/60 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
+                        : 'bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
                     }`}
                   >
-                    <Home className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <Home className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
                     <span>{t('overview')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setCurrentTab('store'); setIsMobileMenuOpen(false); }}
-                    className={`p-3 rounded-xl border text-left text-xs font-medium transition-all cursor-pointer flex flex-col gap-1.5 shadow-3xs ${
+                  </a>
+                  <a
+                    href="/store"
+                    onClick={(e) => { e.preventDefault(); setCurrentTab('store'); setIsMobileMenuOpen(false); }}
+                    className={`w-full p-3 rounded-xl text-left text-xs font-medium transition-all cursor-pointer flex flex-row items-center gap-3 ${
                       currentTab === 'store'
-                        ? 'border-indigo-600 bg-indigo-50/60 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
-                        : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 hover:border-slate-300'
+                        ? 'bg-indigo-50/60 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
+                        : 'bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
                     }`}
                   >
-                    <ShoppingBag className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <ShoppingBag className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
                     <span>{t('store')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setCurrentTab('services'); setIsMobileMenuOpen(false); }}
-                    className={`p-3 rounded-xl border text-left text-xs font-medium transition-all cursor-pointer flex flex-col gap-1.5 shadow-3xs ${
+                  </a>
+                  <a
+                    href="/services"
+                    onClick={(e) => { e.preventDefault(); setCurrentTab('services'); setIsMobileMenuOpen(false); }}
+                    className={`w-full p-3 rounded-xl text-left text-xs font-medium transition-all cursor-pointer flex flex-row items-center gap-3 ${
                       currentTab === 'services'
-                        ? 'border-indigo-600 bg-indigo-50/60 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
-                        : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 hover:border-slate-300'
+                        ? 'bg-indigo-50/60 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
+                        : 'bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
                     }`}
                   >
-                    <Layers className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <Layers className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
                     <span>{t('services')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setCurrentTab('blog'); setIsMobileMenuOpen(false); }}
-                    className={`p-3 rounded-xl border text-left text-xs font-medium transition-all cursor-pointer flex flex-col gap-1.5 shadow-3xs ${
+                  </a>
+                  <a
+                    href="/blog"
+                    onClick={(e) => { e.preventDefault(); setCurrentTab('blog'); setIsMobileMenuOpen(false); }}
+                    className={`w-full p-3 rounded-xl text-left text-xs font-medium transition-all cursor-pointer flex flex-row items-center gap-3 ${
                       currentTab === 'blog'
-                        ? 'border-indigo-600 bg-indigo-50/60 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
-                        : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 hover:border-slate-300'
+                        ? 'bg-indigo-50/60 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
+                        : 'bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
                     }`}
                   >
-                    <BookOpen className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <BookOpen className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
                     <span>{t('insights')}</span>
-                  </button>
+                  </a>
                 </div>
               </div>
 
@@ -1318,17 +1315,60 @@ export default function Header({
                       <ChevronRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {rootCategories.slice(0, 8).map((cat) => (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        onClick={() => handleCategoryClick(cat.name)}
-                        className="px-2.5 py-1.5 bg-slate-100/80 hover:bg-indigo-50 dark:bg-slate-800 dark:hover:bg-slate-750 text-slate-700 hover:text-indigo-600 dark:text-slate-200 dark:hover:text-white rounded-lg text-xs font-normal transition-colors cursor-pointer outline-none focus:outline-none"
-                      >
-                        {cat.name}
-                      </button>
-                    ))}
+                  <div className="space-y-1">
+                    {rootCategories.slice(0, 8).map((cat) => {
+                      const childSubs = storedCategories.filter(
+                        (c) => c.parentId === cat.id && c.status === 'Active'
+                      );
+                      const isExpanded = !!expandedCategories[cat.id];
+                      
+                      return (
+                        <div key={cat.id}>
+                          <div className="flex items-center justify-between py-1.5 px-1 rounded-lg hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors">
+                            <button
+                              type="button"
+                              onClick={() => handleCategoryClick(cat.name)}
+                              className="flex-1 text-left text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer outline-none focus:outline-none"
+                            >
+                              {cat.name}
+                            </button>
+                            {childSubs.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleCategoryExpanded(cat.id, e);
+                                }}
+                                className="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 transition-colors cursor-pointer ml-1 shrink-0 outline-none focus:outline-none"
+                                aria-label={`Toggle ${cat.name} subcategories`}
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                                ) : (
+                                  <ChevronRight className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
+                          </div>
+                          
+                          {/* Nested Subcategories */}
+                          {childSubs.length > 0 && isExpanded && (
+                            <div className="ml-3 border-l border-slate-200 dark:border-slate-700 pl-2 space-y-0.5 mt-0.5">
+                              {childSubs.map((sub) => (
+                                <button
+                                  key={sub.id}
+                                  type="button"
+                                  onClick={() => handleCategoryClick(cat.name, sub.name)}
+                                  className="w-full text-left py-1.5 px-1 rounded-lg text-xs font-normal text-slate-600 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors cursor-pointer outline-none focus:outline-none"
+                                >
+                                  {sub.name}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}

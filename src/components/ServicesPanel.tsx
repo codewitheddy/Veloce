@@ -32,6 +32,7 @@ import {
   Layers
 } from 'lucide-react';
 import { CustomClothingRequest, FileAttachment } from '../types';
+import { trackLead } from '../lib/analytics';
 
 interface ServicesPanelProps {
   products?: any[];
@@ -391,6 +392,12 @@ export default function ServicesPanel({ setCurrentTab }: ServicesPanelProps) {
 
       if (response.ok && data.success) {
         setSubmissionSuccess(data.request);
+        void trackLead('bespoke_tailoring_request', {
+          category: garmentType === 'Other' ? otherGarmentType.trim() : garmentType,
+          email: payload.email,
+          phone: payload.phone,
+          fullName: payload.fullName,
+        });
       } else {
         setErrors({ form: data.error || 'Failed to submit request. Please try again.' });
       }

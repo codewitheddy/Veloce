@@ -95,11 +95,11 @@ export class ErrorBoundary extends React.Component<Props, State> {
       return (
         <div 
           id="error-boundary-wrapper"
-          className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4 sm:p-6 md:p-8 font-sans"
+          className="w-full h-full min-h-[400px] bg-slate-950 text-slate-100 flex items-center justify-center p-4 sm:p-6 md:p-8 font-sans overflow-auto"
         >
           <div 
             id="error-boundary-card"
-            className="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl relative"
+            className="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl relative my-auto"
           >
             <div className="relative z-10 space-y-6">
               {/* Header Icon & Title */}

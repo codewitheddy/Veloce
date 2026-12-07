@@ -75,7 +75,13 @@ import { siteSettingsApi } from './services/siteSettingsApi';
 import { hasValidAdminSession } from './utils/authTokens';
 import { useCartSync } from './hooks/useCartSync';
 import { usePageTracking } from './hooks/usePageTracking';
-import { trackAddToCart, trackRemoveFromCart, trackViewItem } from './lib/analytics';
+import {
+  trackAddToCart,
+  trackRemoveFromCart,
+  trackViewItem,
+  trackAddToWishlist,
+  syncMetaAdvancedMatching,
+} from './lib/analytics';
 
 export default function App() {
   const { settings } = useSiteSettings();
@@ -96,6 +102,18 @@ export default function App() {
   useEffect(() => {
     siteSettingsApi.getSettings().catch((err) => console.warn('Site settings init note:', err));
   }, []);
+
+  // Sync Meta Pixel Advanced Matching when authenticated user changes
+  useEffect(() => {
+    if (isAuthenticated && user?.email) {
+      syncMetaAdvancedMatching({
+        email: user.email,
+        phone: user.phone,
+        name: user.name,
+        id: user.id,
+      });
+    }
+  }, [isAuthenticated, user?.email, user?.phone, user?.name, user?.id]);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -194,6 +212,8 @@ export default function App() {
     }
     if (
       path === '/store' ||
+      path.startsWith('/store/') ||
+      path.startsWith('/category/') ||
       path === '/products' ||
       path === '/shop' ||
       path === '/catalog' ||
@@ -629,6 +649,8 @@ export default function App() {
       const params = new URLSearchParams(window.location.search);
       const cat = params.get('category');
       if (cat) return cat;
+      const catMatch = window.location.pathname.match(/^\/category\/([^/]+)/i);
+      if (catMatch) return decodeURIComponent(catMatch[1]).replace(/-/g, ' ');
     }
     return 'All';
   });
@@ -685,7 +707,9 @@ export default function App() {
         setCurrentTab(tab);
 
         const params = new URLSearchParams(window.location.search);
-        const targetProdId = params.get('product') || params.get('productId');
+        const pathMatchProduct = window.location.pathname.match(/^\/store\/([^/]+)/i);
+        const pathMatchCategory = window.location.pathname.match(/^\/category\/([^/]+)/i);
+        const targetProdId = params.get('product') || params.get('productId') || (pathMatchProduct ? decodeURIComponent(pathMatchProduct[1]) : null);
         if (tab === 'store') {
           if (targetProdId) {
             const cleanTarget = decodeURIComponent(targetProdId).trim().toLowerCase();
@@ -714,6 +738,8 @@ export default function App() {
 
         if (params.get('category')) {
           setSelectedCategory(params.get('category') || 'All');
+        } else if (pathMatchCategory) {
+          setSelectedCategory(decodeURIComponent(pathMatchCategory[1]).replace(/-/g, ' '));
         }
         if (params.get('subcategory')) {
           setSelectedSubcategory(params.get('subcategory') || 'All');
@@ -1001,7 +1027,8 @@ export default function App() {
   const [pendingProductRestore, setPendingProductRestore] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     const params = new URLSearchParams(window.location.search);
-    const prodIdFromUrl = params.get('product') || params.get('productId');
+    const pathMatch = window.location.pathname.match(/^\/store\/([^/]+)/i);
+    const prodIdFromUrl = params.get('product') || params.get('productId') || (pathMatch ? decodeURIComponent(pathMatch[1]) : null);
     if (prodIdFromUrl) return decodeURIComponent(prodIdFromUrl).trim();
     const savedTab = sessionStorage.getItem('veloce_active_tab') || localStorage.getItem('veloce_active_tab');
     if (savedTab === 'store' || window.location.pathname === '/store') {
@@ -1071,7 +1098,8 @@ export default function App() {
     }
 
     const params = new URLSearchParams(window.location.search);
-    const prodIdFromUrl = params.get('product') || params.get('productId');
+    const pathMatch = window.location.pathname.match(/^\/store\/([^/]+)/i);
+    const prodIdFromUrl = params.get('product') || params.get('productId') || (pathMatch ? decodeURIComponent(pathMatch[1]) : null);
     const prodId =
       prodIdFromUrl ||
       pendingProductRestore ||
@@ -1671,7 +1699,7 @@ export default function App() {
   // Real-time operations
   const handleAddToCart = (product: Product, quantity: number, vars: Record<string, string>) => {
     // GA4 Ecommerce Event: add_to_cart (currency KES)
-    trackAddToCart(product, quantity, vars);
+    void trackAddToCart(product, quantity, vars); // Fire and forget
 
     setCart((prevCart) => {
       // Find matching item by ID and exact variations match
@@ -2668,8 +2696,12 @@ export default function App() {
       return;
     }
 
+    const targetProd = products.find((p) => String(p.id) === String(productId));
     setWishlist((prev) => {
       const exists = prev.includes(productId);
+      if (!exists && targetProd) {
+        void trackAddToWishlist(targetProd);
+      }
       return exists
         ? prev.filter((id) => id !== productId)
         : [...prev, productId];

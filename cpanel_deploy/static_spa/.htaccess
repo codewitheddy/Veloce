@@ -23,6 +23,29 @@
   RewriteRule ^(.*)$ https://ropenix.co.ke/$1 [L,R=301]
 
   # ----------------------------------------------------------------------------
+  # 1.2 /home and /home/ -> / (301)
+  # Do not apply to /api, /uploads, /assets, /sitemap.xml, /robots.txt
+  # ----------------------------------------------------------------------------
+  RewriteRule ^home/?$ / [R=301,L]
+
+  # ----------------------------------------------------------------------------
+  # 1.3 Remove trailing slash (except root "/")
+  # Preserves query string via %{QUERY_STRING}; skip static files/dirs/assets
+  # ----------------------------------------------------------------------------
+  RewriteCond %{REQUEST_URI} ^/(.+)/$
+  RewriteCond %{REQUEST_URI} !^/(api|uploads|assets|og-images)/ [NC]
+  RewriteCond %{REQUEST_FILENAME} !-d
+  RewriteCond %{QUERY_STRING} ^$
+  RewriteRule ^(.+)/$ /$1 [R=301,L]
+
+  # Trailing slash with query string preserved
+  RewriteCond %{REQUEST_URI} ^/(.+)/$
+  RewriteCond %{REQUEST_URI} !^/(api|uploads|assets|og-images)/ [NC]
+  RewriteCond %{REQUEST_FILENAME} !-d
+  RewriteCond %{QUERY_STRING} .+
+  RewriteRule ^(.+)/$ /$1?%{QUERY_STRING} [R=301,L]
+
+  # ----------------------------------------------------------------------------
   # 2. Block Access to Sensitive Files & Dotfiles
   # ----------------------------------------------------------------------------
   RewriteRule (^|/)\.(?!well-known) - [F]

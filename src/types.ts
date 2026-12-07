@@ -164,6 +164,8 @@ export interface Product {
   taxId?: string;
   status?: 'Active' | 'Inactive' | 'Draft' | 'Archived' | 'scheduled' | 'published' | 'draft' | 'archived';
   publishAt?: string;
+  isFeatured?: boolean;
+  is_featured?: boolean;
   paymentRestriction?: 'prepaid' | 'cod' | 'both';
   features?: string[];
   specifications?: { key: string; value: string }[];
@@ -178,9 +180,12 @@ export interface Product {
   sizeGuideType?: string;
   size_guide_type?: string;
   availableSizes?: string[];
+  available_sizes?: string[];
   material?: string;
   colorOptions?: string[];
+  color_options?: string[];
   careInstructions?: string;
+  care_instructions?: string;
 
   // Category-Specific Fields: Food & Beverages
   ingredients?: string;

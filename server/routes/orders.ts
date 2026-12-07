@@ -35,8 +35,10 @@ import { requireAuth, requireAdmin, getAuthTokenFromRequest, extractUserFromToke
 import { validateBody } from '../middleware/validate';
 import { validateCart } from '../services/cartValidation';
 import { cartStreamManager } from '../services/cartStream';
-import { loadProductsCache, persistProductsCache } from './products';
+import { loadProductsCache, persistProductsCache, setCachedProduct } from './products';
+import { saveMysqlProduct } from '../../src/lib/mysql-db';
 import { trackingRateLimiter } from '../middleware/rateLimit';
+import { sendOrderPurchaseCapi } from '../services/metaCapi';
 
 const router = Router();
 
@@ -408,6 +410,9 @@ router.post('/', validateBody(CreateOrderSchema), async (req: Request, res: Resp
         prod.stock = Math.max(0, currentStock - item.quantity);
         prod.updated_at = new Date().toISOString();
 
+        await saveMysqlProduct(prod);
+        setCachedProduct(prod);
+
         // Broadcast real-time stock change via cartStreamManager
         cartStreamManager.broadcastProductChange(prod.id, {
           stock: prod.stock,
@@ -460,6 +465,18 @@ router.post('/', validateBody(CreateOrderSchema), async (req: Request, res: Resp
     };
 
     const savedOrder = await saveSqliteOrder(newOrderPayload);
+
+    // Dispatch authoritative server-side Meta CAPI Purchase event (deduplicated via purchase_${orderId})
+    try {
+      void sendOrderPurchaseCapi(savedOrder, req, {
+        eventId: `purchase_${String(orderId)}`,
+        fbp: orderData?._meta?.fbp,
+        fbc: orderData?._meta?.fbc,
+        eventSourceUrl: orderData?._meta?.eventSourceUrl,
+      });
+    } catch (capiErr) {
+      console.warn('[Orders API] Meta CAPI dispatch notice:', capiErr);
+    }
 
     // Broadcast in real-time to active admin browser dashboards (desktop window alert + audio chime)
     try {

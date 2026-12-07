@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { newsletterService } from '../services/api';
 import { NewsletterSubscribeResponse, Order } from '../types';
+import { trackLead } from '../lib/analytics';
 
 interface NewsletterSubscriptionProps {
   variant?: 'card' | 'compact' | 'banner';
@@ -104,6 +105,11 @@ export default function NewsletterSubscription({
       if (res.success) {
         setResponse(res);
         setUnsubscribedPrompt(false);
+        void trackLead('newsletter_subscription', {
+          category: source || 'newsletter',
+          email: email.trim(),
+          fullName: firstName.trim() || undefined,
+        });
         if (onSubscribeSuccess) {
           onSubscribeSuccess(res);
         }

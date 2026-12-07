@@ -596,6 +596,11 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      // Ensure Google Translate script is loaded on demand
+      if (typeof (window as any).loadGoogleTranslateScript === 'function') {
+        (window as any).loadGoogleTranslateScript();
+      }
+
       const gtLang = lang === 'zh' ? 'zh-CN' : lang;
 
       // 1. Maintain cross-domain & local cookies so page reloads stay in selected language

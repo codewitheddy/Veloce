@@ -115,12 +115,17 @@ async function generateThumbnailWithSharp(
  * Reports storage status. Cloudinary is explicitly disabled in favor of self-hosted WebP.
  */
 router.get(['/status', '/cloudinary/status'], (_req: Request, res: Response) => {
+  const uploadsDir = (() => { try { return ensureUploadsDir(); } catch (e: any) { return `ERROR: ${e?.message}`; } })();
   res.json({
     configured: false,
     externalCdn: false,
     storage: 'local',
     sharpAvailable: Boolean(sharp),
     source: 'self_hosted',
+    uploadsDir,
+    uploadsDirExists: (() => { try { return require('fs').existsSync(uploadsDir); } catch { return false; } })(),
+    cwd: process.cwd(),
+    dirname: typeof __dirname !== 'undefined' ? __dirname : 'N/A',
     message: 'High-performance self-hosted WebP image storage active on local server.',
   });
 });
@@ -246,21 +251,42 @@ router.post('/optimize', async (req: Request, res: Response) => {
  * Returns all uploaded assets in public/uploads/ with product usage tracking
  */
 router.get('/library', async (_req: Request, res: Response) => {
+  let uploadsDir = '';
   try {
-    const uploadsDir = ensureUploadsDir();
-    const allFiles = await fs.promises.readdir(uploadsDir);
+    uploadsDir = ensureUploadsDir();
+  } catch (dirErr: any) {
+    return res.json({
+      success: true, files: [], totalCount: 0, usedCount: 0, unusedCount: 0,
+      _warning: `Could not resolve uploads directory: ${dirErr?.message}`,
+    });
+  }
 
-    // Fetch products to track where images are currently used
-    let products: any[] = [];
-    try {
-      products = (await getMysqlProducts()) || [];
-    } catch (dbErr) {
-      console.warn('[Upload Library] Could not query products for usage map:', dbErr);
-    }
+  // Directory may not exist yet on a fresh cPanel deploy — return empty list
+  if (!fs.existsSync(uploadsDir)) {
+    return res.json({ success: true, files: [], totalCount: 0, usedCount: 0, unusedCount: 0 });
+  }
 
-    // Build usage map: filename -> list of product names and IDs
-    const usageMap: Record<string, { productNames: string[]; productIds: string[] }> = {};
+  let allFiles: string[] = [];
+  try {
+    allFiles = await fs.promises.readdir(uploadsDir);
+  } catch (readdirErr: any) {
+    return res.json({
+      success: true, files: [], totalCount: 0, usedCount: 0, unusedCount: 0,
+      _warning: `Uploads directory not readable (${uploadsDir}): ${readdirErr?.message}`,
+    });
+  }
 
+  // Fetch products for usage tracking — failure here must not kill the whole endpoint
+  let products: any[] = [];
+  try {
+    products = (await getMysqlProducts()) || [];
+  } catch (dbErr: any) {
+    console.warn('[Upload Library] Could not query products for usage map:', dbErr?.message);
+  }
+
+  // Build usage map: filename -> list of product names and IDs
+  const usageMap: Record<string, { productNames: string[]; productIds: string[] }> = {};
+  try {
     products.forEach((p: any) => {
       const pName = p.name || 'Unnamed Product';
       const pId = String(p.id || '');
@@ -293,61 +319,55 @@ router.get('/library', async (_req: Request, res: Response) => {
         Object.values(p.colorImages).forEach(inspectUrl);
       }
     });
-
-    const fileItems = await Promise.all(
-      allFiles
-        .filter((file) => {
-          if (file.startsWith('.')) return false;
-          if (file.startsWith('thumb_')) return false; // Thumbnails are linked to parent files
-          const ext = path.extname(file).toLowerCase();
-          return ['.webp', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.avif'].includes(ext);
-        })
-        .map(async (file) => {
-          const filePath = path.join(uploadsDir, file);
-          try {
-            const stats = await fs.promises.stat(filePath);
-            const ext = path.extname(file).replace('.', '').toUpperCase();
-            const thumbName = `thumb_${file}`;
-            const hasThumb = fs.existsSync(path.join(uploadsDir, thumbName));
-
-            const usageInfo =
-              usageMap[file.toLowerCase()] ||
-              usageMap[file] || { productNames: [], productIds: [] };
-
-            return {
-              id: file,
-              filename: file,
-              name: file.replace(/^prod_\d+_|^rev_\d+_|^opt_\d+_/, ''),
-              url: `/uploads/${file}`,
-              thumbnailUrl: hasThumb ? `/uploads/${thumbName}` : `/uploads/${file}`,
-              size: stats.size,
-              createdAt: stats.mtime.toISOString(),
-              extension: ext,
-              usedInProducts: usageInfo.productNames,
-              usedInProductIds: usageInfo.productIds,
-              isUsed: usageInfo.productNames.length > 0,
-            };
-          } catch {
-            return null;
-          }
-        })
-    );
-
-    const validFiles = fileItems
-      .filter(Boolean)
-      .sort((a, b) => new Date(b!.createdAt).getTime() - new Date(a!.createdAt).getTime());
-
-    return res.json({
-      success: true,
-      files: validFiles,
-      totalCount: validFiles.length,
-      usedCount: validFiles.filter((f) => f!.isUsed).length,
-      unusedCount: validFiles.filter((f) => !f!.isUsed).length,
-    });
-  } catch (err: any) {
-    console.error('[Upload Library Error]:', err);
-    return res.status(500).json({ success: false, error: 'Failed to retrieve media library files.' });
+  } catch (mapErr: any) {
+    console.warn('[Upload Library] Error building usage map:', mapErr?.message);
   }
+
+  // Build file list — each file is individually guarded
+  const fileResults = await Promise.allSettled(
+    allFiles
+      .filter((file) => {
+        if (file.startsWith('.')) return false;
+        if (file.startsWith('thumb_')) return false;
+        const ext = path.extname(file).toLowerCase();
+        return ['.webp', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.avif'].includes(ext);
+      })
+      .map(async (file) => {
+        const filePath = path.join(uploadsDir, file);
+        const stats = await fs.promises.stat(filePath);
+        const ext = path.extname(file).replace('.', '').toUpperCase();
+        const thumbName = `thumb_${file}`;
+        const hasThumb = fs.existsSync(path.join(uploadsDir, thumbName));
+        const usageInfo = usageMap[file.toLowerCase()] || usageMap[file] || { productNames: [], productIds: [] };
+
+        return {
+          id: file,
+          filename: file,
+          name: file.replace(/^prod_\d+_|^rev_\d+_|^opt_\d+_/, ''),
+          url: `/uploads/${file}`,
+          thumbnailUrl: hasThumb ? `/uploads/${thumbName}` : `/uploads/${file}`,
+          size: stats.size,
+          createdAt: stats.mtime.toISOString(),
+          extension: ext,
+          usedInProducts: usageInfo.productNames,
+          usedInProductIds: usageInfo.productIds,
+          isUsed: usageInfo.productNames.length > 0,
+        };
+      })
+  );
+
+  const validFiles = fileResults
+    .filter((r) => r.status === 'fulfilled')
+    .map((r) => (r as PromiseFulfilledResult<any>).value)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  return res.json({
+    success: true,
+    files: validFiles,
+    totalCount: validFiles.length,
+    usedCount: validFiles.filter((f) => f.isUsed).length,
+    unusedCount: validFiles.filter((f) => !f.isUsed).length,
+  });
 });
 
 /**

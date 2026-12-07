@@ -8,6 +8,7 @@ import { Mail, Phone, MapPin, Check, HelpCircle, ShieldAlert, Sparkles, ChevronR
 import { buildAdminCustomServiceRequestEmail, createEmailId, getCurrentTimestamp } from '../lib/emailNotifier';
 import { EmailNotification } from './EmailToaster';
 import { contactService } from '../services/api';
+import { trackLead } from '../lib/analytics';
 
 interface ContactAboutProps {
   onTriggerEmailToast?: (toast: EmailNotification) => void;
@@ -134,6 +135,12 @@ export default function ContactAbout({ onTriggerEmailToast }: ContactAboutProps)
       if (res && res.success) {
         setSuccessToast(true);
         setSuccessMessage(res.message || 'Thank you! Your message has been sent successfully. We will get back to you shortly.');
+        void trackLead('contact_inquiry', {
+          category: inquirySubject.trim() || 'Customer Support',
+          email: inquiryEmail.trim(),
+          phone: inquiryPhone.trim(),
+          fullName: inquiryName.trim(),
+        });
         
         // Optional local toast for UI feedback
         if (onTriggerEmailToast) {

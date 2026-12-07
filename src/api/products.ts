@@ -42,10 +42,12 @@ export const productsApi = {
     }
 
     const rawResults = Array.isArray(data?.results) ? data.results : [];
+    const pageNum = Number(data?.page || params?.page || 1);
+    const totalPages = Number(data?.totalPages || (data?.total ? Math.ceil(data.total / (params?.page_size || 50)) : 1));
     return {
-      count: Number(data?.count || rawResults.length),
-      next: data?.next || null,
-      previous: data?.previous || null,
+      count: Number(data?.total ?? data?.count ?? rawResults.length),
+      next: data?.next || (pageNum < totalPages ? `?page=${pageNum + 1}` : null),
+      previous: data?.previous || (pageNum > 1 ? `?page=${pageNum - 1}` : null),
       results: rawResults.map(mapBackendProductToFrontend),
     };
   },
@@ -74,6 +76,8 @@ export const productsApi = {
       category: productData.category || 'General',
       type: productData.type || 'physical',
       status: productData.status || 'Active',
+      isFeatured: Boolean(productData.isFeatured ?? productData.is_featured),
+      is_featured: Boolean(productData.isFeatured ?? productData.is_featured),
       image_url: productData.imageUrl || '',
       stock: productData.stock !== undefined && productData.stock !== null ? productData.stock : 10,
       low_stock_threshold: productData.lowStockThreshold || 5,

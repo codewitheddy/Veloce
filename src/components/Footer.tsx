@@ -142,64 +142,49 @@ export default function Footer({ setCurrentTab }: FooterProps) {
             </h4>
             <ul className="flex flex-col gap-2.5 text-xs text-[#8c8c8c] font-light">
               <li>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCurrentTab('blog');
-                    scrollToTop();
-                  }}
-                  className="hover:text-white transition-colors text-left cursor-pointer bg-transparent p-0 border-0"
+                <a
+                  href="/blog"
+                  onClick={(e) => { e.preventDefault(); setCurrentTab('blog'); scrollToTop(); }}
+                  className="hover:text-white transition-colors text-left cursor-pointer block"
                 >
                   Fashion News
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCurrentTab('store');
-                    scrollToTop();
-                  }}
-                  className="hover:text-white transition-colors text-left cursor-pointer bg-transparent p-0 border-0"
+                <a
+                  href="/store"
+                  onClick={(e) => { e.preventDefault(); setCurrentTab('store'); scrollToTop(); }}
+                  className="hover:text-white transition-colors text-left cursor-pointer block"
                 >
                   Latest products
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCurrentTab('cart');
-                    scrollToTop();
-                  }}
-                  className="hover:text-white transition-colors text-left cursor-pointer bg-transparent p-0 border-0"
+                <a
+                  href="/checkout"
+                  onClick={(e) => { e.preventDefault(); setCurrentTab('cart'); scrollToTop(); }}
+                  className="hover:text-white transition-colors text-left cursor-pointer block"
                 >
                   Your cart
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCurrentTab('user');
-                    scrollToTop();
-                  }}
-                  className="hover:text-white transition-colors text-left cursor-pointer bg-transparent p-0 border-0"
+                <a
+                  href="/account"
+                  onClick={(e) => { e.preventDefault(); setCurrentTab('user'); scrollToTop(); }}
+                  className="hover:text-white transition-colors text-left cursor-pointer block"
                 >
                   Track And Trace
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCurrentTab('store');
-                    scrollToTop();
-                  }}
-                  className="hover:text-white transition-colors text-left cursor-pointer bg-transparent p-0 border-0"
+                <a
+                  href="/store"
+                  onClick={(e) => { e.preventDefault(); setCurrentTab('store'); scrollToTop(); }}
+                  className="hover:text-white transition-colors text-left cursor-pointer block"
                 >
                   Wishlist
-                </button>
+                </a>
               </li>
             </ul>
           </div>
@@ -222,28 +207,22 @@ export default function Footer({ setCurrentTab }: FooterProps) {
                 </button>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCurrentTab('services');
-                    scrollToTop();
-                  }}
-                  className="hover:text-white transition-colors text-left cursor-pointer bg-transparent p-0 border-0"
+                <a
+                  href="/services"
+                  onClick={(e) => { e.preventDefault(); setCurrentTab('services'); scrollToTop(); }}
+                  className="hover:text-white transition-colors text-left cursor-pointer block"
                 >
                   How do I order
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCurrentTab('home');
-                    scrollToTop();
-                  }}
-                  className="hover:text-white transition-colors text-left cursor-pointer bg-transparent p-0 border-0"
+                <a
+                  href="/"
+                  onClick={(e) => { e.preventDefault(); setCurrentTab('home'); scrollToTop(); }}
+                  className="hover:text-white transition-colors text-left cursor-pointer block"
                 >
                   About Store
-                </button>
+                </a>
               </li>
               <li>
                 <a
@@ -254,28 +233,22 @@ export default function Footer({ setCurrentTab }: FooterProps) {
                 </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCurrentTab('privacy');
-                    scrollToTop();
-                  }}
-                  className="hover:text-white transition-colors text-left cursor-pointer bg-transparent p-0 border-0"
+                <a
+                  href="/privacy"
+                  onClick={(e) => { e.preventDefault(); setCurrentTab('privacy'); scrollToTop(); }}
+                  className="hover:text-white transition-colors text-left cursor-pointer block"
                 >
                   Privacy Policy
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCurrentTab('unsubscribe');
-                    scrollToTop();
-                  }}
-                  className="hover:text-white transition-colors text-left cursor-pointer bg-transparent p-0 border-0"
+                <a
+                  href="/unsubscribe"
+                  onClick={(e) => { e.preventDefault(); setCurrentTab('unsubscribe'); scrollToTop(); }}
+                  className="hover:text-white transition-colors text-left cursor-pointer block"
                 >
                   Email Preferences
-                </button>
+                </a>
               </li>
             </ul>
           </div>

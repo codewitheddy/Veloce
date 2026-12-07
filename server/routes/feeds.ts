@@ -1,7 +1,7 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
+ *
  * Dynamic Product Catalog Feeds
  * Supports Meta (Facebook & Instagram Shopping / Advantage+ Catalog Ads)
  * and Google Merchant Center (RSS 2.0 / XML, CSV, and TSV formats).
@@ -11,6 +11,15 @@ import { Router, Request, Response } from 'express';
 import { loadProductsCache } from './products';
 
 const router = Router();
+
+/**
+ * Ensure raw catalog feeds can be fetched by Meta/Google bots
+ * without being indexed as organic search web pages.
+ */
+router.use((_req, res, next) => {
+  res.setHeader('X-Robots-Tag', 'noindex, follow');
+  next();
+});
 
 /**
  * Helper to determine current server protocol and host
@@ -27,7 +36,7 @@ function getBaseUrl(req: Request): string {
  */
 function cleanDescription(rawDesc: string | undefined): string {
   if (!rawDesc || typeof rawDesc !== 'string') {
-    return 'Exclusive handcrafted fashion, luxury timepieces and bespoke apparel from Ropenix Collections.';
+    return 'Curated fashion, bespoke tailoring, and everyday essentials from Ropenix Collections.';
   }
   const clean = rawDesc
     .replace(/<[^>]*>?/gm, ' ')
@@ -57,6 +66,132 @@ function resolveImageUrl(imgUrl: string | undefined, baseUrl: string): string {
 }
 
 /**
+ * Map storefront category to standard Google Product Category taxonomy
+ */
+function mapGoogleProductCategory(category?: string, subcategory?: string): string {
+  const combined = `${category || ''} ${subcategory || ''}`.toLowerCase();
+  if (/shoe|footwear|sneaker|heel|boot|sandal/.test(combined)) {
+    return 'Apparel & Accessories > Shoes';
+  }
+  if (/bag|watch|jewelry|jewellery|accessor|belt|hat|sunglass/.test(combined)) {
+    return 'Apparel & Accessories > Clothing Accessories';
+  }
+  if (/beauty|skin|cosmetic|fragrance|perfume|makeup|hair/.test(combined)) {
+    return 'Health & Beauty > Personal Care';
+  }
+  if (/home|living|decor|kitchen|bedding|furniture/.test(combined)) {
+    return 'Home & Garden';
+  }
+  if (/electronic|gadget|audio|phone|laptop|watch|tech/.test(combined)) {
+    return 'Electronics';
+  }
+  if (/baby|kid|toddler|infant|maternity/.test(combined)) {
+    return 'Baby & Toddler';
+  }
+  if (/sport|fitness|outdoor|gym/.test(combined)) {
+    return 'Sporting Goods';
+  }
+  if (/food|beverage|snack|grocery|coffee|tea/.test(combined)) {
+    return 'Food, Beverages & Tobacco';
+  }
+  return 'Apparel & Accessories > Clothing';
+}
+
+function extractColorAndSize(prod: any): { color: string; size: string } {
+  let color = '';
+  let size = '';
+
+  const colorOpts = prod.colorOptions || prod.color_options;
+  if (Array.isArray(colorOpts) && colorOpts.length > 0) {
+    color = colorOpts
+      .map((c: any) => (typeof c === 'string' ? c : c?.name || c?.label || ''))
+      .filter(Boolean)
+      .slice(0, 3)
+      .join('/');
+  }
+
+  const sizeOpts = prod.availableSizes || prod.available_sizes;
+  if (Array.isArray(sizeOpts) && sizeOpts.length > 0) {
+    size = sizeOpts.map((s: any) => String(s).trim()).filter(Boolean).slice(0, 5).join('/');
+  }
+
+  if ((!color || !size) && Array.isArray(prod.variations)) {
+    for (const v of prod.variations) {
+      const vName = String(v?.name || '').toLowerCase();
+      const vals = Array.isArray(v?.values) ? v.values : [];
+      if (!color && vName.includes('color') && vals.length > 0) {
+        color = vals.slice(0, 3).join('/');
+      }
+      if (!size && vName.includes('size') && vals.length > 0) {
+        size = vals.slice(0, 5).join('/');
+      }
+    }
+  }
+
+  return { color, size };
+}
+
+function buildNormalizedFeedItem(prod: any, baseUrl: string) {
+  // Always prioritize prod.id first so it strictly matches Meta Pixel/CAPI `content_ids`
+  const prodId = String(prod.id ?? prod.sku);
+  const title = prod.name || prod.title || 'Untitled Product';
+  const desc = cleanDescription(prod.description || prod.shortDescription || prod.detailedDescription);
+  const link = `${baseUrl}/store?product=${encodeURIComponent(prodId)}`;
+  const primaryImg = resolveImageUrl(prod.imageUrl || prod.image_url || (prod.images && prod.images[0]) || prod.image, baseUrl);
+  const gallery = (Array.isArray(prod.images) ? prod.images : [])
+    .filter((img: string) => img && img !== prod.imageUrl && img !== prod.image)
+    .slice(0, 10)
+    .map((img: string) => resolveImageUrl(img, baseUrl));
+
+  const isAvailable = (prod.stock === null || prod.stock > 0 || (prod.stockQty && prod.stockQty > 0)) && prod.status === 'Active';
+  const availability = isAvailable ? 'in stock' : 'out of stock';
+  const condition = 'new';
+  const brand = prod.brand || 'Ropenix Collections';
+  const productType = [prod.category, prod.subcategory].filter(Boolean).join(' > ') || 'Fashion & Accessories';
+  const googleProductCategory = mapGoogleProductCategory(prod.category, prod.subcategory);
+  const mpn = prod.sku ? String(prod.sku) : `ROP-${prodId}`;
+  const gtin = prod.gtin || prod.barcode || '';
+  const identifierExists = gtin ? 'yes' : 'no';
+
+  const numericPrice = Number(prod.price) || 0;
+  const numericOrig = Number(prod.originalPrice || prod.previousPrice || 0);
+  const isOnSale = numericOrig > numericPrice && numericPrice > 0;
+  const currency = 'KES';
+
+  const priceStr = isOnSale ? `${numericOrig.toFixed(2)} ${currency}` : `${numericPrice.toFixed(2)} ${currency}`;
+  const salePriceStr = isOnSale ? `${numericPrice.toFixed(2)} ${currency}` : '';
+
+  const customLabel0 = isOnSale ? 'on_sale' : 'regular_price';
+  const customLabel1 = prod.isFeatured || prod.featured ? 'featured' : prod.isBestseller ? 'bestseller' : 'standard';
+  const customLabel2 = String(prod.category || 'general').slice(0, 100);
+  const { color, size } = extractColorAndSize(prod);
+
+  return {
+    prodId,
+    title,
+    desc,
+    link,
+    primaryImg,
+    gallery,
+    availability,
+    condition,
+    brand,
+    productType,
+    googleProductCategory,
+    mpn,
+    gtin,
+    identifierExists,
+    priceStr,
+    salePriceStr,
+    customLabel0,
+    customLabel1,
+    customLabel2,
+    color,
+    size,
+  };
+}
+
+/**
  * Escape CSV cell value according to RFC 4180
  */
 function csvEscape(val: any): string {
@@ -83,7 +218,6 @@ async function getExportProducts(): Promise<any[]> {
   const allProducts = await loadProductsCache();
   if (!Array.isArray(allProducts)) return [];
   return allProducts.filter((p: any) => {
-    // Only export active, non-archived, non-hidden storefront products
     return (
       p.status !== 'Draft' &&
       p.status !== 'Archived' &&
@@ -101,64 +235,47 @@ router.get(['/meta.xml', '/facebook.xml', '/catalog.xml', '/products.xml'], asyn
   try {
     const baseUrl = getBaseUrl(req);
     const products = await getExportProducts();
-    const currency = 'KES';
 
     let itemsXml = '';
 
     for (const prod of products) {
-      const prodId = prod.id || prod.sku;
-      const title = prod.name || prod.title || 'Untitled Product';
-      const desc = cleanDescription(prod.description || prod.shortDescription || prod.detailedDescription);
-      const link = `${baseUrl}/store?product=${encodeURIComponent(prodId)}`;
-      
-      const primaryImg = resolveImageUrl(prod.imageUrl || (prod.images && prod.images[0]) || prod.image, baseUrl);
-      
-      const gallery = (Array.isArray(prod.images) ? prod.images : [])
-        .filter((img: string) => img && img !== prod.imageUrl && img !== prod.image)
-        .slice(0, 10);
-      
+      const item = buildNormalizedFeedItem(prod, baseUrl);
       let additionalImagesXml = '';
-      for (const gImg of gallery) {
-        additionalImagesXml += `\n      <g:additional_image_link>${resolveImageUrl(gImg, baseUrl)}</g:additional_image_link>`;
+      for (const gImg of item.gallery) {
+        additionalImagesXml += `\n      <g:additional_image_link>${gImg}</g:additional_image_link>`;
       }
 
-      const isAvailable = (prod.stock > 0 || (prod.stockQty && prod.stockQty > 0)) && prod.status === 'Active';
-      const availability = isAvailable ? 'in stock' : 'out of stock';
-      const condition = 'new';
-      const brand = prod.brand || 'Ropenix Collections';
-      const productType = [prod.category, prod.subcategory].filter(Boolean).join(' > ') || 'Fashion & Accessories';
-
-      const numericPrice = Number(prod.price) || 0;
-      const numericOrig = Number(prod.originalPrice || prod.previousPrice || 0);
-
-      let priceStr = `${numericPrice.toFixed(2)} ${currency}`;
-      let salePriceStr = '';
-
-      if (numericOrig > numericPrice) {
-        priceStr = `${numericOrig.toFixed(2)} ${currency}`;
-        salePriceStr = `\n      <g:sale_price>${numericPrice.toFixed(2)} ${currency}</g:sale_price>`;
-      }
+      const salePriceXml = item.salePriceStr ? `\n      <g:sale_price>${item.salePriceStr}</g:sale_price>` : '';
+      const gtinXml = item.gtin ? `\n      <g:gtin>${cdata(String(item.gtin))}</g:gtin>` : '';
+      const colorXml = item.color ? `\n      <g:color>${cdata(item.color)}</g:color>` : '';
+      const sizeXml = item.size ? `\n      <g:size>${cdata(item.size)}</g:size>` : '';
 
       itemsXml += `
     <item>
-      <g:id>${cdata(String(prodId))}</g:id>
-      <g:title>${cdata(title)}</g:title>
-      <g:description>${cdata(desc)}</g:description>
-      <g:link>${link}</g:link>
-      <g:image_link>${primaryImg}</g:image_link>${additionalImagesXml}
-      <g:brand>${cdata(brand)}</g:brand>
-      <g:condition>${condition}</g:condition>
-      <g:availability>${availability}</g:availability>
-      <g:price>${priceStr}</g:price>${salePriceStr}
-      <g:product_type>${cdata(productType)}</g:product_type>
-      <g:item_group_id>${cdata(String(prodId))}</g:item_group_id>
+      <g:id>${cdata(item.prodId)}</g:id>
+      <g:title>${cdata(item.title)}</g:title>
+      <g:description>${cdata(item.desc)}</g:description>
+      <g:link>${item.link}</g:link>
+      <g:image_link>${item.primaryImg}</g:image_link>${additionalImagesXml}
+      <g:brand>${cdata(item.brand)}</g:brand>
+      <g:mpn>${cdata(item.mpn)}</g:mpn>${gtinXml}
+      <g:identifier_exists>${item.identifierExists}</g:identifier_exists>
+      <g:condition>${item.condition}</g:condition>
+      <g:availability>${item.availability}</g:availability>
+      <g:price>${item.priceStr}</g:price>${salePriceXml}
+      <g:google_product_category>${cdata(item.googleProductCategory)}</g:google_product_category>
+      <g:product_type>${cdata(item.productType)}</g:product_type>
+      <g:item_group_id>${cdata(item.prodId)}</g:item_group_id>${colorXml}${sizeXml}
+      <g:custom_label_0>${cdata(item.customLabel0)}</g:custom_label_0>
+      <g:custom_label_1>${cdata(item.customLabel1)}</g:custom_label_1>
+      <g:custom_label_2>${cdata(item.customLabel2)}</g:custom_label_2>
     </item>`;
     }
 
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss xmlns:g="http://base.google.com/ns/1.0" version="2.0">
   <channel>
-    <title>Ropenix Collections | Meta Product Catalog Feed</title>
+    <title>Ropenix Collections | Meta &amp; Google Product Catalog Feed</title>
     <link>${baseUrl}</link>
     <description>Dynamic real-time product feed for Meta Commerce Manager, Facebook Shop, Instagram Shopping and Google Merchant Center.</description>
     <lastBuildDate>${new Date().toUTCString()}</lastBuildDate>${itemsXml}
@@ -182,7 +299,6 @@ router.get(['/meta.csv', '/facebook.csv', '/catalog.csv', '/products.csv'], asyn
   try {
     const baseUrl = getBaseUrl(req);
     const products = await getExportProducts();
-    const currency = 'KES';
 
     const headers = [
       'id',
@@ -196,56 +312,45 @@ router.get(['/meta.csv', '/facebook.csv', '/catalog.csv', '/products.csv'], asyn
       'image_link',
       'additional_image_link',
       'brand',
+      'mpn',
+      'identifier_exists',
+      'google_product_category',
       'product_type',
-      'item_group_id'
+      'item_group_id',
+      'color',
+      'size',
+      'custom_label_0',
+      'custom_label_1',
+      'custom_label_2'
     ];
 
     const rows: string[] = [headers.join(',')];
 
     for (const prod of products) {
-      const prodId = prod.id || prod.sku;
-      const title = prod.name || prod.title || 'Untitled Product';
-      const desc = cleanDescription(prod.description || prod.shortDescription || prod.detailedDescription);
-      const link = `${baseUrl}/store?product=${encodeURIComponent(prodId)}`;
-      const primaryImg = resolveImageUrl(prod.imageUrl || (prod.images && prod.images[0]) || prod.image, baseUrl);
-      
-      const gallery = (Array.isArray(prod.images) ? prod.images : [])
-        .filter((img: string) => img && img !== prod.imageUrl && img !== prod.image)
-        .slice(0, 10)
-        .map((img: string) => resolveImageUrl(img, baseUrl))
-        .join(',');
-
-      const isAvailable = (prod.stock > 0 || (prod.stockQty && prod.stockQty > 0)) && prod.status === 'Active';
-      const availability = isAvailable ? 'in stock' : 'out of stock';
-      const condition = 'new';
-      const brand = prod.brand || 'Ropenix Collections';
-      const productType = [prod.category, prod.subcategory].filter(Boolean).join(' > ') || 'Fashion & Accessories';
-
-      const numericPrice = Number(prod.price) || 0;
-      const numericOrig = Number(prod.originalPrice || prod.previousPrice || 0);
-
-      let priceStr = `${numericPrice.toFixed(2)} ${currency}`;
-      let salePriceStr = '';
-
-      if (numericOrig > numericPrice) {
-        priceStr = `${numericOrig.toFixed(2)} ${currency}`;
-        salePriceStr = `${numericPrice.toFixed(2)} ${currency}`;
-      }
+      const item = buildNormalizedFeedItem(prod, baseUrl);
 
       const rowValues = [
-        csvEscape(prodId),
-        csvEscape(title),
-        csvEscape(desc),
-        csvEscape(availability),
-        csvEscape(condition),
-        csvEscape(priceStr),
-        csvEscape(salePriceStr),
-        csvEscape(link),
-        csvEscape(primaryImg),
-        csvEscape(gallery),
-        csvEscape(brand),
-        csvEscape(productType),
-        csvEscape(prodId)
+        csvEscape(item.prodId),
+        csvEscape(item.title),
+        csvEscape(item.desc),
+        csvEscape(item.availability),
+        csvEscape(item.condition),
+        csvEscape(item.priceStr),
+        csvEscape(item.salePriceStr),
+        csvEscape(item.link),
+        csvEscape(item.primaryImg),
+        csvEscape(item.gallery.join(',')),
+        csvEscape(item.brand),
+        csvEscape(item.mpn),
+        csvEscape(item.identifierExists),
+        csvEscape(item.googleProductCategory),
+        csvEscape(item.productType),
+        csvEscape(item.prodId),
+        csvEscape(item.color),
+        csvEscape(item.size),
+        csvEscape(item.customLabel0),
+        csvEscape(item.customLabel1),
+        csvEscape(item.customLabel2),
       ];
 
       rows.push(rowValues.join(','));
@@ -271,7 +376,6 @@ router.get(['/meta.tsv', '/facebook.tsv'], async (req: Request, res: Response) =
   try {
     const baseUrl = getBaseUrl(req);
     const products = await getExportProducts();
-    const currency = 'KES';
 
     const headers = [
       'id',
@@ -284,47 +388,38 @@ router.get(['/meta.tsv', '/facebook.tsv'], async (req: Request, res: Response) =
       'link',
       'image_link',
       'brand',
-      'product_type'
+      'mpn',
+      'identifier_exists',
+      'google_product_category',
+      'product_type',
+      'item_group_id',
+      'custom_label_0',
+      'custom_label_1'
     ];
 
     const rows: string[] = [headers.join('\t')];
+    const cleanTsv = (s: string) => (s || '').replace(/[\t\r\n]+/g, ' ').trim();
 
     for (const prod of products) {
-      const prodId = prod.id || prod.sku;
-      const title = (prod.name || prod.title || 'Untitled Product').replace(/[\t\r\n]+/g, ' ');
-      const desc = cleanDescription(prod.description || prod.shortDescription).replace(/[\t\r\n]+/g, ' ');
-      const link = `${baseUrl}/store?product=${encodeURIComponent(prodId)}`;
-      const primaryImg = resolveImageUrl(prod.imageUrl || (prod.images && prod.images[0]) || prod.image, baseUrl);
-      
-      const isAvailable = (prod.stock > 0 || (prod.stockQty && prod.stockQty > 0)) && prod.status === 'Active';
-      const availability = isAvailable ? 'in stock' : 'out of stock';
-      const condition = 'new';
-      const brand = (prod.brand || 'Ropenix Collections').replace(/[\t\r\n]+/g, ' ');
-      const productType = ([prod.category, prod.subcategory].filter(Boolean).join(' > ') || 'Fashion & Accessories').replace(/[\t\r\n]+/g, ' ');
-
-      const numericPrice = Number(prod.price) || 0;
-      const numericOrig = Number(prod.originalPrice || prod.previousPrice || 0);
-
-      let priceStr = `${numericPrice.toFixed(2)} ${currency}`;
-      let salePriceStr = '';
-
-      if (numericOrig > numericPrice) {
-        priceStr = `${numericOrig.toFixed(2)} ${currency}`;
-        salePriceStr = `${numericPrice.toFixed(2)} ${currency}`;
-      }
-
+      const item = buildNormalizedFeedItem(prod, baseUrl);
       rows.push([
-        prodId,
-        title,
-        desc,
-        availability,
-        condition,
-        priceStr,
-        salePriceStr,
-        link,
-        primaryImg,
-        brand,
-        productType
+        cleanTsv(item.prodId),
+        cleanTsv(item.title),
+        cleanTsv(item.desc),
+        item.availability,
+        item.condition,
+        item.priceStr,
+        item.salePriceStr,
+        item.link,
+        item.primaryImg,
+        cleanTsv(item.brand),
+        cleanTsv(item.mpn),
+        item.identifierExists,
+        cleanTsv(item.googleProductCategory),
+        cleanTsv(item.productType),
+        cleanTsv(item.prodId),
+        item.customLabel0,
+        item.customLabel1,
       ].join('\t'));
     }
 
@@ -353,7 +448,8 @@ router.get('/', async (req: Request, res: Response) => {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Ropenix Collections - Meta & Google Catalog Feeds</title>
+  <meta name="robots" content="noindex, nofollow">
+  <title>Ropenix Collections - Meta &amp; Google Catalog Feeds</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 40px 20px; display: flex; justify-content: center; }
     .card { background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 32px; max-width: 720px; width: 100%; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3); }
@@ -371,9 +467,9 @@ router.get('/', async (req: Request, res: Response) => {
 </head>
 <body>
   <div class="card">
-    <div class="badge">● Live & Synced (${products.length} Products Active)</div>
-    <h1>Meta & Google Product Catalog Data Feeds</h1>
-    <p>Use these dynamic URLs in Meta Commerce Manager (Facebook & Instagram Shopping) and Google Merchant Center. They update automatically whenever products or prices change.</p>
+    <div class="badge">● Live &amp; Synced (${products.length} Products Active)</div>
+    <h1>Meta &amp; Google Product Catalog Data Feeds</h1>
+    <p>Use these dynamic URLs in Meta Commerce Manager (Facebook &amp; Instagram Shopping) and Google Merchant Center. Product IDs match Pixel &amp; Conversions API <code>content_ids</code> automatically.</p>
 
     <div class="feed-item">
       <div class="feed-title">
@@ -429,7 +525,9 @@ router.get('/', async (req: Request, res: Response) => {
       headers: [
         'id', 'title', 'description', 'availability', 'condition',
         'price', 'sale_price', 'link', 'image_link', 'additional_image_link',
-        'brand', 'product_type', 'item_group_id'
+        'brand', 'mpn', 'identifier_exists', 'google_product_category',
+        'product_type', 'item_group_id', 'color', 'size',
+        'custom_label_0', 'custom_label_1', 'custom_label_2'
       ]
     });
   } catch (err) {

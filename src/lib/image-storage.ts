@@ -18,11 +18,44 @@ try {
   console.warn('[Image Storage] sharp not available, using raw buffer write.');
 }
 
-const UPLOADS_DIR = path.resolve(process.cwd(), 'public', 'uploads');
+/**
+ * Resolves upload directory path with the following precedence:
+ * 1. UPLOADS_DIR environment variable (if absolute path) → Production cPanel support
+ * 2. __dirname-relative path (robust on Phusion Passenger where cwd() may be unreliable)
+ * 3. Default: public/uploads relative to process.cwd()
+ */
+const UPLOADS_DIR = (() => {
+  // Priority 1: explicit env var (cPanel persistent uploads outside app dir)
+  const envPath = process.env.UPLOADS_DIR;
+  if (envPath && path.isAbsolute(envPath)) {
+    console.log('[Image Storage] Using persistent uploads directory from UPLOADS_DIR env:', envPath);
+    return envPath;
+  }
+
+  // Priority 2: __dirname-relative (reliable on Phusion Passenger / cPanel)
+  // In production the compiled file is dist/server.cjs, so __dirname is dist/
+  // We want <appRoot>/public/uploads, i.e. one level up from dist/
+  try {
+    if (typeof __dirname === 'string' && __dirname) {
+      const candidate = path.resolve(__dirname, '..', 'public', 'uploads');
+      return candidate;
+    }
+  } catch (_) {}
+
+  // Priority 3: cwd-relative fallback
+  const defaultPath = path.resolve(process.cwd(), 'public', 'uploads');
+  console.log('[Image Storage] Using default uploads directory:', defaultPath);
+  return defaultPath;
+})();
 
 export function ensureUploadsDir(): string {
   if (!fs.existsSync(UPLOADS_DIR)) {
-    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+    try {
+      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+      console.log('[Image Storage] Created uploads directory:', UPLOADS_DIR);
+    } catch (err) {
+      console.error('[Image Storage] Failed to create uploads directory:', err);
+    }
   }
   return UPLOADS_DIR;
 }

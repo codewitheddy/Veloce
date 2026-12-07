@@ -82,6 +82,7 @@ export const tagVariants = cva(
 export interface TagProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement>,
     VariantProps<typeof tagVariants> {
+  active?: boolean;
   onRemove?: () => void;
 }
 

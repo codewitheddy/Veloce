@@ -333,6 +333,7 @@ export function ProductFormEditor({
   onAddCategory,
 }: ProductFormEditorProps) {
   const isEditing = !!initialProduct?.id;
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   // Active section tab in single-page editor
   const [activeTab, setActiveTab] = useState<SectionTabId>('basic_info');
@@ -341,17 +342,24 @@ export function ProductFormEditor({
   const scrollToSection = (sectionId: SectionTabId) => {
     setActiveTab(sectionId);
     const el = document.getElementById(`section-${sectionId}`);
-    if (el) {
-      const yOffset = -90; // account for sticky header offset
-      const y = el.getBoundingClientRect().top + window.pageYOffset + yOffset;
-      window.scrollTo({ top: y, behavior: 'smooth' });
+    const container = scrollContainerRef.current || document.getElementById('product-form-scroll-container');
+    if (el && container) {
+      const containerRect = container.getBoundingClientRect();
+      const elRect = el.getBoundingClientRect();
+      const scrollOffset = elRect.top - containerRect.top + container.scrollTop - 24;
+      container.scrollTo({ top: Math.max(0, scrollOffset), behavior: 'smooth' });
+    } else if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   };
 
   // Track active section on scroll
   useEffect(() => {
+    const container = scrollContainerRef.current || document.getElementById('product-form-scroll-container');
+    if (!container) return;
+
     const handleScroll = () => {
-      const scrollPos = window.scrollY + 140;
+      const scrollPos = container.scrollTop + 140;
       for (let i = SECTION_TABS.length - 1; i >= 0; i--) {
         const tab = SECTION_TABS[i];
         const el = document.getElementById(`section-${tab.id}`);
@@ -361,8 +369,8 @@ export function ProductFormEditor({
         }
       }
     };
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
+    container.addEventListener('scroll', handleScroll, { passive: true });
+    return () => container.removeEventListener('scroll', handleScroll);
   }, []);
   const [role, setRole] = useState<UserRole>(currentUserRole);
 
@@ -418,6 +426,15 @@ export function ProductFormEditor({
     'draft' | 'scheduled' | 'published' | 'archived' | 'Active' | 'Inactive'
   >( (initialProduct?.status as any) || 'draft');
   const [publishAt, setPublishAt] = useState(initialProduct?.publishAt || '');
+  const [isFeatured, setIsFeatured] = useState<boolean>(() => {
+    const raw =
+      initialProduct?.isFeatured !== undefined
+        ? initialProduct.isFeatured
+        : (initialProduct as any)?.is_featured !== undefined
+        ? (initialProduct as any).is_featured
+        : draftData?.isFeatured;
+    return raw === true || raw === 1 || raw === '1' || raw === 'true';
+  });
   const [prodType, setProdType] = useState<'physical' | 'digital' | 'service'>(
     initialProduct?.type || draftData?.prodType || 'physical'
   );
@@ -1453,47 +1470,85 @@ export function ProductFormEditor({
   // Category Specific States: Clothes & Wearables & Custom Made Fashion
   const [includeSizeGuide, setIncludeSizeGuide] = useState<boolean>(() => {
     if (isInitialFood) return false;
+    const rawGuide = (initialProduct as any)?.hasSizeGuide ?? (initialProduct as any)?.has_size_guide;
     const explicitFalse =
-      initialProduct?.hasSizeGuide === false ||
-      (initialProduct as any)?.has_size_guide === false ||
-      initialProduct?.hasSizeGuide === 0 ||
-      (initialProduct as any)?.has_size_guide === 0 ||
-      initialProduct?.hasSizeGuide === 'false' ||
-      (initialProduct as any)?.has_size_guide === 'false' ||
-      initialProduct?.hasSizeGuide === '0' ||
-      (initialProduct as any)?.has_size_guide === '0';
+      rawGuide === false ||
+      rawGuide === 0 ||
+      rawGuide === 'false' ||
+      rawGuide === '0';
     if (explicitFalse) return false;
-    if (initialProduct?.hasSizeGuide !== undefined) return Boolean(initialProduct.hasSizeGuide);
-    if ((initialProduct as any)?.has_size_guide !== undefined) return Boolean((initialProduct as any).has_size_guide);
+    if (rawGuide !== undefined) return Boolean(rawGuide);
     return false;
   });
   const [sizeGuidePreset, setSizeGuidePreset] = useState<string>(() => {
     if (initialProduct?.sizeGuideType) return initialProduct.sizeGuideType;
+    if ((initialProduct as any)?.size_guide_type) return (initialProduct as any).size_guide_type;
     return 'custom_women';
   });
   const [isSizeGuidePreviewOpen, setIsSizeGuidePreviewOpen] = useState(false);
   const [sizeGuideTab, setSizeGuideTab] = useState<'edit' | 'preview'>('edit');
-  const [sizeGuide, setSizeGuide] = useState(isInitialFood ? '' : (initialProduct?.sizeGuide || ''));
+  const [sizeGuide, setSizeGuide] = useState<string>(() => {
+    if (isInitialFood) return '';
+    const raw = initialProduct?.sizeGuide ?? (initialProduct as any)?.size_guide;
+    return typeof raw === 'string' ? raw : (raw ? String(raw) : '');
+  });
   const [availableSizes, setAvailableSizes] = useState<string[]>(() => {
     if (isInitialFood) return [];
-    if (Array.isArray(initialProduct?.availableSizes)) return initialProduct.availableSizes;
-    if (typeof initialProduct?.availableSizes === 'string' && (initialProduct.availableSizes as string).trim()) {
-      return (initialProduct.availableSizes as string).split(',').map((s) => s.trim()).filter(Boolean);
+    const raw = initialProduct?.availableSizes ?? (initialProduct as any)?.available_sizes;
+    if (Array.isArray(raw)) return raw.filter(Boolean);
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.filter(Boolean);
+      } catch {}
+      return raw.split(',').map((s) => s.trim()).filter(Boolean);
     }
     return [];
   });
   const [material, setMaterial] = useState(initialProduct?.material || '');
   const [colorOptions, setColorOptions] = useState<string[]>(() => {
     if (isInitialFood) return [];
-    if (Array.isArray(initialProduct?.colorOptions)) return initialProduct.colorOptions;
-    if (typeof initialProduct?.colorOptions === 'string' && (initialProduct.colorOptions as string).trim()) {
-      return (initialProduct.colorOptions as string).split(',').map((c) => c.trim()).filter(Boolean);
+    const raw = initialProduct?.colorOptions ?? (initialProduct as any)?.color_options;
+    if (Array.isArray(raw)) return raw.filter(Boolean);
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.filter(Boolean);
+      } catch {}
+      return raw.split(',').map((c) => c.trim()).filter(Boolean);
     }
     return [];
   });
   const [careInstructions, setCareInstructions] = useState(initialProduct?.careInstructions || '');
   const [customSizeInput, setCustomSizeInput] = useState('');
   const [customColorInput, setCustomColorInput] = useState('');
+
+  // Safe normalized state accessors
+  const safeAvailableSizes: string[] = useMemo(() => {
+    if (Array.isArray(availableSizes)) return availableSizes.filter(Boolean);
+    if (typeof availableSizes === 'string') {
+      try {
+        const parsed = JSON.parse(availableSizes);
+        if (Array.isArray(parsed)) return parsed.filter(Boolean);
+      } catch {}
+      return (availableSizes as string).split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    return [];
+  }, [availableSizes]);
+
+  const safeColorOptions: string[] = useMemo(() => {
+    if (Array.isArray(colorOptions)) return colorOptions.filter(Boolean);
+    if (typeof colorOptions === 'string') {
+      try {
+        const parsed = JSON.parse(colorOptions);
+        if (Array.isArray(parsed)) return parsed.filter(Boolean);
+      } catch {}
+      return (colorOptions as string).split(',').map((c) => c.trim()).filter(Boolean);
+    }
+    return [];
+  }, [colorOptions]);
+
+  const safeSizeGuide: string = typeof sizeGuide === 'string' ? sizeGuide : (sizeGuide ? String(sizeGuide) : '');
 
   // Category Specific States: Food & Beverages
   const [ingredients, setIngredients] = useState(initialProduct?.ingredients || '');
@@ -1618,8 +1673,8 @@ export function ProductFormEditor({
   // Auto-adapt size guide preset and enable toggle when fashion/clothing/men/women category is selected
   useEffect(() => {
     const isFashionOrClothing = activeCategoryType === 'clothing';
-    if (!initialProduct?.id && isFashionOrClothing && !includeSizeGuide && !sizeGuide.trim()) {
-      const lowerName = resolvedCategoryName.toLowerCase();
+    if (!initialProduct?.id && isFashionOrClothing && !includeSizeGuide && !safeSizeGuide.trim()) {
+      const lowerName = (resolvedCategoryName || '').toLowerCase();
       let targetPresetId = 'custom_women';
       if (lowerName.includes('men') && !lowerName.includes('women')) {
         targetPresetId = 'mens_tailoring';
@@ -1635,7 +1690,7 @@ export function ProductFormEditor({
       setSizeGuidePreset(preset.id);
       setSizeGuide(preset.markdown);
       setIncludeSizeGuide(true);
-      if (availableSizes.length === 0 || (availableSizes.length === 4 && availableSizes.includes('S') && availableSizes.includes('M'))) {
+      if (safeAvailableSizes.length === 0 || (safeAvailableSizes.length === 4 && safeAvailableSizes.includes('S') && safeAvailableSizes.includes('M'))) {
         setAvailableSizes(preset.suggestedSizes);
       }
     } else if (!isFashionOrClothing && !initialProduct && !includeSizeGuide) {
@@ -1644,6 +1699,29 @@ export function ProductFormEditor({
       setColorOptions([]);
     }
   }, [categoryId, activeCategoryType, resolvedCategoryName]);
+
+  // Guard against browser focus-scrolling on locked admin-mode viewport ancestors when toggling size guide
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const resetAncestorScroll = () => {
+      try {
+        if (document.documentElement.scrollTop !== 0) document.documentElement.scrollTop = 0;
+        if (document.body.scrollTop !== 0) document.body.scrollTop = 0;
+        const rootEl = document.getElementById('root');
+        if (rootEl && rootEl.scrollTop !== 0) rootEl.scrollTop = 0;
+        const vpEl = document.getElementById('product-form-viewport');
+        if (vpEl && vpEl.scrollTop !== 0) vpEl.scrollTop = 0;
+        const parentVp = vpEl?.parentElement;
+        if (parentVp && parentVp.scrollTop !== 0) parentVp.scrollTop = 0;
+        if (parentVp?.parentElement && parentVp.parentElement.scrollTop !== 0) {
+          parentVp.parentElement.scrollTop = 0;
+        }
+      } catch {}
+    };
+    resetAncestorScroll();
+    const raf = window.requestAnimationFrame(resetAncestorScroll);
+    return () => window.cancelAnimationFrame(raf);
+  }, [includeSizeGuide, sizeGuideTab, sizeGuidePreset]);
 
   // Sync all product fields and media assets if initialProduct is updated or switched
   useEffect(() => {
@@ -1792,54 +1870,58 @@ export function ProductFormEditor({
       }
 
       // Sync Sizing, Size Guide, Materials, and Care Instructions
+      const rawHasGuide = (initialProduct as any)?.hasSizeGuide ?? (initialProduct as any)?.has_size_guide;
       const explicitFalse =
-        initialProduct.hasSizeGuide === false ||
-        (initialProduct as any).has_size_guide === false ||
-        initialProduct.hasSizeGuide === 0 ||
-        (initialProduct as any).has_size_guide === 0 ||
-        initialProduct.hasSizeGuide === 'false' ||
-        (initialProduct as any).has_size_guide === 'false' ||
-        initialProduct.hasSizeGuide === '0' ||
-        (initialProduct as any).has_size_guide === '0';
+        rawHasGuide === false ||
+        rawHasGuide === 0 ||
+        rawHasGuide === 'false' ||
+        rawHasGuide === '0';
 
-      const hasGuide = !explicitFalse && Boolean(
-        initialProduct.hasSizeGuide ||
-        (initialProduct as any).has_size_guide
-      );
+      const hasGuide = !explicitFalse && Boolean(rawHasGuide);
       setIncludeSizeGuide(hasGuide);
       if (initialProduct.sizeGuideType || (initialProduct as any).size_guide_type) {
         setSizeGuidePreset(initialProduct.sizeGuideType || (initialProduct as any).size_guide_type);
       }
-      if (initialProduct.sizeGuide || (initialProduct as any).size_guide) {
-        setSizeGuide(initialProduct.sizeGuide || (initialProduct as any).size_guide || '');
+      const rawGuideText = initialProduct.sizeGuide ?? (initialProduct as any).size_guide;
+      if (rawGuideText !== undefined && rawGuideText !== null) {
+        setSizeGuide(typeof rawGuideText === 'string' ? rawGuideText : String(rawGuideText));
       }
-      const rawSizes = initialProduct.availableSizes || (initialProduct as any).available_sizes;
+      const rawSizes = initialProduct.availableSizes ?? (initialProduct as any).available_sizes;
       if (Array.isArray(rawSizes)) {
-        setAvailableSizes(rawSizes);
+        setAvailableSizes(rawSizes.filter(Boolean));
       } else if (typeof rawSizes === 'string' && rawSizes.trim()) {
         try {
           const parsed = JSON.parse(rawSizes);
-          if (Array.isArray(parsed)) setAvailableSizes(parsed);
+          if (Array.isArray(parsed)) setAvailableSizes(parsed.filter(Boolean));
+          else setAvailableSizes(rawSizes.split(',').map((s: string) => s.trim()).filter(Boolean));
         } catch {
           setAvailableSizes(rawSizes.split(',').map((s: string) => s.trim()).filter(Boolean));
         }
+      } else {
+        setAvailableSizes([]);
       }
-      const rawColors = initialProduct.colorOptions || (initialProduct as any).color_options;
+      const rawColors = initialProduct.colorOptions ?? (initialProduct as any).color_options;
       if (Array.isArray(rawColors)) {
-        setColorOptions(rawColors);
+        setColorOptions(rawColors.filter(Boolean));
       } else if (typeof rawColors === 'string' && rawColors.trim()) {
         try {
           const parsed = JSON.parse(rawColors);
-          if (Array.isArray(parsed)) setColorOptions(parsed);
+          if (Array.isArray(parsed)) setColorOptions(parsed.filter(Boolean));
+          else setColorOptions(rawColors.split(',').map((c: string) => c.trim()).filter(Boolean));
         } catch {
           setColorOptions(rawColors.split(',').map((c: string) => c.trim()).filter(Boolean));
         }
+      } else {
+        setColorOptions([]);
       }
       if (initialProduct.material) setMaterial(initialProduct.material);
       if (initialProduct.careInstructions || (initialProduct as any).care_instructions) {
         setCareInstructions(initialProduct.careInstructions || (initialProduct as any).care_instructions || '');
       }
+      const rawFeatured = (initialProduct as any)?.isFeatured ?? (initialProduct as any)?.is_featured;
+      setIsFeatured(rawFeatured === true || rawFeatured === 1 || rawFeatured === '1' || rawFeatured === 'true');
     } else {
+      setIsFeatured(false);
       setHasVariants(false);
       setOptions([]);
       setColorImages({});
@@ -1907,6 +1989,7 @@ export function ProductFormEditor({
               tags,
               images,
               prodType,
+              isFeatured,
             })
           );
         } catch {
@@ -2654,8 +2737,8 @@ export function ProductFormEditor({
           };
         }
 
-        const finalAvailableSizes = (isClothingOrWearable || availableSizes.length > 0) ? (availableSizes.length > 0 ? availableSizes : (initialProduct?.availableSizes || [])) : [];
-        const finalColorOptions = (isClothingOrWearable || colorOptions.length > 0) ? (colorOptions.length > 0 ? colorOptions : (initialProduct?.colorOptions || [])) : [];
+        const finalAvailableSizes = (isClothingOrWearable || safeAvailableSizes.length > 0) ? (safeAvailableSizes.length > 0 ? safeAvailableSizes : (Array.isArray(initialProduct?.availableSizes) ? initialProduct.availableSizes : [])) : [];
+        const finalColorOptions = (isClothingOrWearable || safeColorOptions.length > 0) ? (safeColorOptions.length > 0 ? safeColorOptions : (Array.isArray(initialProduct?.colorOptions) ? initialProduct.colorOptions : [])) : [];
         const mergedOptions: ProductOption[] = [...options];
 
         if ((isClothingOrWearable || finalColorOptions.length > 0) && finalColorOptions.length > 0 && !mergedOptions.some((o) => o.name.toLowerCase() === 'color' || o.name.toLowerCase() === 'colour')) {
@@ -2696,6 +2779,8 @@ export function ProductFormEditor({
       reviews: initialProduct?.reviews || [],
       status: publishImmediately ? 'Active' : status === 'scheduled' ? 'scheduled' : (initialProduct?.status || 'Draft'),
       publishAt: publishAt || initialProduct?.publishAt || undefined,
+      isFeatured: Boolean(isFeatured),
+      is_featured: Boolean(isFeatured),
       paymentRestriction: initialProduct?.paymentRestriction || 'both',
       features: features.length > 0
         ? features.map((f) => f.trim()).filter(Boolean)
@@ -2708,13 +2793,13 @@ export function ProductFormEditor({
       has_size_guide: activeCategoryType !== 'food' ? Boolean(includeSizeGuide) : false,
       sizeGuideType: includeSizeGuide ? (sizeGuidePreset || 'custom_women') : undefined,
       size_guide_type: includeSizeGuide ? (sizeGuidePreset || 'custom_women') : undefined,
-      sizeGuide: includeSizeGuide ? (sizeGuide.trim() || initialProduct?.sizeGuide || '') : '',
-      size_guide: includeSizeGuide ? (sizeGuide.trim() || initialProduct?.sizeGuide || '') : '',
-      availableSizes: activeCategoryType !== 'food' ? (availableSizes.length > 0 ? availableSizes : (initialProduct?.availableSizes || [])) : [],
-      available_sizes: activeCategoryType !== 'food' ? (availableSizes.length > 0 ? availableSizes : (initialProduct?.availableSizes || [])) : [],
+      sizeGuide: includeSizeGuide ? (safeSizeGuide.trim() || initialProduct?.sizeGuide || '') : '',
+      size_guide: includeSizeGuide ? (safeSizeGuide.trim() || initialProduct?.sizeGuide || '') : '',
+      availableSizes: activeCategoryType !== 'food' ? (safeAvailableSizes.length > 0 ? safeAvailableSizes : (Array.isArray(initialProduct?.availableSizes) ? initialProduct.availableSizes : [])) : [],
+      available_sizes: activeCategoryType !== 'food' ? (safeAvailableSizes.length > 0 ? safeAvailableSizes : (Array.isArray(initialProduct?.availableSizes) ? initialProduct.availableSizes : [])) : [],
       material: material.trim() || initialProduct?.material || '',
-      colorOptions: activeCategoryType !== 'food' ? (colorOptions.length > 0 ? colorOptions : (initialProduct?.colorOptions || [])) : [],
-      color_options: activeCategoryType !== 'food' ? (colorOptions.length > 0 ? colorOptions : (initialProduct?.colorOptions || [])) : [],
+      colorOptions: activeCategoryType !== 'food' ? (safeColorOptions.length > 0 ? safeColorOptions : (Array.isArray(initialProduct?.colorOptions) ? initialProduct.colorOptions : [])) : [],
+      color_options: activeCategoryType !== 'food' ? (safeColorOptions.length > 0 ? safeColorOptions : (Array.isArray(initialProduct?.colorOptions) ? initialProduct.colorOptions : [])) : [],
       careInstructions: careInstructions.trim() || initialProduct?.careInstructions || '',
       care_instructions: careInstructions.trim() || initialProduct?.careInstructions || '',
       // Category Specific Fields: Food & Beverages
@@ -2783,7 +2868,11 @@ export function ProductFormEditor({
   };
 
   return (
-    <div className="w-full h-full min-h-full flex-1 overflow-y-auto overflow-x-hidden px-3 sm:px-5 lg:px-6 xl:px-8 py-5 font-sans text-gray-900 bg-slate-50/50 pb-28">
+    <div 
+      ref={scrollContainerRef}
+      id="product-form-scroll-container"
+      className="w-full h-full flex-1 min-h-0 overflow-y-auto overflow-x-clip px-3 sm:px-5 lg:px-6 xl:px-8 py-5 font-sans text-gray-900 dark:text-slate-100 bg-slate-50 dark:bg-slate-900 pb-16"
+    >
       {/* HEADER & ACTION TOOLBAR */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs mb-8 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -6201,6 +6290,31 @@ export function ProductFormEditor({
               </div>
             </div>
 
+            {/* Homepage Featured Placement Toggle */}
+            <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3.5 flex items-center justify-between gap-3">
+              <div className="min-w-0 pr-2">
+                <div className="flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+                  <span className="text-xs font-semibold text-slate-900 block truncate">
+                    Featured on Homepage
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                  Place this product in the Featured Products showcase right after Weekly Curation (Trending &amp; New In).
+                </p>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={isFeatured}
+                  onChange={(e) => setIsFeatured(e.target.checked)}
+                  className="sr-only peer"
+                  aria-label="Enable Featured on Homepage"
+                />
+                <div className="w-10 h-5.5 bg-slate-300 peer-focus:outline-hidden peer-focus:ring-2 peer-focus:ring-indigo-500/30 rounded-full peer peer-checked:bg-indigo-600 after:content-[''] after:absolute after:top-[3px] after:left-[3px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-[18px]" />
+              </label>
+            </div>
+
             {/* Commit Actions */}
             <div className="space-y-2.5 pt-2 border-t border-slate-100">
               <button
@@ -6568,7 +6682,7 @@ export function ProductFormEditor({
                   }`}>
                     {includeSizeGuide ? 'Active' : 'Disabled'}
                   </span>
-                  <label className="inline-flex items-center cursor-pointer gap-2.5 select-none">
+                  <label className="relative inline-flex items-center cursor-pointer gap-2.5 select-none">
                     <span className="text-xs font-medium text-slate-700 whitespace-nowrap">
                       Include Size Guide
                     </span>
@@ -6578,15 +6692,15 @@ export function ProductFormEditor({
                       onChange={(e) => {
                         const checked = e.target.checked;
                         setIncludeSizeGuide(checked);
-                        if (checked && !sizeGuide.trim()) {
+                        if (checked && !safeSizeGuide.trim()) {
                           const preset = SIZE_GUIDE_PRESETS.find((p) => p.id === sizeGuidePreset) || SIZE_GUIDE_PRESETS[0];
                           setSizeGuide(preset.markdown);
-                          if (availableSizes.length === 0 || (availableSizes.length === 4 && availableSizes.includes('S') && availableSizes.includes('M'))) {
+                          if (safeAvailableSizes.length === 0 || (safeAvailableSizes.length === 4 && safeAvailableSizes.includes('S') && safeAvailableSizes.includes('M'))) {
                             setAvailableSizes(preset.suggestedSizes);
                           }
                         }
                       }}
-                      className="sr-only peer"
+                      className="sr-only peer top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
                     />
                     <div className="relative w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
                   </label>
@@ -6778,18 +6892,20 @@ export function ProductFormEditor({
                     {sizeGuideTab === 'edit' ? (
                       <textarea
                         rows={6}
-                        value={sizeGuide}
+                        value={safeSizeGuide}
                         onChange={(e) => setSizeGuide(e.target.value)}
                         placeholder="e.g. Size S: Chest 36-38in | Size M: Chest 38-40in | Size L: Chest 40-42in..."
                         className="w-full p-3.5 rounded-xl border border-slate-300 text-xs font-mono leading-relaxed focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-white"
                       />
                     ) : (
-                      <div
-                        className="w-full p-4 rounded-xl border border-slate-200 bg-slate-50/50 min-h-[140px] max-h-[260px] overflow-y-auto text-xs leading-relaxed text-slate-700 prose-sm"
-                        dangerouslySetInnerHTML={{
-                          __html: DOMPurify.sanitize(formatRichDescription(sizeGuide || '*No measurement notes written yet.*')),
-                        }}
-                      />
+                      <div className="w-full p-4 rounded-xl border border-slate-200 bg-white min-h-[140px] max-h-[260px] overflow-y-auto">
+                        <div
+                          className="size-guide-notes-preview text-xs leading-relaxed text-slate-700"
+                          dangerouslySetInnerHTML={{
+                            __html: DOMPurify.sanitize(formatRichDescription(safeSizeGuide || '*No measurement notes written yet.*')),
+                          }}
+                        />
+                      </div>
                     )}
                   </div>
                 </div>
@@ -6813,8 +6929,10 @@ export function ProductFormEditor({
                     onClick={() => {
                       setIncludeSizeGuide(true);
                       const preset = SIZE_GUIDE_PRESETS.find((p) => p.id === sizeGuidePreset) || SIZE_GUIDE_PRESETS[0];
-                      setSizeGuide(preset.markdown);
-                      if (availableSizes.length === 0 || (availableSizes.length === 4 && availableSizes.includes('S') && availableSizes.includes('M'))) {
+                      if (!safeSizeGuide.trim()) {
+                        setSizeGuide(preset.markdown);
+                      }
+                      if (safeAvailableSizes.length === 0 || (safeAvailableSizes.length === 4 && safeAvailableSizes.includes('S') && safeAvailableSizes.includes('M'))) {
                         setAvailableSizes(preset.suggestedSizes);
                       }
                     }}
@@ -6833,10 +6951,10 @@ export function ProductFormEditor({
                       Available Sizes
                     </label>
                     <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-100/80 text-indigo-800 font-mono font-medium">
-                      {availableSizes.length} active
+                      {safeAvailableSizes.length} active
                     </span>
                   </div>
-                  {availableSizes.length > 0 && (
+                  {safeAvailableSizes.length > 0 && (
                     <button
                       type="button"
                       onClick={() => setAvailableSizes([])}
@@ -6848,9 +6966,9 @@ export function ProductFormEditor({
                 </div>
 
                 {/* 1. Active Selected Sizes Shelf */}
-                {availableSizes.length > 0 ? (
+                {safeAvailableSizes.length > 0 ? (
                   <div className="flex flex-wrap gap-2 p-3 rounded-xl bg-white border border-slate-200 shadow-2xs">
-                    {availableSizes.map((sz) => (
+                    {safeAvailableSizes.map((sz) => (
                       <span
                         key={sz}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium shadow-2xs group transition-all"
@@ -6858,7 +6976,7 @@ export function ProductFormEditor({
                         <span>{sz}</span>
                         <button
                           type="button"
-                          onClick={() => setAvailableSizes(availableSizes.filter((s) => s !== sz))}
+                          onClick={() => setAvailableSizes(safeAvailableSizes.filter((s) => s !== sz))}
                           className="w-4 h-4 rounded-full flex items-center justify-center text-indigo-200 hover:text-white hover:bg-indigo-700 transition cursor-pointer"
                           title={`Remove ${sz}`}
                         >
@@ -6888,7 +7006,7 @@ export function ProductFormEditor({
                         <button
                           type="button"
                           onClick={() => {
-                            const combined = Array.from(new Set([...availableSizes, ...presetSizes]));
+                            const combined = Array.from(new Set([...safeAvailableSizes, ...presetSizes]));
                             setAvailableSizes(combined);
                           }}
                           className="text-[11px] text-indigo-600 hover:text-indigo-800 font-normal cursor-pointer"
@@ -6898,16 +7016,16 @@ export function ProductFormEditor({
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {presetSizes.map((sz) => {
-                          const isSelected = availableSizes.includes(sz);
+                          const isSelected = safeAvailableSizes.includes(sz);
                           return (
                             <button
                               key={sz}
                               type="button"
                               onClick={() => {
                                 if (isSelected) {
-                                  setAvailableSizes(availableSizes.filter((s) => s !== sz));
+                                  setAvailableSizes(safeAvailableSizes.filter((s) => s !== sz));
                                 } else {
-                                  setAvailableSizes([...availableSizes, sz]);
+                                  setAvailableSizes([...safeAvailableSizes, sz]);
                                 }
                               }}
                               className={`px-3 py-1 rounded-lg text-xs font-medium font-mono transition-all cursor-pointer border ${
@@ -6932,16 +7050,16 @@ export function ProductFormEditor({
                   </span>
                   <div className="flex flex-wrap gap-1.5">
                     {COMMON_SIZES.slice(0, 24).map((sz) => {
-                      const isSelected = availableSizes.includes(sz);
+                      const isSelected = safeAvailableSizes.includes(sz);
                       return (
                         <button
                           key={sz}
                           type="button"
                           onClick={() => {
                             if (isSelected) {
-                              setAvailableSizes(availableSizes.filter((s) => s !== sz));
+                              setAvailableSizes(safeAvailableSizes.filter((s) => s !== sz));
                             } else {
-                              setAvailableSizes([...availableSizes, sz]);
+                              setAvailableSizes([...safeAvailableSizes, sz]);
                             }
                           }}
                           className={`px-2.5 py-1 rounded-lg text-xs font-medium font-mono transition-all cursor-pointer border ${
@@ -6966,8 +7084,8 @@ export function ProductFormEditor({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
-                        if (customSizeInput.trim() && !availableSizes.includes(customSizeInput.trim())) {
-                          setAvailableSizes([...availableSizes, customSizeInput.trim()]);
+                        if (customSizeInput.trim() && !safeAvailableSizes.includes(customSizeInput.trim())) {
+                          setAvailableSizes([...safeAvailableSizes, customSizeInput.trim()]);
                           setCustomSizeInput('');
                         }
                       }
@@ -6978,8 +7096,8 @@ export function ProductFormEditor({
                   <button
                     type="button"
                     onClick={() => {
-                      if (customSizeInput.trim() && !availableSizes.includes(customSizeInput.trim())) {
-                        setAvailableSizes([...availableSizes, customSizeInput.trim()]);
+                      if (customSizeInput.trim() && !safeAvailableSizes.includes(customSizeInput.trim())) {
+                        setAvailableSizes([...safeAvailableSizes, customSizeInput.trim()]);
                         setCustomSizeInput('');
                       }
                     }}
@@ -6992,7 +7110,7 @@ export function ProductFormEditor({
               </div>
 
               {/* Material, Care & Colors (Only for clothing or when customized) */}
-              {(activeCategoryType === 'clothing' || material || colorOptions.length > 0) && (
+              {(activeCategoryType === 'clothing' || material || safeColorOptions.length > 0) && (
                 <div className="space-y-4 pt-2">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {/* Material */}
@@ -7084,14 +7202,14 @@ export function ProductFormEditor({
                         </label>
                       </div>
                       <span className="text-[11px] text-slate-500 font-mono">
-                        {colorOptions.length} color(s) selected
+                        {safeColorOptions.length} color(s) selected
                       </span>
                     </div>
 
                     {/* Active Colors Shelf */}
-                    {colorOptions.length > 0 ? (
+                    {safeColorOptions.length > 0 ? (
                       <div className="flex flex-wrap gap-2 p-3 rounded-xl bg-white border border-slate-200 shadow-2xs">
-                        {colorOptions.map((clr) => {
+                        {safeColorOptions.map((clr) => {
                           const hex = resolveColorHex(clr);
                           return (
                             <span
@@ -7105,7 +7223,7 @@ export function ProductFormEditor({
                               <span>{clr}</span>
                               <button
                                 type="button"
-                                onClick={() => setColorOptions(colorOptions.filter((c) => c !== clr))}
+                                onClick={() => setColorOptions(safeColorOptions.filter((c) => c !== clr))}
                                 className="w-4 h-4 rounded-full flex items-center justify-center text-slate-400 hover:text-rose-600 transition cursor-pointer"
                                 title={`Remove ${clr}`}
                               >
@@ -7128,16 +7246,16 @@ export function ProductFormEditor({
                       </span>
                       <div className="flex flex-wrap gap-1.5">
                         {POPULAR_FASHION_COLORS.map((clr) => {
-                          const isSelected = colorOptions.some((c) => c.toLowerCase() === clr.name.toLowerCase());
+                          const isSelected = safeColorOptions.some((c) => c.toLowerCase() === clr.name.toLowerCase());
                           return (
                             <button
                               key={clr.name}
                               type="button"
                               onClick={() => {
                                 if (isSelected) {
-                                  setColorOptions(colorOptions.filter((c) => c.toLowerCase() !== clr.name.toLowerCase()));
+                                  setColorOptions(safeColorOptions.filter((c) => c.toLowerCase() !== clr.name.toLowerCase()));
                                 } else {
-                                  setColorOptions([...colorOptions, clr.name]);
+                                  setColorOptions([...safeColorOptions, clr.name]);
                                 }
                               }}
                               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer border ${
@@ -7167,8 +7285,8 @@ export function ProductFormEditor({
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault();
-                            if (customColorInput.trim() && !colorOptions.includes(customColorInput.trim())) {
-                              setColorOptions([...colorOptions, customColorInput.trim()]);
+                            if (customColorInput.trim() && !safeColorOptions.includes(customColorInput.trim())) {
+                              setColorOptions([...safeColorOptions, customColorInput.trim()]);
                               setCustomColorInput('');
                             }
                           }
@@ -7179,8 +7297,8 @@ export function ProductFormEditor({
                       <button
                         type="button"
                         onClick={() => {
-                          if (customColorInput.trim() && !colorOptions.includes(customColorInput.trim())) {
-                            setColorOptions([...colorOptions, customColorInput.trim()]);
+                          if (customColorInput.trim() && !safeColorOptions.includes(customColorInput.trim())) {
+                            setColorOptions([...safeColorOptions, customColorInput.trim()]);
                             setCustomColorInput('');
                           }
                         }}
@@ -7421,12 +7539,12 @@ export function ProductFormEditor({
                   </p>
                 </div>
 
-                <label className="inline-flex items-center cursor-pointer">
+                <label className="relative inline-flex items-center cursor-pointer">
                   <input
                     type="checkbox"
                     checked={hasExpiryDate}
                     onChange={(e) => setHasExpiryDate(e.target.checked)}
-                    className="sr-only peer"
+                    className="sr-only peer top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
                   />
                   <div className="relative w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-600"></div>
                   <span className="ml-2 text-xs font-medium text-slate-800">
@@ -7917,8 +8035,9 @@ export function ProductFormEditor({
           onClose={() => setIsSizeGuidePreviewOpen(false)}
           categoryName={resolvedCategoryName || "Custom made Fashion"}
           productName={title || 'Product Preview'}
-          initialGender={resolvedCategoryName.toLowerCase().includes('men') && !resolvedCategoryName.toLowerCase().includes('women') ? 'men' : 'women'}
-          customGuideText={sizeGuide}
+          initialGender={(resolvedCategoryName || '').toLowerCase().includes('men') && !(resolvedCategoryName || '').toLowerCase().includes('women') ? 'men' : 'women'}
+          customGuideText={safeSizeGuide}
+          availableSizes={safeAvailableSizes}
         />
       )}
 

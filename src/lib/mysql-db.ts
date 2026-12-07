@@ -240,6 +240,7 @@ export async function initializeDatabaseSchema(): Promise<void> {
         whatsInTheBox LONGTEXT NULL,
         digitalFileUrl LONGTEXT NULL,
         status VARCHAR(50) DEFAULT 'Active',
+        is_featured TINYINT(1) DEFAULT 0,
         paymentRestriction VARCHAR(50) DEFAULT 'both',
         backInStockAlert TINYINT(1) DEFAULT 0,
         has_size_guide TINYINT(1) DEFAULT 0,
@@ -879,6 +880,7 @@ export async function initializeDatabaseSchema(): Promise<void> {
     await safeAddCol('products', 'available_sizes', 'LONGTEXT NULL');
     await safeAddCol('products', 'color_options', 'LONGTEXT NULL');
     await safeAddCol('products', 'has_size_guide', 'TINYINT(1) DEFAULT 0');
+    await safeAddCol('products', 'is_featured', 'TINYINT(1) DEFAULT 0');
     await safeAddCol('products', 'size_guide_type', 'VARCHAR(100) NULL');
     await safeAddCol('products', 'size_guide', 'LONGTEXT NULL');
     await safeAddCol('products', 'material', 'TEXT NULL');
@@ -1204,6 +1206,14 @@ function parseProductRow(row: any): any {
     stock: Number(row.stock || 0),
     lowStockThreshold: Number(row.lowStockThreshold || 5),
     backInStockAlert: Boolean(row.backInStockAlert),
+    isFeatured: (() => {
+      const raw = row.is_featured !== undefined ? row.is_featured : row.isFeatured;
+      return raw === 1 || raw === '1' || raw === true || raw === 'true';
+    })(),
+    is_featured: (() => {
+      const raw = row.is_featured !== undefined ? row.is_featured : row.isFeatured;
+      return raw === 1 || raw === '1' || raw === true || raw === 'true';
+    })(),
     hasVariants,
     has_variants: hasVariants,
     options: parsedOptions,
@@ -1310,7 +1320,7 @@ export async function getMysqlProductById(id: string): Promise<any | null> {
 export async function saveMysqlProduct(p: any): Promise<any> {
   await sanitizeProductImageFields(p);
   const pool = await getDbPool();
-  const id = p.id || `prod-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+  const id = p.id || `prod-${crypto.randomUUID()}`;
   const now = new Date().toISOString();
 
   const catType = String(p.category || '').toLowerCase();
@@ -1377,16 +1387,21 @@ export async function saveMysqlProduct(p: any): Promise<any> {
     : (p.costPrice !== undefined && p.costPrice !== null && p.costPrice !== '' ? Number(p.costPrice) : null);
   const leadTimeDaysVal = Number(p.leadTimeDays || p.lead_time_days || 3);
 
+  const isFeaturedVal =
+    p.isFeatured === true || p.is_featured === true || p.isFeatured === 1 || p.is_featured === 1 || p.isFeatured === '1' || p.is_featured === '1' || p.isFeatured === 'true' || p.is_featured === 'true'
+      ? 1
+      : 0;
+
   await pool.query(
     `INSERT INTO products (
       id, sku, slug, name, brand, country_of_origin, description, shortDescription, detailedDescription,
       price, originalPrice, costPrice, previousPrice, category, subcategory, tags, type, imageUrl, images,
       stock, lowStockThreshold, rating, reviewsCount, variations, has_variants, options, variant_matrix, color_images, available_sizes, color_options,
       has_size_guide, size_guide_type, size_guide, material, care_instructions,
-      reviews, features, specifications, whatsInTheBox, digitalFileUrl, status, paymentRestriction, backInStockAlert,
+      reviews, features, specifications, whatsInTheBox, digitalFileUrl, status, is_featured, paymentRestriction, backInStockAlert,
       supplierId, supplierName, supplierSku, agreedCostPrice, leadTimeDays,
       created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON DUPLICATE KEY UPDATE
       sku = VALUES(sku),
       slug = VALUES(slug),
@@ -1428,6 +1443,7 @@ export async function saveMysqlProduct(p: any): Promise<any> {
       whatsInTheBox = VALUES(whatsInTheBox),
       digitalFileUrl = VALUES(digitalFileUrl),
       status = VALUES(status),
+      is_featured = VALUES(is_featured),
       paymentRestriction = VALUES(paymentRestriction),
       backInStockAlert = VALUES(backInStockAlert),
       supplierId = VALUES(supplierId),
@@ -1487,6 +1503,7 @@ export async function saveMysqlProduct(p: any): Promise<any> {
       p.whatsInTheBox || '',
       p.digitalFileUrl || '',
       p.status || 'Active',
+      isFeaturedVal,
       p.paymentRestriction || 'both',
       p.backInStockAlert ? 1 : 0,
       supplierIdVal,
@@ -1536,6 +1553,139 @@ export async function updateMysqlProductStock(id: string, stock: number): Promis
     id,
   ]);
   return getMysqlProductById(id);
+}
+
+export interface AdjustMysqlStockOptions {
+  productId: string;
+  changeQuantity?: number;
+  newStock?: number;
+  reason?: string;
+  details?: string;
+}
+
+export interface AdjustMysqlStockResult {
+  product: any;
+  previousStock: number;
+  newStock: number;
+  changeQuantity: number;
+  audit: {
+    id: string;
+    productId: string;
+    productName: string;
+    productSku: string | null;
+    timestamp: string;
+    changeQuantity: number;
+    newStock: number;
+    reason: string;
+    details: string;
+  };
+}
+
+export async function adjustMysqlProductStockAtomic(
+  options: AdjustMysqlStockOptions
+): Promise<AdjustMysqlStockResult> {
+  const pool = await getDbPool();
+  const connection = await pool.getConnection();
+
+  try {
+    await connection.beginTransaction();
+
+    const [rows]: any = await connection.query(
+      'SELECT id, name, sku, stock FROM products WHERE id = ? FOR UPDATE',
+      [options.productId]
+    );
+
+    if (!rows || rows.length === 0) {
+      const err = new Error(`Product not found: ${options.productId}`);
+      (err as any).code = 'PRODUCT_NOT_FOUND';
+      throw err;
+    }
+
+    const currentStock = Number(rows[0].stock || 0);
+    let targetStock = currentStock;
+    let effectiveChange = 0;
+
+    if (options.newStock !== undefined && options.newStock !== null) {
+      targetStock = Number(options.newStock);
+      effectiveChange = targetStock - currentStock;
+    } else if (options.changeQuantity !== undefined && options.changeQuantity !== null) {
+      effectiveChange = Number(options.changeQuantity);
+      targetStock = currentStock + effectiveChange;
+    } else {
+      const err = new Error('Either changeQuantity or newStock must be provided.');
+      (err as any).code = 'INVALID_PARAMS';
+      throw err;
+    }
+
+    if (targetStock < 0) {
+      const err = new Error(`Insufficient stock. Resulting stock cannot be negative (${targetStock}).`);
+      (err as any).code = 'INSUFFICIENT_STOCK';
+      throw err;
+    }
+
+    const now = new Date().toISOString();
+
+    // Atomic update of stock
+    await connection.query(
+      'UPDATE products SET stock = ?, updated_at = ? WHERE id = ?',
+      [targetStock, now, options.productId]
+    );
+
+    // Insert audit log within the same transaction
+    const auditId = `inv-log-${crypto.randomUUID()}`;
+    const reason = options.reason || 'Manual Stock Adjustment';
+    const details = options.details || `Stock adjusted by ${effectiveChange > 0 ? `+${effectiveChange}` : effectiveChange} to ${targetStock}.`;
+    const sku = rows[0].sku || null;
+
+    await connection.query(
+      `INSERT INTO inventory_audit_logs (id, productId, productName, productSku, timestamp, changeQuantity, newStock, reason, details)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        auditId,
+        options.productId,
+        rows[0].name,
+        sku,
+        now,
+        effectiveChange,
+        targetStock,
+        reason,
+        details,
+      ]
+    );
+
+    await connection.commit();
+
+    const audit = {
+      id: auditId,
+      productId: options.productId,
+      productName: rows[0].name,
+      productSku: sku,
+      timestamp: now,
+      changeQuantity: effectiveChange,
+      newStock: targetStock,
+      reason,
+      details,
+    };
+
+    const updatedProduct = await getMysqlProductById(options.productId);
+
+    return {
+      product: updatedProduct,
+      previousStock: currentStock,
+      newStock: targetStock,
+      changeQuantity: effectiveChange,
+      audit,
+    };
+  } catch (err) {
+    try {
+      await connection.rollback();
+    } catch (rbErr) {
+      console.error('[MySQL Stock Adjust] Rollback failed:', rbErr);
+    }
+    throw err;
+  } finally {
+    connection.release();
+  }
 }
 
 export async function bulkUpdateMysqlProducts(products: any[]): Promise<void> {
@@ -3218,7 +3368,7 @@ export async function addMysqlInventoryAuditLog(log: {
   details?: string;
 }): Promise<any> {
   const pool = await getDbPool();
-  const id = `inv-log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+  const id = `inv-log-${crypto.randomUUID()}`;
   const timestamp = new Date().toISOString();
 
   await pool.query(
@@ -4259,20 +4409,23 @@ export const getSqliteCategories = getMysqlCategories;
 export const saveSqliteCategory = saveMysqlCategory;
 export const deleteSqliteCategory = deleteMysqlCategory;
 
-export async function saveSqliteCategories(categories: any[]): Promise<void> {
+export async function saveMysqlCategories(categories: any[]): Promise<any[]> {
+  const saved = [];
   for (const c of categories) {
-    await saveMysqlCategory(c);
+    saved.push(await saveMysqlCategory(c));
   }
+  return saved;
 }
+export const saveSqliteCategories = saveMysqlCategories;
 
-export async function deleteSqliteCategoriesBulk(ids: string[]): Promise<void> {
+export async function deleteMysqlCategoriesBulk(ids: string[]): Promise<void> {
   if (!ids || ids.length === 0) return;
   const pool = await getDbPool();
   const clean = ids.map(String).map(s => s.trim()).filter(Boolean);
   if (clean.length === 0) return;
   await pool.query(
-    `DELETE FROM categories WHERE id IN (?) OR name IN (?) OR slug IN (?)`,
-    [clean, clean, clean]
+    `DELETE FROM categories WHERE id IN (?)`,
+    [clean]
   );
   try {
     const [countRows]: any = await pool.query('SELECT COUNT(*) as total FROM categories');
@@ -4281,6 +4434,7 @@ export async function deleteSqliteCategoriesBulk(ids: string[]): Promise<void> {
     }
   } catch (_) {}
 }
+export const deleteSqliteCategoriesBulk = deleteMysqlCategoriesBulk;
 
 export const syncSqliteCategories = syncMysqlCategories;
 

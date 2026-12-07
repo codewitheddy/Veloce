@@ -126,6 +126,22 @@ export default function AdminLayout({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [showLogoutConfirmModal]);
 
+  // Lock root document viewport to prevent double scrollbars & white background exposure in Admin Suite
+  useEffect(() => {
+    const isAdmin = userRole === 'admin' && !isSessionExpired && hasValidAdminSession();
+    if (isAdmin) {
+      document.documentElement.classList.add('admin-mode');
+      document.body.classList.add('admin-mode');
+    } else {
+      document.documentElement.classList.remove('admin-mode');
+      document.body.classList.remove('admin-mode');
+    }
+    return () => {
+      document.documentElement.classList.remove('admin-mode');
+      document.body.classList.remove('admin-mode');
+    };
+  }, [userRole, isSessionExpired]);
+
   // If not logged in as admin or session has expired, present the dedicated Django Superuser Login view
   if (userRole !== 'admin' || isSessionExpired || !hasValidAdminSession()) {
     return (
@@ -145,7 +161,7 @@ export default function AdminLayout({
   }
 
   return (
-    <div className="h-screen h-[100dvh] min-h-[100dvh] overflow-hidden flex flex-col bg-slate-900 text-slate-100 font-sans selection:bg-indigo-600 selection:text-white">
+    <div className="h-full w-full overflow-clip flex flex-col bg-slate-900 text-slate-100 font-sans selection:bg-indigo-600 selection:text-white">
       {/* Real-time Order Alert Notification Banner */}
       <AdminOrderNotificationBanner
         userRole={userRole}
@@ -160,7 +176,7 @@ export default function AdminLayout({
       />
 
       {/* Main Admin Dashboard Suite */}
-      <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+      <div className="flex-1 min-h-0 overflow-clip flex flex-col">
         <ErrorBoundary>
           <DashboardAnalytics
             products={products}

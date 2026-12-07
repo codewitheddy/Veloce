@@ -3085,7 +3085,7 @@ admin@ropenix.co.ke`;
   if (editingProduct || showAddProdPage) {
     const currentProdToEdit = showAddProdPage ? null : editingProduct;
     return (
-      <div className="w-full h-full flex-1 min-h-0 overflow-y-auto overflow-x-hidden bg-slate-50/50" id="product-form-scroll-viewport">
+      <div className="w-full h-full flex flex-col flex-1 min-h-0 overflow-clip bg-slate-50 dark:bg-slate-900" id="product-form-viewport">
         <ProductFormEditor
         key={currentProdToEdit ? `edit-prod-${currentProdToEdit.id}` : 'add-prod-new'}
         initialProduct={currentProdToEdit}

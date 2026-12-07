@@ -13,7 +13,8 @@
     "lint": "node ./node_modules/typescript/bin/tsc --noEmit",
     "check:weights": "node scripts/check-weights.mjs",
     "package:cpanel": "node scripts/package-cpanel.js",
-    "set-admin": "node ./node_modules/tsx/dist/cli.mjs scripts/set-admin.ts"
+    "set-admin": "node ./node_modules/tsx/dist/cli.mjs scripts/set-admin.ts",
+    "test": "vitest run"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.14",
@@ -25,6 +26,7 @@
     "@types/nodemailer": "^8.0.1",
     "@vitejs/plugin-react": "^5.0.4",
     "axios": "^1.18.1",
+    "canvas": "^3.2.3",
     "compression": "^1.8.2",
     "d3": "^7.9.0",
     "dompurify": "^3.4.14",
@@ -55,11 +57,14 @@
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@types/sql.js": "^1.4.11",
+    "@types/supertest": "^6.0.2",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.25.0",
+    "supertest": "^7.0.0",
     "tailwindcss": "^4.1.14",
     "tsx": "^4.21.0",
     "typescript": "~5.8.2",
-    "vite": "^6.2.3"
+    "vite": "^6.2.3",
+    "vitest": "^2.1.9"
   }
 }
