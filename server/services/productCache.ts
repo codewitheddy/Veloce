@@ -168,19 +168,28 @@ export function normalizeProduct(raw: unknown): Product {
   const sku = String(p.sku || '').trim();
   const slug = String(p.slug || '').trim();
 
+  const normalizedTags = Array.isArray(p.tags)
+    ? p.tags.map((t: any) => String(t ?? '').trim()).filter(Boolean)
+    : typeof p.tags === 'string' && p.tags.trim()
+    ? (p.tags.trim().startsWith('[')
+        ? parseJsonArray<any>(p.tags).map((t: any) => String(t ?? '').trim()).filter(Boolean)
+        : p.tags.split(',').map((t: string) => t.trim()).filter(Boolean))
+    : [];
+
   const normalized: Product = {
     ...p,
     id,
     sku,
     name: String(p.name || '').trim(),
-    price: Number(p.price || 0),
+    price: Number.isFinite(Number(p.price)) ? Number(p.price) : 0,
     originalPrice: p.originalPrice !== undefined ? p.originalPrice : (p.original_price !== undefined ? p.original_price : p.previousPrice),
     original_price: p.original_price !== undefined ? p.original_price : (p.originalPrice !== undefined ? p.originalPrice : p.previousPrice),
-    stock: Math.max(0, parseInt(String(p.stock || 0), 10) || 0),
+    stock: Math.max(0, parseInt(String(p.stock ?? 0), 10) || 0),
     category: String(p.category || 'Uncategorized').trim(),
     subcategoryId: pickFirst(p.subcategoryId, p.subcategory_id) || null,
     subcategory_id: pickFirst(p.subcategory_id, p.subcategoryId) || null,
     status: p.status || 'Active',
+    tags: normalizedTags,
     imageUrl: primaryImg || cleanImages[0] || '',
     image_url: primaryImg || cleanImages[0] || '',
     images: cleanImages,

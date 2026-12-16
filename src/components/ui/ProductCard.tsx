@@ -103,7 +103,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   onEditProduct,
   className,
 }) => {
-  const isOutOfStock = product.stock <= 0 || product.stockStatus === 'Out of Stock';
+  const isOutOfStock = product.stock <= 0 || (product as any).stockStatus === 'Out of Stock';
   const primaryImage =
     (product.imageUrl && typeof product.imageUrl === 'string' && product.imageUrl.trim()) ||
     (Array.isArray(product.images) && product.images.find((img) => Boolean(img) && typeof img === 'string' && img.trim())) ||
@@ -333,7 +333,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             <Button
               variant={justAdded ? 'accent' : isInCart ? 'primary' : 'primary'}
               size="sm"
-              fullWidth
+              fullWidth={'true' as any}
               disabled={isOutOfStock}
               leftIcon={justAdded ? Check : ShoppingBag}
               rightIcon={!justAdded && isInCart ? ArrowRight : undefined}
@@ -400,7 +400,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
               <Button
                 variant="primary"
                 size="sm"
-                fullWidth
+                fullWidth={'true' as any}
                 leftIcon={ShoppingBag}
                 onClick={handleConfirmInlineOptions}
               >

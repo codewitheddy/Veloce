@@ -58,10 +58,14 @@ function resolveImageUrl(imgUrl: string | undefined, baseUrl: string): string {
   if (!imgUrl || typeof imgUrl !== 'string') {
     return `${baseUrl}/og-image.png`;
   }
-  if (imgUrl.startsWith('http://') || imgUrl.startsWith('https://')) {
-    return imgUrl;
+  const trimmed = imgUrl.trim();
+  if (!trimmed || trimmed.startsWith('data:')) {
+    return `${baseUrl}/og-image.png`;
   }
-  const normalized = imgUrl.startsWith('/') ? imgUrl : `/${imgUrl}`;
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    return trimmed;
+  }
+  const normalized = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
   return `${baseUrl}${normalized}`;
 }
 
@@ -139,11 +143,20 @@ function buildNormalizedFeedItem(prod: any, baseUrl: string) {
   const link = `${baseUrl}/store?product=${encodeURIComponent(prodId)}`;
   const primaryImg = resolveImageUrl(prod.imageUrl || prod.image_url || (prod.images && prod.images[0]) || prod.image, baseUrl);
   const gallery = (Array.isArray(prod.images) ? prod.images : [])
-    .filter((img: string) => img && img !== prod.imageUrl && img !== prod.image)
+    .filter((img: string) => typeof img === 'string' && Boolean(img.trim()) && !img.trim().startsWith('data:') && img !== prod.imageUrl && img !== prod.image)
     .slice(0, 10)
     .map((img: string) => resolveImageUrl(img, baseUrl));
 
-  const isAvailable = (prod.stock === null || prod.stock > 0 || (prod.stockQty && prod.stockQty > 0)) && prod.status === 'Active';
+  const statusNorm = String(prod.status || 'Active').trim().toLowerCase();
+  const isActiveStatus = statusNorm !== 'draft' && statusNorm !== 'archived';
+  const isAvailable =
+    (prod.type === 'digital' ||
+      prod.type === 'service' ||
+      prod.stock === null ||
+      prod.stock === undefined ||
+      Number(prod.stock) > 0 ||
+      (prod.stockQty !== undefined && Number(prod.stockQty) > 0)) &&
+    isActiveStatus;
   const availability = isAvailable ? 'in stock' : 'out of stock';
   const condition = 'new';
   const brand = prod.brand || 'Ropenix Collections';

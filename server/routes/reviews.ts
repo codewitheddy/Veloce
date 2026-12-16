@@ -147,7 +147,7 @@ router.post('/', requireAuth, reviewRateLimiter, validateBody(CreateReviewSchema
     });
 
     try {
-      await loadProductsCache(true);
+      await loadProductsCache();
     } catch (_) {}
 
     res.status(201).json({

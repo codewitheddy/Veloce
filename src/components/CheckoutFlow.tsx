@@ -1228,8 +1228,9 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
       const trimmedPhone = customerPhone.trim() || mpesaPhone.trim();
 
       const metaCookies = getMetaCookies();
+      const uniqueSuffix = `${Date.now().toString(36).slice(-5)}-${100 + Math.floor(Math.random() * 900)}`;
       const newOrder: Order & { _meta?: Record<string, string | undefined> } = {
-        id: 'ord-' + (1000 + Math.floor(Math.random() * 9000)),
+        id: 'ord-' + uniqueSuffix,
         customerName: trimmedName,
         customerEmail: trimmedEmail,
         phone: trimmedPhone,
@@ -1268,7 +1269,11 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
         },
       };
 
-      await onPlaceOrder(newOrder);
+      const placeResult = await onPlaceOrder(newOrder);
+      const confirmedOrder: Order =
+        placeResult && typeof placeResult === 'object' && placeResult.order
+          ? placeResult.order
+          : newOrder;
 
       if (mpesaTransactionCode.trim()) {
         const cleanCode = mpesaTransactionCode.trim().toUpperCase();
@@ -1276,24 +1281,24 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            orderId: newOrder.id,
+            orderId: confirmedOrder.id || newOrder.id,
             mpesaCode: cleanCode,
-            phoneNumber: newOrder.mpesaPhone || newOrder.phone,
-            amount: newOrder.total,
+            phoneNumber: confirmedOrder.mpesaPhone || confirmedOrder.phone || newOrder.mpesaPhone || newOrder.phone,
+            amount: confirmedOrder.total || newOrder.total,
             notes: 'Submitted directly during checkout placement',
           }),
         }).catch(() => {});
       }
 
-      // Dispatch GA4 & Meta Pixel Purchase immediately upon order creation
+      // Dispatch GA4 & Meta Pixel Purchase immediately upon order creation using authoritative confirmed order
       try {
-        void trackPurchase(newOrder); // Fire and forget
+        void trackPurchase(confirmedOrder); // Fire and forget
       } catch (err) {
         console.warn('[Analytics] Immediate purchase dispatch notice:', err);
       }
 
       if (checkoutChannel === 'whatsapp') {
-        const waUrl = buildWhatsAppOrderUrl(newOrder);
+        const waUrl = buildWhatsAppOrderUrl(confirmedOrder);
         try {
           const win = window.open(waUrl, '_blank');
           if (!win || win.closed || typeof win.closed === 'undefined') {
@@ -1304,7 +1309,7 @@ _Hello Ropenix Team, I would like to place and confirm this order!_`;
         }
       }
 
-      setCheckedOutOrder(newOrder);
+      setCheckedOutOrder(confirmedOrder);
       clearCheckoutSession(); // Clear the checkout session after successful order
       setIsProcessing(false);
       setEmailStatus('sent');

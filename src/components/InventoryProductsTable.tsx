@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Package,
   Plus,
@@ -29,6 +29,7 @@ import {
   Minus,
   Sparkles,
   Percent,
+  Star,
   X
 } from 'lucide-react';
 import { Product, Order } from '../types';
@@ -49,6 +50,7 @@ interface InventoryProductsTableProps {
   onUpdateProductThreshold: (id: string, newThreshold: number) => void;
   onUpdateProductPrice?: (id: string, newPrice: number, previousPrice?: number | null) => void;
   onUpdateProductStatus?: (id: string, newStatus: 'Active' | 'Inactive' | 'Draft' | 'Archived') => void;
+  onToggleProductFeatured?: (id: string, isFeatured: boolean) => void;
   onBulkUploadClick?: () => void;
   onExportCatalogCSV?: () => void;
   onBulkPriceStudioClick?: () => void;
@@ -70,6 +72,7 @@ export default function InventoryProductsTable({
   onUpdateProductThreshold,
   onUpdateProductPrice,
   onUpdateProductStatus,
+  onToggleProductFeatured,
   onBulkUploadClick,
   onExportCatalogCSV,
   onBulkPriceStudioClick,
@@ -207,6 +210,12 @@ export default function InventoryProductsTable({
 
   // Paginated Slices
   const totalPages = Math.max(1, Math.ceil(filteredProducts.length / itemsPerPage));
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
   const paginatedProducts = useMemo(() => {
     const start = (currentPage - 1) * itemsPerPage;
     return filteredProducts.slice(start, start + itemsPerPage);
@@ -807,6 +816,11 @@ export default function InventoryProductsTable({
                             {product.name}
                           </span>
                           <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                            {(product.isFeatured || (product as any).is_featured) && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                                ★ Featured
+                              </span>
+                            )}
                             {product.type && product.type !== 'physical' && (
                               <span
                                 className={`inline-block px-1.5 py-0.2 rounded text-[9px] font-bold uppercase tracking-wider font-mono ${
@@ -1026,6 +1040,21 @@ export default function InventoryProductsTable({
                     {/* Actions */}
                     <td className="p-3 text-right">
                       <div className="flex items-center justify-end gap-1">
+                        {onToggleProductFeatured && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleProductFeatured(product.id, !(product.isFeatured || (product as any).is_featured))}
+                            className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                              product.isFeatured || (product as any).is_featured
+                                ? 'text-amber-500 hover:text-amber-600 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40'
+                                : 'text-gray-400 hover:text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/20'
+                            }`}
+                            title={product.isFeatured || (product as any).is_featured ? 'Remove from Featured' : 'Mark as Featured'}
+                            id={`btn-feature-product-${product.id}`}
+                          >
+                            <Star className="h-4 w-4" fill={product.isFeatured || (product as any).is_featured ? 'currentColor' : 'none'} />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onEditProduct(product)}

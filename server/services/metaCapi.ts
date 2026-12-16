@@ -9,20 +9,61 @@
 
 import crypto from 'crypto';
 import type { Request } from 'express';
+import { getMysqlSiteSettings } from '../../src/lib/mysql-db';
 
 const META_GRAPH_VERSION = process.env.META_API_VERSION || 'v21.0';
 const DEFAULT_PIXEL_ID = '1146121417764208';
 
-export function getMetaPixelId(): string {
-  return (
-    process.env.META_PIXEL_ID ||
-    process.env.VITE_META_PIXEL_ID ||
-    DEFAULT_PIXEL_ID
-  ).trim();
+// In-memory cache for DB-sourced credentials (5-min TTL)
+interface CredsCache { pixelId: string; capiToken: string; testCode: string; ts: number }
+let _credsCache: CredsCache | null = null;
+const CREDS_TTL = 5 * 60 * 1000;
+
+async function getDbCreds(): Promise<{ pixelId: string; capiToken: string; testCode: string }> {
+  if (_credsCache && Date.now() - _credsCache.ts < CREDS_TTL) {
+    return { pixelId: _credsCache.pixelId, capiToken: _credsCache.capiToken, testCode: _credsCache.testCode };
+  }
+  try {
+    const raw = await getMysqlSiteSettings();
+    const seo = raw?.seo_settings
+      ? (typeof raw.seo_settings === 'string' ? JSON.parse(raw.seo_settings) : raw.seo_settings)
+      : raw?.seo || {};
+    _credsCache = {
+      pixelId: (seo?.meta_pixel_id || '').trim(),
+      capiToken: (seo?.meta_capi_token || '').trim(),
+      testCode: (seo?.meta_test_event_code || '').trim(),
+      ts: Date.now(),
+    };
+    return { pixelId: _credsCache.pixelId, capiToken: _credsCache.capiToken, testCode: _credsCache.testCode };
+  } catch {
+    return { pixelId: '', capiToken: '', testCode: '' };
+  }
 }
 
-export function getMetaCapiToken(): string {
-  return (process.env.META_CAPI_ACCESS_TOKEN || process.env.FACEBOOK_CAPI_TOKEN || '').trim();
+/** Call after saving SEO settings so the cache doesn't serve stale credentials */
+export function invalidateMetaCredsCache(): void {
+  _credsCache = null;
+}
+
+export async function getMetaPixelId(): Promise<string> {
+  const envVal = (process.env.META_PIXEL_ID || process.env.VITE_META_PIXEL_ID || '').trim();
+  if (envVal) return envVal;
+  const { pixelId } = await getDbCreds();
+  return pixelId || DEFAULT_PIXEL_ID;
+}
+
+export async function getMetaCapiToken(): Promise<string> {
+  const envVal = (process.env.META_CAPI_ACCESS_TOKEN || process.env.FACEBOOK_CAPI_TOKEN || '').trim();
+  if (envVal) return envVal;
+  const { capiToken } = await getDbCreds();
+  return capiToken;
+}
+
+async function getMetaTestEventCode(): Promise<string> {
+  const envVal = (process.env.META_TEST_EVENT_CODE || '').trim();
+  if (envVal) return envVal;
+  const { testCode } = await getDbCreds();
+  return testCode;
 }
 
 function sha256Normalize(value: string | null | undefined): string | undefined {
@@ -177,12 +218,12 @@ export function buildUserData(input: MetaCapiUserInput = {}, req?: Request): Rec
  * Gracefully no-ops when META_CAPI_ACCESS_TOKEN is not configured.
  */
 export async function sendMetaCapiEvent(input: MetaCapiEventInput): Promise<{ sent: boolean; skipped?: boolean; error?: string }> {
-  const accessToken = getMetaCapiToken();
+  const accessToken = await getMetaCapiToken();
   if (!accessToken) {
     return { sent: false, skipped: true };
   }
 
-  const pixelId = getMetaPixelId();
+  const pixelId = await getMetaPixelId();
   if (!pixelId) {
     return { sent: false, skipped: true };
   }
@@ -192,13 +233,10 @@ export async function sendMetaCapiEvent(input: MetaCapiEventInput): Promise<{ se
     const eventId = input.eventId || `srv_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const userData = buildUserData(input.user, input.req);
 
-    // Strip any undefined keys from customData
     const cleanCustomData: Record<string, any> = {};
     if (input.customData && typeof input.customData === 'object') {
       for (const [k, v] of Object.entries(input.customData)) {
-        if (v !== undefined && v !== null) {
-          cleanCustomData[k] = v;
-        }
+        if (v !== undefined && v !== null) cleanCustomData[k] = v;
       }
     }
 
@@ -222,14 +260,10 @@ export async function sendMetaCapiEvent(input: MetaCapiEventInput): Promise<{ se
       eventPayload.custom_data = cleanCustomData;
     }
 
-    const body: Record<string, any> = {
-      data: [eventPayload],
-    };
+    const body: Record<string, any> = { data: [eventPayload] };
 
-    const testCode = (process.env.META_TEST_EVENT_CODE || '').trim();
-    if (testCode) {
-      body.test_event_code = testCode;
-    }
+    const testCode = await getMetaTestEventCode();
+    if (testCode) body.test_event_code = testCode;
 
     const endpoint = `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(pixelId)}/events?access_token=${encodeURIComponent(accessToken)}`;
     const controller = new AbortController();
@@ -246,7 +280,31 @@ export async function sendMetaCapiEvent(input: MetaCapiEventInput): Promise<{ se
       if (!response.ok) {
         const errText = await response.text().catch(() => '');
         console.warn(`[Meta CAPI] Graph API ${response.status} for ${input.eventName}:`, errText.slice(0, 300));
-        return { sent: false, error: `HTTP ${response.status}` };
+
+        // Parse the Graph API error into a human-readable message
+        let friendlyError = `HTTP ${response.status}`;
+        try {
+          const errJson = JSON.parse(errText);
+          const msg: string = errJson?.error?.message || errJson?.error?.error_user_msg || '';
+          const code: number = errJson?.error?.code || 0;
+          const subcode: number = errJson?.error?.error_subcode || 0;
+
+          if (code === 190 || subcode === 463 || subcode === 460) {
+            friendlyError = 'Invalid or expired token. Use a System User token from Meta Business Manager → System Users → Generate New Token.';
+          } else if (code === 200 || code === 10) {
+            friendlyError = 'Token lacks required permissions. Ensure it has ads_management and business_management permissions.';
+          } else if (code === 100) {
+            friendlyError = `Invalid request: ${msg || 'check your Pixel ID is correct'}`;
+          } else if (msg) {
+            friendlyError = msg;
+          } else {
+            friendlyError = `Graph API error ${code}${subcode ? `.${subcode}` : ''}: ${errText.slice(0, 150)}`;
+          }
+        } catch {
+          friendlyError = errText.slice(0, 200) || `HTTP ${response.status}`;
+        }
+
+        return { sent: false, error: friendlyError };
       }
 
       return { sent: true };

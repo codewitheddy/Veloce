@@ -116,10 +116,13 @@ export const INITIAL_DEFAULT_SETTINGS: FullSiteSettings = {
     meta_title: 'Ropenix Collections | Premium eCommerce & Bespoke Fashion',
     meta_description: 'Curated luxury fashion, artisan timepieces, cutting-edge technology and tailored bespoke garments in Nairobi, Kenya.',
     meta_keywords: 'luxury shopping, artisan fashion, watches, nairobi commerce, ropenix collections, bespoke atelier',
-    og_image_url: '/src/assets/images/og_banner_default.jpg',
+    og_image_url: '/og-images/home.png',
     canonical_base_url: 'https://ropenix.co.ke',
     google_analytics_id: 'G-ROPENIX2026',
-    google_tag_manager_id: 'GTM-ROP9981'
+    google_tag_manager_id: 'GTM-ROP9981',
+    meta_pixel_id: '1146121417764208',
+    meta_capi_token: '',
+    meta_test_event_code: '',
   },
   access_control: {
     enforce_2fa: false,

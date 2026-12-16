@@ -5,66 +5,131 @@
 
 import { Router, Request, Response } from 'express';
 import { loadProductsCache } from './products';
-import { buildNavSnapshot } from '../services/navSnapshot';
-import { getProductSnippet, invalidateProductSnippetCache } from '../services/productSnippet';
-import { getDbPool } from '../../src/lib/mysql-db';
-import { registerSeoInvalidator } from '../services/seoCache';
+import { renderSsrBodyForRoute } from '../services/productSnippet';
+import { getMetaPixelId } from '../services/metaCapi';
 
 const router = Router();
 
-// ---------------------------------------------------------------------------
-// Category cache for nav snapshot (5-minute TTL, populated lazily)
-// ---------------------------------------------------------------------------
-interface CatCacheEntry { names: { name: string; encodedName: string }[]; ts: number }
-let _catCache: CatCacheEntry | null = null;
-const CAT_CACHE_TTL = 5 * 60 * 1000;
-
-async function getCachedCategories(): Promise<{ name: string; encodedName: string }[]> {
-  if (_catCache && Date.now() - _catCache.ts < CAT_CACHE_TTL) return _catCache.names;
-  try {
-    const pool = await getDbPool();
-    const [rows]: any = await pool.query(
-      'SELECT name FROM categories WHERE is_active = 1 ORDER BY display_order ASC, name ASC LIMIT 20'
-    );
-    const names = Array.isArray(rows)
-      ? rows
-          .filter((r: any) => r.name)
-          .map((r: any) => ({
-            name: String(r.name),
-            encodedName: encodeURIComponent(String(r.name)),
-          }))
-      : [];
-    _catCache = { names, ts: Date.now() };
-    return names;
-  } catch {
-    return _catCache?.names ?? [];
-  }
-}
-
-/** Call this when products/categories are mutated so the snapshot refreshes. */
-export function invalidateNavCache(): void {
-  _catCache = null;
-  invalidateProductSnippetCache();
-}
-
-// Register with shared hub so products router can invalidate without circular import
-registerSeoInvalidator(invalidateNavCache);
-
 router.get('/robots.txt', (_req: Request, res: Response) => {
-  const robotsTxt = `User-agent: *
+  const robotsTxt = `# Robots.txt for Ropenix Collections
+# https://ropenix.co.ke
+
+User-agent: Googlebot
 Allow: /
 Allow: /store
+Allow: /category/
 Allow: /services
 Allow: /blog
 Allow: /contact
+Allow: /shipping-returns
 Allow: /privacy
-
-Disallow: /login
+Allow: /terms
 Disallow: /admin
+Disallow: /admin/
 Disallow: /checkout
 Disallow: /cart
 Disallow: /account
+Disallow: /user
+Disallow: /login
+Disallow: /register
+Disallow: /orders
+Disallow: /wishlist
+Disallow: /styleguide
 Disallow: /api/
+Disallow: /unsubscribe
+Disallow: /reset-password
+Disallow: /*?*sort=
+Disallow: /*?*filter=
+Disallow: /*?*page=
+
+User-agent: Bingbot
+Allow: /
+Allow: /store
+Allow: /category/
+Allow: /services
+Allow: /blog
+Allow: /contact
+Allow: /shipping-returns
+Allow: /privacy
+Allow: /terms
+Disallow: /admin
+Disallow: /admin/
+Disallow: /checkout
+Disallow: /cart
+Disallow: /account
+Disallow: /user
+Disallow: /login
+Disallow: /register
+Disallow: /orders
+Disallow: /wishlist
+Disallow: /styleguide
+Disallow: /api/
+Disallow: /unsubscribe
+Disallow: /reset-password
+Disallow: /*?*sort=
+Disallow: /*?*filter=
+Disallow: /*?*page=
+
+# ChatGPT Search Crawler (allowed for public product & category discovery)
+User-agent: OAI-SearchBot
+Allow: /
+Allow: /store
+Allow: /category/
+Allow: /services
+Allow: /blog
+Allow: /contact
+Allow: /shipping-returns
+Allow: /privacy
+Allow: /terms
+Disallow: /admin
+Disallow: /admin/
+Disallow: /checkout
+Disallow: /cart
+Disallow: /account
+Disallow: /user
+Disallow: /login
+Disallow: /register
+Disallow: /orders
+Disallow: /wishlist
+Disallow: /styleguide
+Disallow: /api/
+Disallow: /unsubscribe
+Disallow: /reset-password
+Disallow: /*?*sort=
+Disallow: /*?*filter=
+Disallow: /*?*page=
+
+# Keep AI model training crawler permissions separate from OAI-SearchBot search visibility
+User-agent: GPTBot
+Disallow: /
+
+User-agent: *
+Allow: /
+Allow: /store
+Allow: /category/
+Allow: /services
+Allow: /blog
+Allow: /contact
+Allow: /shipping-returns
+Allow: /privacy
+Allow: /terms
+Disallow: /admin
+Disallow: /admin/
+Disallow: /checkout
+Disallow: /cart
+Disallow: /account
+Disallow: /user
+Disallow: /login
+Disallow: /register
+Disallow: /orders
+Disallow: /wishlist
+Disallow: /styleguide
+Disallow: /api/
+Disallow: /unsubscribe
+Disallow: /reset-password
+Disallow: /*?*sort=
+Disallow: /*?*filter=
+Disallow: /*?*page=
 
 Sitemap: https://ropenix.co.ke/sitemap.xml
 `;
@@ -72,11 +137,6 @@ Sitemap: https://ropenix.co.ke/sitemap.xml
   res.header('Cache-Control', 'public, max-age=86400');
   res.send(robotsTxt);
 });
-
-// ============================================================================
-// Server-Side Dynamic Meta & Canonical Pre-Rendering Engine
-// Solves SPA crawling & Google Search Console "Crawled - currently not indexed"
-// ============================================================================
 
 export interface SeoMetadataResult {
   title: string;
@@ -87,13 +147,14 @@ export interface SeoMetadataResult {
   noindex?: boolean;
   schema?: Record<string, any> | Array<Record<string, any>>;
   notFound?: boolean;
+  ssrBody?: string;
   productMeta?: {
     retailerItemId: string;
     priceAmount: string;
     priceCurrency: string;
     availability: 'in stock' | 'out of stock';
     condition: 'new';
-    brand: string;
+    brand?: string;
   };
 }
 
@@ -110,65 +171,62 @@ function escapeAttr(str: string): string {
   });
 }
 
-function buildProductMerchantSchemas(product: any, canonicalUrl: string, prodImg: string, cleanDesc: string, baseUrl: string) {
-  const prodName = product.title || product.name || 'Curated Product';
+function buildProductMerchantSchemas(
+  product: any,
+  canonicalUrl: string,
+  prodImgs: string[],
+  cleanDesc: string,
+  baseUrl: string
+) {
+  const prodName = String(product.title || product.name || 'Product');
+  const isAvailable =
+    product.type === 'digital' ||
+    product.type === 'service' ||
+    ((product.stock === null || product.stock === undefined || Number(product.stock) > 0) && product.status === 'Active');
 
   const productSchema: Record<string, any> = {
     '@context': 'https://schema.org',
     '@type': 'Product',
     productID: String(product.id),
     name: prodName,
-    image: [prodImg],
+    image: prodImgs,
     description: cleanDesc,
-    sku: product.sku || `ROP-${product.id}`,
-    mpn: product.sku || `ROP-${product.id}`,
-    brand: {
-      '@type': 'Brand',
-      name: product.brand || 'Ropenix Collections',
-    },
+    url: canonicalUrl,
     offers: {
       '@type': 'Offer',
       url: canonicalUrl,
       priceCurrency: product.currency || 'KES',
-      price: product.price || 0,
-      priceValidUntil: '2028-12-31',
+      price: Number(product.price || 0),
       itemCondition: 'https://schema.org/NewCondition',
-      availability: (product.stock === null || product.stock > 0)
-        ? 'https://schema.org/InStock'
-        : 'https://schema.org/OutOfStock',
+      availability: isAvailable ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
       seller: {
         '@type': 'Organization',
         name: 'Ropenix Collections',
         url: baseUrl,
       },
-      shippingDetails: {
-        '@type': 'OfferShippingDetails',
-        shippingRate: {
-          '@type': 'MonetaryAmount',
-          value: '0',
-          currency: 'KES',
-        },
-        shippingDestination: {
-          '@type': 'DefinedRegion',
-          addressCountry: 'KE',
-        },
-        deliveryTime: {
-          '@type': 'ShippingDeliveryTime',
-          handlingTime: { '@type': 'QuantitativeValue', minValue: 0, maxValue: 2, unitCode: 'DAY' },
-          transitTime: { '@type': 'QuantitativeValue', minValue: 1, maxValue: 5, unitCode: 'DAY' },
-        },
-      },
-      hasMerchantReturnPolicy: {
-        '@type': 'MerchantReturnPolicy',
-        applicableCountry: 'KE',
-        returnPolicyCategory: 'https://schema.org/MerchantReturnFiniteReturnWindow',
-        merchantReturnDays: 7,
-        returnMethod: 'https://schema.org/ReturnByMail',
-        returnFees: 'https://schema.org/FreeReturn',
-      },
     },
   };
 
+  if (product.sku && String(product.sku).trim()) {
+    productSchema.sku = String(product.sku).trim();
+    productSchema.mpn = String(product.sku).trim();
+  }
+  if (product.gtin || product.barcode) {
+    productSchema.gtin = String(product.gtin || product.barcode).trim();
+  }
+  if (product.model || product.modelNumber) {
+    productSchema.model = String(product.model || product.modelNumber).trim();
+  }
+  if (product.brand && String(product.brand).trim()) {
+    const bName = String(product.brand).trim();
+    productSchema.brand = { '@type': 'Brand', name: bName };
+    productSchema.manufacturer = { '@type': 'Organization', name: bName };
+  }
+  if (product.saleEndAt || product.saleEndDate) {
+    productSchema.offers.priceValidUntil = String(product.saleEndAt || product.saleEndDate).slice(0, 10);
+  }
+
+  // Only emit aggregateRating when genuine verified reviews exist
   if (Number(product.rating) > 0 && Number(product.reviewsCount) > 0) {
     productSchema.aggregateRating = {
       '@type': 'AggregateRating',
@@ -220,11 +278,12 @@ export async function resolveSeoMetadata(req: Request): Promise<SeoMetadataResul
   const path = req.path.toLowerCase().replace(/\/+$/, '') || '/';
   const defaultImage = `${baseUrl}/og-image.png`;
 
-  // Check clean slug route /store/:slugOrId or query ?product=... / ?productId=...
+  const hasFacetedQuery = Boolean(req.query.sort || req.query.filter || req.query.minPrice || req.query.maxPrice || (req.query.page && Number(req.query.page) > 1));
+
+  // 1. Individual Product Page: /store?product=... or /store/:slugOrId
   const storeSlugMatch = path.match(/^\/store\/([^/]+)$/);
   const prodParamRaw = req.query.product || req.query.productId || (storeSlugMatch ? decodeURIComponent(storeSlugMatch[1]) : '');
 
-  // 1. Individual Product Page: /store?product=... or /store/:slugOrId
   if (prodParamRaw) {
     const prodParam = String(prodParamRaw).trim();
     const prodParamLower = prodParam.toLowerCase();
@@ -239,45 +298,63 @@ export async function resolveSeoMetadata(req: Request): Promise<SeoMetadataResul
     );
 
     if (product) {
-      const prodName = String(product.title || product.name || 'Curated Product');
-      const cleanDesc = String(product.description || product.shortDescription || '')
-        .replace(/<[^>]*>?/gm, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 160) || `Shop ${prodName} on Ropenix Collections. Curated luxury fashion, tailoring, and essentials with fast delivery across Kenya.`;
-      const rawImg = String(product.imageUrl || product.image_url || product.image || (product.galleryImages && product.galleryImages[0]) || (product.images && product.images[0]) || defaultImage);
-      const prodImg = rawImg && !rawImg.startsWith('http') ? `${baseUrl}${rawImg.startsWith('/') ? '' : '/'}${rawImg}` : rawImg;
+      const prodName = String(product.title || product.name || 'Product');
+      const priceNum = Number(product.price || 0);
+      const priceStr = priceNum > 0 ? `KSh ${priceNum.toLocaleString('en-KE')}` : 'Best Price in KES';
+      const cleanDesc =
+        String(product.description || product.shortDescription || '')
+          .replace(/<[^>]*>?/gm, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 160) ||
+        `Buy ${prodName} in Kenya for ${priceStr}. Shop on Ropenix Collections with M-Pesa, card checkout, and delivery across Nairobi & Kenya.`;
+
+      const rawImgs = [
+        product.imageUrl || product.image_url || product.image,
+        ...(Array.isArray(product.images) ? product.images : []),
+      ]
+        .filter((u): u is string => typeof u === 'string' && Boolean(u.trim()) && !u.startsWith('data:'))
+        .map((u) => (u.startsWith('http') ? u : `${baseUrl}${u.startsWith('/') ? '' : '/'}${u}`));
+      const prodImgs = Array.from(new Set(rawImgs.length > 0 ? rawImgs : [defaultImage]));
+
       const canonicalUrl = `${baseUrl}/store?product=${encodeURIComponent(String(product.id))}`;
-      const ogImageUrl = `${baseUrl}/og-images/products/${encodeURIComponent(String(product.id))}.png?name=${encodeURIComponent(prodName)}&image=${encodeURIComponent(prodImg)}&price=${Number(product.price || 0)}&currency=${encodeURIComponent(String(product.currency || 'KES'))}&v=${encodeURIComponent(String(product.updated_at || product.price || ''))}`;
+      const ogImageUrl = `${baseUrl}/og-images/products/${encodeURIComponent(String(product.id))}.png?name=${encodeURIComponent(prodName)}&image=${encodeURIComponent(prodImgs[0])}&price=${priceNum}&currency=${encodeURIComponent(String(product.currency || 'KES'))}&v=${encodeURIComponent(String(product.updated_at || priceNum || ''))}`;
+      const isAvailable =
+        product.type === 'digital' ||
+        product.type === 'service' ||
+        ((product.stock === null || product.stock === undefined || Number(product.stock) > 0) && product.status === 'Active');
+
+      const ssrBody = await renderSsrBodyForRoute({ path: '/store', product });
 
       return {
-        title: `${prodName} | Ropenix Collections`,
+        title: `Buy ${prodName} in Kenya | ${priceStr} | Ropenix Collections`,
         description: cleanDesc,
         canonical: canonicalUrl,
         image: ogImageUrl,
         ogType: 'product',
-        schema: buildProductMerchantSchemas(product, canonicalUrl, prodImg, cleanDesc, baseUrl),
+        schema: buildProductMerchantSchemas(product, canonicalUrl, prodImgs, cleanDesc, baseUrl),
+        ssrBody,
         productMeta: {
           retailerItemId: String(product.id),
-          priceAmount: Number(product.price || 0).toFixed(2),
+          priceAmount: priceNum.toFixed(2),
           priceCurrency: String(product.currency || 'KES'),
-          availability: (product.stock === null || Number(product.stock) > 0) ? 'in stock' : 'out of stock',
+          availability: isAvailable ? 'in stock' : 'out of stock',
           condition: 'new',
-          brand: String(product.brand || 'Ropenix Collections'),
+          brand: product.brand ? String(product.brand) : undefined,
         },
       };
-    } else {
-      return {
-        title: 'Product Not Found | Ropenix Collections',
-        description: 'The requested product is no longer available in the Ropenix Collections catalog.',
-        canonical: `${baseUrl}/store`,
-        image: defaultImage,
-        notFound: true,
-      };
     }
+
+    return {
+      title: 'Product Not Found | Ropenix Collections',
+      description: 'The requested product is no longer available in the Ropenix Collections catalog.',
+      canonical: `${baseUrl}/store`,
+      image: defaultImage,
+      notFound: true,
+    };
   }
 
-  // 2. Private, Account, Auth, or Checkout routes (Never index in Google)
+  // 2. Private, Account, Auth, or Checkout routes (Never index in Google/Bing/AI Search)
   const noindexPrefixes = [
     '/admin',
     '/checkout',
@@ -302,7 +379,28 @@ export async function resolveSeoMetadata(req: Request): Promise<SeoMetadataResul
     };
   }
 
-  // 3. Category Filter: /store?category=... or /category/:slug
+  // 3. Brand Filter: /store?brand=...
+  if (path === '/store' && req.query.brand) {
+    const brandName = String(req.query.brand).trim();
+    const canonical = `${baseUrl}/store?brand=${encodeURIComponent(brandName)}`;
+    const ssrBody = await renderSsrBodyForRoute({ path: '/store', brand: brandName });
+    return {
+      title: `Buy ${brandName} Products in Kenya | ${brandName} Prices | Ropenix Collections`,
+      description: `Shop authentic ${brandName} products in Kenya priced in KES on Ropenix Collections. Fast Nairobi & nationwide delivery with M-Pesa and card checkout.`,
+      canonical,
+      image: defaultImage,
+      noindex: hasFacetedQuery,
+      ssrBody,
+      schema: {
+        '@context': 'https://schema.org',
+        '@type': 'CollectionPage',
+        name: `${brandName} Products in Kenya`,
+        url: canonical,
+      },
+    };
+  }
+
+  // 4. Category Filter: /store?category=... or /category/:slug
   const categorySlugMatch = path.match(/^\/category\/([^/]+)$/);
   const rawCategory = req.query.category || (categorySlugMatch ? decodeURIComponent(categorySlugMatch[1]).replace(/-/g, ' ') : '');
   if ((path === '/store' || Boolean(categorySlugMatch)) && rawCategory) {
@@ -313,70 +411,95 @@ export async function resolveSeoMetadata(req: Request): Promise<SeoMetadataResul
       .replace(/^-+|-+$/g, '')
       .slice(0, 100);
     const ogImageUrl = `${baseUrl}/og-images/categories/${categorySlug}.png?name=${encodeURIComponent(cat)}`;
+    const canonical = `${baseUrl}/store?category=${encodeURIComponent(cat)}`;
+    const ssrBody = await renderSsrBodyForRoute({ path: '/store', category: cat });
 
     return {
-      title: `${cat} Collection | Ropenix Collections`,
-      description: `Shop our curated ${cat} collection on Ropenix Collections. Authentic craftsmanship and reliable delivery across Kenya.`,
-      canonical: `${baseUrl}/store?category=${encodeURIComponent(cat)}`,
+      title: `${cat} in Kenya | Shop ${cat} Online (KES) | Ropenix Collections`,
+      description: `Shop ${cat} online in Kenya at Ropenix Collections. Compare prices in KES and enjoy M-Pesa checkout with courier delivery across Nairobi and Kenya.`,
+      canonical,
       image: ogImageUrl,
+      noindex: hasFacetedQuery,
+      ssrBody,
     };
   }
 
-  // 4. Standard public routes
+  // 5. Standard public routes
+  const ssrBody = await renderSsrBodyForRoute({ path });
   switch (path) {
     case '/store':
-    case '/products':
-    case '/shop':
-    case '/catalog':
       return {
-        title: 'Store & Curated Collections | Ropenix Collections',
-        description: 'Browse the Ropenix Collections catalog: luxury fashion, bespoke tailoring, footwear, beauty, accessories, and everyday essentials in Kenya.',
+        title: 'Store & Online Catalog in Kenya (KES) | Ropenix Collections',
+        description: 'Shop electronics, computer monitors, fashion, bespoke tailoring, beauty, and digital assets in Kenyan Shillings (KES) with delivery across Kenya.',
         canonical: `${baseUrl}/store`,
         image: defaultImage,
+        noindex: hasFacetedQuery,
+        ssrBody,
       };
     case '/services':
       return {
-        title: 'Bespoke Tailoring & Artisan Services | Ropenix Collections',
-        description: 'Experience bespoke tailoring, custom garment creation, precision measurement fittings, and styling consultations in Nairobi.',
+        title: 'Bespoke Tailoring & Custom Garment Services Kenya | Ropenix Collections',
+        description: 'Commission custom tailored garments in Nairobi with precision measurements, fabric curation, and consultation via Ropenix Collections.',
         canonical: `${baseUrl}/services`,
         image: defaultImage,
+        ssrBody,
       };
     case '/blog':
-    case '/blogs':
       return {
-        title: 'Style Journal, Tailoring Care & Fashion Guides | Ropenix Collections',
-        description: 'Read sartorial insights, bespoke garment care guides, luxury styling advice, and modern African textile heritage.',
+        title: 'Buying Guides & Journal for Kenya | Ropenix Collections',
+        description: 'Read electronics, 4K monitor, laptop, workspace, and fashion buying guides tailored for shoppers in Kenya.',
         canonical: `${baseUrl}/blog`,
         image: defaultImage,
+        ssrBody,
       };
     case '/track':
       return {
         title: 'Real-Time Order Tracking & Courier Transit | Ropenix Collections',
-        description: 'Track your Ropenix orders with live dispatch updates, courier checkpoints, and estimated delivery times.',
+        description: 'Track your Ropenix Kenya orders with live dispatch updates and courier checkpoints.',
         canonical: `${baseUrl}/track`,
         image: defaultImage,
+        noindex: true,
+        ssrBody,
       };
     case '/contact':
-    case '/about':
       return {
-        title: 'Contact Us & VIP Customer Concierge | Ropenix Collections',
-        description: 'Get in touch with Ropenix concierge for support, bespoke tailoring appointments, and partnership inquiries.',
+        title: 'About & Contact Ropenix Collections Kenya',
+        description: 'Contact Ropenix Collections in Nairobi, Kenya for customer support, product inquiries, bulk orders, and bespoke services.',
         canonical: `${baseUrl}/contact`,
         image: defaultImage,
+        ssrBody,
+      };
+    case '/shipping-returns':
+      return {
+        title: 'Delivery, Returns & Warranty Policy | Ropenix Collections Kenya',
+        description: 'Read Ropenix Collections shipping, Nairobi & nationwide Kenya courier delivery, return eligibility, and warranty policy.',
+        canonical: `${baseUrl}/shipping-returns`,
+        image: defaultImage,
+        ssrBody,
       };
     case '/privacy':
       return {
-        title: 'Privacy Policy & Customer Security | Ropenix Collections',
-        description: 'Learn how Ropenix Collections protects your personal data, transaction security, and customer privacy.',
+        title: 'Privacy Policy & Cookie Controls | Ropenix Collections',
+        description: 'Learn how Ropenix Collections protects customer information, consent preferences, and transaction security.',
         canonical: `${baseUrl}/privacy`,
         image: defaultImage,
+        ssrBody,
+      };
+    case '/terms':
+      return {
+        title: 'Terms & Conditions | Ropenix Collections Kenya',
+        description: 'Read the Terms & Conditions governing KES pricing, orders, M-Pesa/card payments, delivery, and returns on Ropenix Collections.',
+        canonical: `${baseUrl}/terms`,
+        image: defaultImage,
+        ssrBody,
       };
     default:
       return {
-        title: 'Ropenix Collections | Curated Luxury eCommerce & Bespoke Tailoring in Kenya',
-        description: "Discover everyday favourites chosen just for you at Ropenix Collections. Luxury fashion, bespoke tailoring, beauty, and lifestyle essentials with fast Kenya delivery.",
+        title: 'Ropenix Collections | Online Shopping Store in Kenya (KES)',
+        description: 'Discover electronics, 4K monitors, curated fashion, bespoke tailoring, and everyday essentials in Kenya priced in KES with fast delivery.',
         canonical: `${baseUrl}/`,
         image: defaultImage,
+        ssrBody,
       };
   }
 }
@@ -453,23 +576,47 @@ export async function renderHtmlWithSeo(rawHtml: string, req: Request): Promise<
     html = html.replace(/(<meta\s+name=["']twitter:url["']\s+content=)[^>]*>/i, `<meta name="twitter:url" content="${escapeAttr(meta.canonical)}" />`);
     html = html.replace(/(<meta\s+name=["']twitter:image["']\s+content=)[^>]*>/i, `<meta name="twitter:image" content="${escapeAttr(meta.image)}" />`);
 
-    // 7. Inject Meta Domain Verification if configured
+    // 7. Inject Verification Tokens (Meta, Google Search Console, Bing Webmaster Tools) if set in env
+    const verifications: string[] = [];
     const metaDomainToken = (process.env.META_DOMAIN_VERIFICATION || process.env.VITE_META_DOMAIN_VERIFICATION || '').trim();
     if (metaDomainToken && !html.includes('facebook-domain-verification')) {
-      html = html.replace(
-        /<head>/i,
-        `<head>\n  <meta name="facebook-domain-verification" content="${escapeAttr(metaDomainToken)}" />`
-      );
+      verifications.push(`  <meta name="facebook-domain-verification" content="${escapeAttr(metaDomainToken)}" />`);
+    }
+    const googleVerifyToken = (process.env.GOOGLE_SITE_VERIFICATION || '').trim();
+    if (googleVerifyToken && !html.includes('google-site-verification')) {
+      verifications.push(`  <meta name="google-site-verification" content="${escapeAttr(googleVerifyToken)}" />`);
+    }
+    const bingVerifyToken = (process.env.BING_SITE_VERIFICATION || process.env.MSVALIDATE_01 || '').trim();
+    if (bingVerifyToken && !html.includes('msvalidate.01')) {
+      verifications.push(`  <meta name="msvalidate.01" content="${escapeAttr(bingVerifyToken)}" />`);
+    }
+    if (verifications.length > 0) {
+      html = html.replace(/<head>/i, `<head>\n${verifications.join('\n')}`);
     }
 
-    // 8. Robots directives if noindex
+    // 7b. Sync runtime Meta Pixel ID from DB/env so Browser Pixel and CAPI never diverge
+    try {
+      const activePixelId = await getMetaPixelId();
+      if (activePixelId && /^\d{8,24}$/.test(activePixelId) && activePixelId !== '1146121417764208') {
+        html = html.replace(/1146121417764208/g, activePixelId);
+      }
+      if (activePixelId) {
+        html = html.replace(
+          /<\/head>/i,
+          `  <script>window.__activeMetaPixelId = ${JSON.stringify(activePixelId)};</script>\n</head>`
+        );
+      }
+    } catch {}
+
+    // 8. Robots directives (noindex for private or paginated/faceted filters)
     if (meta.noindex) {
-      html = html.replace(/(<meta\s+name=["']robots["']\s+content=)[^>]*>/i, `<meta name="robots" content="noindex, nofollow" />`);
-      html = html.replace(/(<meta\s+name=["']googlebot["']\s+content=)[^>]*>/i, `<meta name="googlebot" content="noindex, nofollow" />`);
-      html = html.replace(/(<meta\s+name=["']bingbot["']\s+content=)[^>]*>/i, `<meta name="bingbot" content="noindex, nofollow" />`);
+      const directive = req.query.page || req.query.sort || req.query.filter ? 'noindex, follow' : 'noindex, nofollow';
+      html = html.replace(/(<meta\s+name=["']robots["']\s+content=)[^>]*>/i, `<meta name="robots" content="${directive}" />`);
+      html = html.replace(/(<meta\s+name=["']googlebot["']\s+content=)[^>]*>/i, `<meta name="googlebot" content="${directive}" />`);
+      html = html.replace(/(<meta\s+name=["']bingbot["']\s+content=)[^>]*>/i, `<meta name="bingbot" content="${directive}" />`);
     }
 
-    // 9. Inject Meta OpenGraph Product microdata tags (ensures exact ID match with Pixel content_ids & Catalog Feed)
+    // 9. Inject Meta OpenGraph Product microdata tags
     if (meta.productMeta) {
       const pm = meta.productMeta;
       const productMetaTags = [
@@ -478,55 +625,20 @@ export async function renderHtmlWithSeo(rawHtml: string, req: Request): Promise<
         `  <meta property="product:price:currency" content="${escapeAttr(pm.priceCurrency)}" />`,
         `  <meta property="product:availability" content="${escapeAttr(pm.availability)}" />`,
         `  <meta property="product:condition" content="${escapeAttr(pm.condition)}" />`,
-        `  <meta property="product:brand" content="${escapeAttr(pm.brand)}" />`,
+        ...(pm.brand ? [`  <meta property="product:brand" content="${escapeAttr(pm.brand)}" />`] : []),
       ].join('\n');
       html = html.replace(/<\/head>/i, `\n${productMetaTags}\n</head>`);
     }
 
     // 10. Inject structured data schema
     if (meta.schema) {
-      const schemaScript = `\n  <!-- Googlebot Structured Data (Auto-Injected) -->\n  <script type="application/ld+json">\n${JSON.stringify(meta.schema, null, 2)}\n  </script>\n`;
+      const schemaScript = `\n  <!-- Search Engine Structured Data (Auto-Injected) -->\n  <script type="application/ld+json">\n${JSON.stringify(meta.schema, null, 2)}\n  </script>\n`;
       html = html.replace(/<\/head>/i, `${schemaScript}</head>`);
     }
 
-    // 10. Inject server-rendered nav snapshot into <div id="root">
-    // Visible only to crawlers; React replaces it on mount.
-    // Skipped on noindex routes (admin, checkout, etc.) where we don't want links crawled.
-    if (!meta.noindex) {
-      try {
-        const cats = await getCachedCategories();
-        const navHtml = buildNavSnapshot(cats);
-        // Insert snapshot as the first child of <div id="root">
-        html = html.replace(
-          /(<div\s+id=["']root["'][^>]*>)/i,
-          `$1${navHtml}`
-        );
-      } catch {
-        // non-fatal — React will render the real nav anyway
-      }
-    }
-
-    // 11. Inject server-rendered product listing on homepage and /store
-    if (!meta.noindex) {
-      const reqPath = req.path.toLowerCase().replace(/\/+$/, '') || '/';
-      let snippetPage: 'home' | 'store' | null = null;
-      if (reqPath === '/' || reqPath === '' || reqPath === '/home') snippetPage = 'home';
-      else if (reqPath === '/store' || reqPath === '/products' || reqPath === '/shop') snippetPage = 'store';
-
-      if (snippetPage && !req.query.product && !req.query.category) {
-        try {
-          const snippet = await getProductSnippet(snippetPage);
-          if (snippet) {
-            // Append snippet before closing </div> of #root so it's inside root
-            html = html.replace(
-              /(<div\s+id=["']root["'][^>]*>)/i,
-              `$1${snippet}`
-            );
-          }
-        } catch {
-          // non-fatal
-        }
-      }
+    // 11. Inject visible SSR semantic body HTML inside <div id="root"> for Search & AI crawlers (replaced cleanly by React hydration)
+    if (meta.ssrBody && html.includes('<div id="root"></div>')) {
+      html = html.replace('<div id="root"></div>', `<div id="root">${meta.ssrBody}</div>`);
     }
 
     return { html, status: 200 };

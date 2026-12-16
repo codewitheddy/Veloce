@@ -110,33 +110,34 @@ export function convertMarkdownTablesToHtml(rawText: string): string {
       }
 
       // Generate HTML Table
-      let tableHtml = `\n<div class="my-6 overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white shadow-2xs w-full max-w-full">\n`;
-      tableHtml += `  <table class="w-full text-left text-xs sm:text-sm border-collapse min-w-[500px]">\n`;
-      tableHtml += `    <thead class="bg-slate-50 border-b border-slate-200 dark:border-slate-700">\n`;
-      tableHtml += `      <tr>\n`;
+      let tableHtml = `\n<div class="my-5 overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xs w-full max-w-full">\n`;
+      tableHtml += `  <table class="w-full text-left text-xs sm:text-sm border-collapse min-w-[420px]">\n`;
+      tableHtml += `    <thead class="bg-slate-50/90 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700">\n`;
+      tableHtml += `      <tr class="divide-x divide-slate-200 dark:divide-slate-700">\n`;
       headers.forEach((h, colIdx) => {
-        const align = alignments[colIdx] || 'left';
+        const align = alignments[colIdx] || (colIdx === 0 && headers.length === 2 ? 'center' : 'left');
         const alignClass = align === 'center' ? 'text-center' : align === 'right' ? 'text-right' : 'text-left';
         const formattedHeader = h
+          .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" class="text-emerald-600 dark:text-emerald-400 hover:underline font-medium">$1</a>')
           .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
           .replace(/\*(.*?)\*/g, '<em>$1</em>');
-        tableHtml += `        <th class="py-3 px-4 font-medium text-slate-900 dark:text-slate-100 uppercase tracking-wider text-[11px] ${alignClass}">${formattedHeader}</th>\n`;
+        tableHtml += `        <th class="py-3 px-4 font-semibold text-slate-800 dark:text-slate-100 text-xs sm:text-[13px] ${alignClass}">${formattedHeader}</th>\n`;
       });
       tableHtml += `      </tr>\n`;
       tableHtml += `    </thead>\n`;
-      tableHtml += `    <tbody class="divide-y divide-slate-100 dark:divide-slate-700 text-slate-700 dark:text-slate-300">\n`;
-      dataRows.forEach((row, rowIdx) => {
-        const zebraClass = rowIdx % 2 === 1 ? 'bg-slate-50/40' : 'bg-white';
-        tableHtml += `      <tr class="${zebraClass} hover:bg-indigo-50/30 transition-colors">\n`;
+      tableHtml += `    <tbody class="divide-y divide-slate-200 dark:divide-slate-700 text-slate-700 dark:text-slate-300">\n`;
+      dataRows.forEach((row) => {
+        tableHtml += `      <tr class="divide-x divide-slate-200 dark:divide-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">\n`;
         for (let colIdx = 0; colIdx < headers.length; colIdx++) {
           const cellContent = row[colIdx] || '';
           const align = alignments[colIdx] || 'left';
           const alignClass = align === 'center' ? 'text-center' : align === 'right' ? 'text-right' : 'text-left';
           const formattedCell = cellContent
+            .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" class="text-emerald-600 dark:text-emerald-400 hover:underline font-medium">$1</a>')
             .replace(/\*\*(.*?)\*\*/g, '<strong class="font-medium text-slate-900 dark:text-white">$1</strong>')
             .replace(/\*(.*?)\*/g, '<em class="italic">$1</em>')
             .replace(/~~(.*?)~~/g, '<del class="line-through text-slate-400">$1</del>');
-          tableHtml += `        <td class="py-3 px-4 ${alignClass}">${formattedCell}</td>\n`;
+          tableHtml += `        <td class="py-2.5 px-4 ${alignClass}">${formattedCell}</td>\n`;
         }
         tableHtml += `      </tr>\n`;
       });
@@ -176,8 +177,21 @@ export function formatRichDescription(rawText: string | undefined | null): strin
   // Convert markdown tables first into clean HTML tables
   text = convertMarkdownTablesToHtml(text);
 
-  // If already rich HTML with block tags (<div, <ul, <table, <section, <p), sanitize directly
-  if (/<(div|table|section|article|figure|ul|ol|header|footer|video|iframe)\b/i.test(text) || (/<p\b/i.test(text) && /<\/[a-z]+>/i.test(text))) {
+  // Protect pre-built HTML blocks (such as converted Markdown tables) while still formatting surrounding Markdown headings/lists
+  const htmlBlockPlaceholders: string[] = [];
+  const tableTokenPrefix = '@@HTML_TABLE_BLOCK_';
+  text = text.replace(/<div class="my-5 overflow-x-auto[\s\S]*?<\/div>\s*/g, (match) => {
+    const idx = htmlBlockPlaceholders.length;
+    htmlBlockPlaceholders.push(match);
+    return `\n${tableTokenPrefix}${idx}@@\n`;
+  });
+
+  // If pure custom HTML block document without markdown syntax, sanitize directly
+  const hasMarkdownSyntax = /(^|\n)\s*(#{1,4}\s+|\*|\-|\d+\.\s+)/m.test(text) || text.includes('**') || /\[[^\]]+\]\([^)]+\)/.test(text);
+  if (!hasMarkdownSyntax && (/<(div|table|section|article|figure|ul|ol|header|footer|video|iframe)\b/i.test(text) || (/<p\b/i.test(text) && /<\/[a-z]+>/i.test(text)))) {
+    htmlBlockPlaceholders.forEach((block, idx) => {
+      text = text.replace(`${tableTokenPrefix}${idx}@@`, block);
+    });
     return DOMPurify.sanitize(text, {
       ADD_TAGS: ['iframe', 'video', 'source', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'caption'],
       ADD_ATTR: ['allow', 'allowfullscreen', 'frameborder', 'scrolling', 'target', 'class', 'colspan', 'rowspan', 'scope']
@@ -219,6 +233,16 @@ export function formatRichDescription(rawText: string | undefined | null): strin
     const line = lines[i].trim();
     if (!line) {
       flushList();
+      continue;
+    }
+
+    const blockTokenMatch = line.match(/^@@HTML_TABLE_BLOCK_(\d+)@@$/);
+    if (blockTokenMatch) {
+      flushList();
+      const idx = Number(blockTokenMatch[1]);
+      if (htmlBlockPlaceholders[idx]) {
+        resultBlocks.push(htmlBlockPlaceholders[idx]);
+      }
       continue;
     }
 

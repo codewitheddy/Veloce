@@ -1,22 +1,17 @@
 # Robots.txt for Ropenix Collections
 # https://ropenix.co.ke
 
-User-agent: *
+# Google Search
+User-agent: Googlebot
 Allow: /
 Allow: /store
 Allow: /category/
 Allow: /services
 Allow: /blog
 Allow: /contact
+Allow: /shipping-returns
 Allow: /privacy
-Allow: /favicon.ico
-Allow: /favicon.svg
-Allow: /logo.png
-Allow: /og-image.png
-Allow: /og-image.jpg
-Allow: /site.webmanifest
-
-# Disallow administrative, account, auth & checkout paths
+Allow: /terms
 Disallow: /admin
 Disallow: /admin/
 Disallow: /checkout
@@ -31,8 +26,97 @@ Disallow: /styleguide
 Disallow: /api/
 Disallow: /unsubscribe
 Disallow: /reset-password
+Disallow: /*?*sort=
+Disallow: /*?*filter=
+Disallow: /*?*page=
 
-# Disallow sort/filter/pagination query parameters to conserve crawl budget
+# Bing Search
+User-agent: Bingbot
+Allow: /
+Allow: /store
+Allow: /category/
+Allow: /services
+Allow: /blog
+Allow: /contact
+Allow: /shipping-returns
+Allow: /privacy
+Allow: /terms
+Disallow: /admin
+Disallow: /admin/
+Disallow: /checkout
+Disallow: /cart
+Disallow: /account
+Disallow: /user
+Disallow: /login
+Disallow: /register
+Disallow: /orders
+Disallow: /wishlist
+Disallow: /styleguide
+Disallow: /api/
+Disallow: /unsubscribe
+Disallow: /reset-password
+Disallow: /*?*sort=
+Disallow: /*?*filter=
+Disallow: /*?*page=
+
+# ChatGPT Search Crawler (allowed for public product & category discovery)
+User-agent: OAI-SearchBot
+Allow: /
+Allow: /store
+Allow: /category/
+Allow: /services
+Allow: /blog
+Allow: /contact
+Allow: /shipping-returns
+Allow: /privacy
+Allow: /terms
+Disallow: /admin
+Disallow: /admin/
+Disallow: /checkout
+Disallow: /cart
+Disallow: /account
+Disallow: /user
+Disallow: /login
+Disallow: /register
+Disallow: /orders
+Disallow: /wishlist
+Disallow: /styleguide
+Disallow: /api/
+Disallow: /unsubscribe
+Disallow: /reset-password
+Disallow: /*?*sort=
+Disallow: /*?*filter=
+Disallow: /*?*page=
+
+# Keep AI model training crawler permissions separate from OAI-SearchBot search visibility
+User-agent: GPTBot
+Disallow: /
+
+# Default rule for other crawlers
+User-agent: *
+Allow: /
+Allow: /store
+Allow: /category/
+Allow: /services
+Allow: /blog
+Allow: /contact
+Allow: /shipping-returns
+Allow: /privacy
+Allow: /terms
+Disallow: /admin
+Disallow: /admin/
+Disallow: /checkout
+Disallow: /cart
+Disallow: /account
+Disallow: /user
+Disallow: /login
+Disallow: /register
+Disallow: /orders
+Disallow: /wishlist
+Disallow: /styleguide
+Disallow: /api/
+Disallow: /unsubscribe
+Disallow: /reset-password
 Disallow: /*?*sort=
 Disallow: /*?*filter=
 Disallow: /*?*page=

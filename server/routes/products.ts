@@ -99,7 +99,21 @@ export const asyncHandler = (fn: AsyncRequestHandler) => {
 // ==========================================
 // Zod Schemas for Product Validation
 // ==========================================
-const productStatusEnum = z.enum(['Active', 'Inactive', 'Draft', 'Archived', 'Out of Stock']);
+const normalizeProductStatus = (val: unknown) => {
+  if (typeof val !== 'string') return 'Active';
+  const s = val.trim().toLowerCase();
+  if (s === 'published' || s === 'active') return 'Active';
+  if (s === 'draft' || s === 'scheduled') return 'Draft';
+  if (s === 'archived') return 'Archived';
+  if (s === 'inactive') return 'Inactive';
+  if (s === 'out of stock' || s === 'out_of_stock') return 'Out of Stock';
+  return val;
+};
+
+const productStatusEnum = z.preprocess(
+  (v) => (v === undefined || v === null || v === '' ? 'Active' : normalizeProductStatus(v)),
+  z.enum(['Active', 'Inactive', 'Draft', 'Archived', 'Out of Stock'])
+);
 
 export const createProductSchema = z.object({
   name: z.string().trim().min(1, 'Product name is required').max(255),
@@ -129,10 +143,10 @@ export const createProductSchema = z.object({
   subcategoryId: z.string().trim().max(100).optional().nullable(),
   type: z.string().trim().max(50).optional().nullable(),
   status: productStatusEnum.optional().default('Active'),
-  imageUrl: z.string().max(2048).optional().nullable(),
-  image_url: z.string().max(2048).optional().nullable(),
-  images: z.union([z.array(z.string().max(2048)).max(50, 'Cannot exceed 50 images'), z.string()]).optional().nullable(),
-  gallery_images: z.union([z.array(z.string().max(2048)).max(50, 'Cannot exceed 50 images'), z.string()]).optional().nullable(),
+  imageUrl: z.string().max(4096).optional().nullable(),
+  image_url: z.string().max(4096).optional().nullable(),
+  images: z.union([z.array(z.string().max(4096)).max(50, 'Cannot exceed 50 images'), z.string()]).optional().nullable(),
+  gallery_images: z.union([z.array(z.string().max(4096)).max(50, 'Cannot exceed 50 images'), z.string()]).optional().nullable(),
   stock: z.coerce.number().int('Stock must be an integer').finite().min(0, 'Stock cannot be negative').optional().default(10),
   lowStockThreshold: z.coerce.number().int().finite().min(0).optional().nullable(),
   low_stock_threshold: z.coerce.number().int().finite().min(0).optional().nullable(),
@@ -343,6 +357,171 @@ router.post(['/bulk_action', '/bulk_action/'], requireAdmin, asyncHandler(async 
   }
 
   res.json({ success: true, message: `Bulk action '${action}' completed.`, affected_count: affectedCount });
+  invalidateSeoCache();
+}));
+
+// 3b. POST /bulk_import (Atomic Sequential CSV Product Import — Coexists safely with manual products)
+router.post(['/bulk_import', '/bulk_import/'], requireAdmin, asyncHandler(async (req: Request, res: Response) => {
+  const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+  const mode: 'create_new' | 'update_existing' = req.body?.mode === 'update_existing' ? 'update_existing' : 'create_new';
+
+  if (rawItems.length === 0) {
+    return res.status(400).json({ success: false, error: 'items array is required and cannot be empty.' });
+  }
+  if (rawItems.length > 500) {
+    return res.status(400).json({ success: false, error: 'Maximum 500 products per bulk CSV batch.' });
+  }
+
+  await loadProductsCache();
+
+  const createdProducts: Product[] = [];
+  const updatedProducts: Product[] = [];
+  const errors: Array<{ index: number; sku?: string; name?: string; error: string }> = [];
+
+  for (let i = 0; i < rawItems.length; i++) {
+    const raw = rawItems[i];
+    const parsed = createProductSchema.safeParse(raw);
+    if (!parsed.success) {
+      errors.push({
+        index: i,
+        sku: raw?.sku ? String(raw.sku) : undefined,
+        name: raw?.name ? String(raw.name) : undefined,
+        error: parsed.error.issues[0]?.message || 'Validation failed.',
+      });
+      continue;
+    }
+
+    const data = parsed.data;
+    const rawSku = data.sku ? String(data.sku).trim() : '';
+    const existingBySku = rawSku ? getCachedProduct(rawSku) : undefined;
+
+    const rawImages = data.images || data.gallery_images;
+    const parsedImages = parseJsonArray<string>(rawImages).filter(isValidImageUrl);
+    const primaryImg = (data.image_url && isValidImageUrl(data.image_url))
+      ? data.image_url.trim()
+      : (data.imageUrl && isValidImageUrl(data.imageUrl))
+        ? data.imageUrl.trim()
+        : (parsedImages[0] || '');
+    const cleanImages = dedupeUrls([primaryImg, ...parsedImages].filter(isValidImageUrl)).slice(0, 50);
+
+    const parsedTags = Array.isArray(data.tags)
+      ? data.tags.map((t: any) => String(t ?? '').trim()).filter(Boolean)
+      : (typeof data.tags === 'string' && data.tags.trim()
+          ? data.tags.split(',').map((t: string) => t.trim()).filter(Boolean)
+          : []);
+
+    const now = new Date(Date.now() + i).toISOString();
+
+    if (existingBySku && mode === 'update_existing') {
+      const merged: Record<string, any> = {
+        ...existingBySku,
+        name: data.name,
+        brand: data.brand ? String(data.brand).trim() : existingBySku.brand,
+        countryOfOrigin: data.countryOfOrigin || data.country_of_origin || existingBySku.countryOfOrigin,
+        country_of_origin: data.country_of_origin || data.countryOfOrigin || existingBySku.country_of_origin,
+        type: data.type || existingBySku.type || 'physical',
+        price: Number(data.price || 0),
+        costPrice: data.costPrice !== undefined && data.costPrice !== null ? Number(data.costPrice) : (data.cost_price !== undefined && data.cost_price !== null ? Number(data.cost_price) : existingBySku.costPrice),
+        cost_price: data.cost_price !== undefined && data.cost_price !== null ? Number(data.cost_price) : (data.costPrice !== undefined && data.costPrice !== null ? Number(data.costPrice) : existingBySku.cost_price),
+        category: data.category || existingBySku.category || 'Workspace',
+        description: sanitizeRichText(data.description ?? existingBySku.description ?? ''),
+        imageUrl: primaryImg || cleanImages[0] || existingBySku.imageUrl || '',
+        image_url: primaryImg || cleanImages[0] || existingBySku.image_url || '',
+        images: cleanImages.length > 0 ? cleanImages : (existingBySku.images || []),
+        gallery_images: cleanImages.length > 0 ? cleanImages : (existingBySku.images || []),
+        tags: parsedTags.length > 0 ? parsedTags : (existingBySku.tags || []),
+        status: data.status || existingBySku.status || 'Active',
+        stock: (data.type || existingBySku.type) === 'physical' ? Number(data.stock ?? existingBySku.stock ?? 0) : 0,
+        lowStockThreshold: Number(data.lowStockThreshold ?? data.low_stock_threshold ?? existingBySku.lowStockThreshold ?? 5),
+        low_stock_threshold: Number(data.low_stock_threshold ?? data.lowStockThreshold ?? existingBySku.low_stock_threshold ?? 5),
+        updated_at: now,
+        updatedAt: now,
+      };
+      try {
+        const saved = await saveMysqlProduct(merged);
+        const cached = setCachedProduct(saved || merged);
+        updatedProducts.push(cached);
+      } catch (dbErr: any) {
+        errors.push({ index: i, sku: rawSku, name: data.name, error: dbErr?.message || 'Failed updating product in DB.' });
+      }
+      continue;
+    }
+
+    // Create new row (in create_new mode, guarantee a non-colliding SKU if duplicate)
+    let finalSku = rawSku || `SKU-${Date.now()}-${i + 1}`;
+    if (getCachedProduct(finalSku)) {
+      let suffix = 2;
+      while (getCachedProduct(`${finalSku}-${suffix}`) && suffix < 1000) {
+        suffix++;
+      }
+      finalSku = `${finalSku}-${suffix}`;
+    }
+
+    const newId = `prod-${crypto.randomUUID()}`;
+    const newRecord: Record<string, any> = {
+      id: newId,
+      name: data.name,
+      sku: finalSku,
+      slug: `${String(data.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'item'}-${newId.slice(-6)}`,
+      price: Number(data.price || 0),
+      basePrice: Number(data.price || 0),
+      costPrice: data.costPrice !== undefined && data.costPrice !== null ? Number(data.costPrice) : (data.cost_price !== undefined && data.cost_price !== null ? Number(data.cost_price) : null),
+      cost_price: data.cost_price !== undefined && data.cost_price !== null ? Number(data.cost_price) : (data.costPrice !== undefined && data.costPrice !== null ? Number(data.costPrice) : null),
+      category: data.category || 'Workspace',
+      type: data.type || 'physical',
+      status: data.status || 'Active',
+      stock: (data.type || 'physical') === 'physical' ? Number(data.stock ?? 0) : 0,
+      lowStockThreshold: Number(data.lowStockThreshold ?? data.low_stock_threshold ?? 5),
+      low_stock_threshold: Number(data.low_stock_threshold ?? data.lowStockThreshold ?? 5),
+      track_stock: (data.type || 'physical') === 'physical',
+      is_featured: false,
+      isFeatured: false,
+      description: sanitizeRichText(data.description || ''),
+      imageUrl: primaryImg || cleanImages[0] || '',
+      image_url: primaryImg || cleanImages[0] || '',
+      images: cleanImages,
+      gallery_images: cleanImages,
+      tags: parsedTags,
+      hasVariants: false,
+      has_variants: false,
+      options: [],
+      variantMatrix: [],
+      variant_matrix: [],
+      variants: [],
+      variations: [],
+      colorImages: {},
+      color_images: {},
+      hasSizeGuide: false,
+      has_size_guide: false,
+      brand: data.brand ? String(data.brand).trim() : null,
+      countryOfOrigin: data.countryOfOrigin || data.country_of_origin || null,
+      country_of_origin: data.country_of_origin || data.countryOfOrigin || null,
+      created_at: now,
+      createdAt: now,
+      updated_at: now,
+      updatedAt: now,
+    };
+
+    try {
+      const saved = await saveMysqlProduct(newRecord);
+      const cached = setCachedProduct(saved || newRecord);
+      createdProducts.push(cached);
+    } catch (dbErr: any) {
+      errors.push({ index: i, sku: finalSku, name: data.name, error: dbErr?.message || 'Failed creating product in DB.' });
+    }
+  }
+
+  invalidateSeoCache();
+
+  return res.status(errors.length > 0 && createdProducts.length === 0 && updatedProducts.length === 0 ? 400 : 200).json({
+    success: createdProducts.length > 0 || updatedProducts.length > 0,
+    createdCount: createdProducts.length,
+    updatedCount: updatedProducts.length,
+    errorCount: errors.length,
+    created: createdProducts,
+    updated: updatedProducts,
+    errors,
+  });
 }));
 
 // 4. GET / (Catalog List with recursive category filtering & standardized pagination)

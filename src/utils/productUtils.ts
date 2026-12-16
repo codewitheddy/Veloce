@@ -923,6 +923,7 @@ export const normalizeImageUrl = (url: string | null | undefined): string => {
 };
 
 export const dedupeUrls = (urls: (string | null | undefined)[]): string[] => {
+  if (!Array.isArray(urls)) return [];
   const seen = new Set<string>();
   const result: string[] = [];
   for (const raw of urls) {

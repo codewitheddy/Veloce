@@ -87,29 +87,60 @@ export interface MetaPixelTrackerProps {
 export default function MetaPixelTracker({ currentTab }: MetaPixelTrackerProps = {}) {
   const location = useLocation();
   const isFirstRender = useRef(true);
+  const lastTrackedPathRef = useRef<string>(
+    typeof window !== 'undefined' ? `${window.location.pathname}${window.location.search}` : '/'
+  );
   const lastTabRef = useRef(currentTab);
 
   useEffect(() => {
-    // 1. Skip the very first render: index.html already fired PageView on boot
+    const isAdminRoute =
+      currentTab === 'admin' ||
+      currentTab === 'edit-product' ||
+      (typeof window !== 'undefined' && window.location.pathname.startsWith('/admin'));
+
+    // 1. On initial mount: index.html already fired browser fbq('track', 'PageView', {}, { eventID }),
+    //    so send ONLY the matching CAPI mirror with the same eventID for deduplication & ad-blocker coverage.
     if (isFirstRender.current) {
       isFirstRender.current = false;
       lastTabRef.current = currentTab;
+      lastTrackedPathRef.current = `${location.pathname}${location.search}`;
+
+      if (!isAdminRoute && typeof window !== 'undefined') {
+        const win = window as any;
+        const initialId = win.__metaInitialPageViewId;
+        if (initialId && !win.__metaInitialPageViewCapiSent) {
+          win.__metaInitialPageViewCapiSent = true;
+          void trackMetaEvent('PageView', {}, { eventId: initialId, skipPixel: true });
+        }
+      }
       return;
     }
 
     // 2. Safeguard: Never track administrative routes or consoles
-    if (
-      currentTab === 'admin' ||
-      currentTab === 'edit-product' ||
-      (typeof window !== 'undefined' && window.location.pathname.startsWith('/admin'))
-    ) {
+    if (isAdminRoute) {
       return;
     }
 
-    // 3. On every later change of location.pathname or location.search, fire deduplicated PageView
-    void trackMetaEvent('PageView');
+    // 3. Deduplicate URL + tab commits so pushing history + updating currentTab does not fire PageView twice
+    const currentPathKey = `${location.pathname}${location.search}`;
+    const pathChanged = currentPathKey !== lastTrackedPathRef.current;
+    const tabChanged = currentTab !== lastTabRef.current;
 
+    if (!pathChanged && !tabChanged) {
+      return;
+    }
+    if (tabChanged && !pathChanged && (currentPathKey !== '/' || lastTrackedPathRef.current === currentPathKey)) {
+      lastTabRef.current = currentTab;
+      if (!pathChanged && currentTab && currentTab !== 'home') {
+        // Virtual tab change without URL push (fallback path)
+        void trackMetaEvent('PageView');
+      }
+      return;
+    }
+
+    lastTrackedPathRef.current = currentPathKey;
     lastTabRef.current = currentTab;
+    void trackMetaEvent('PageView');
   }, [location.pathname, location.search, currentTab]);
 
   return null;

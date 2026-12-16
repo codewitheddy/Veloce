@@ -147,7 +147,7 @@ export default function Footer({ setCurrentTab }: FooterProps) {
                   onClick={(e) => { e.preventDefault(); setCurrentTab('blog'); scrollToTop(); }}
                   className="hover:text-white transition-colors text-left cursor-pointer block"
                 >
-                  Fashion News
+                  Buying Guides &amp; Journal
                 </a>
               </li>
               <li>
@@ -217,19 +217,20 @@ export default function Footer({ setCurrentTab }: FooterProps) {
               </li>
               <li>
                 <a
-                  href="/"
-                  onClick={(e) => { e.preventDefault(); setCurrentTab('home'); scrollToTop(); }}
+                  href="/contact"
+                  onClick={(e) => { e.preventDefault(); setCurrentTab('contact'); scrollToTop(); }}
                   className="hover:text-white transition-colors text-left cursor-pointer block"
                 >
-                  About Store
+                  About &amp; Contact Us
                 </a>
               </li>
               <li>
                 <a
-                  href={`mailto:${businessEmail}`}
+                  href="/shipping-returns"
+                  onClick={(e) => { e.preventDefault(); setCurrentTab('shipping-returns'); scrollToTop(); }}
                   className="hover:text-white transition-colors text-left cursor-pointer block"
                 >
-                  Find us / Contact
+                  Delivery, Returns &amp; Warranty
                 </a>
               </li>
               <li>
@@ -239,6 +240,15 @@ export default function Footer({ setCurrentTab }: FooterProps) {
                   className="hover:text-white transition-colors text-left cursor-pointer block"
                 >
                   Privacy Policy
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/terms"
+                  onClick={(e) => { e.preventDefault(); setCurrentTab('terms'); scrollToTop(); }}
+                  className="hover:text-white transition-colors text-left cursor-pointer block"
+                >
+                  Terms &amp; Conditions
                 </a>
               </li>
               <li>

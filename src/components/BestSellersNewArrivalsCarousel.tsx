@@ -60,6 +60,20 @@ export default function BestSellersNewArrivalsCarousel({
   }, [products]);
 
   const allFeatured = React.useMemo(() => {
+    const featured = [...products]
+      .filter((p) => {
+        if (p.status === 'Draft' || p.status === 'Archived') return false;
+        return p.isFeatured === true || (p as any).is_featured === true ||
+          p.isFeatured === (1 as any) || (p as any).is_featured === 1;
+      })
+      .sort((a, b) => {
+        const dateA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const dateB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        return dateB - dateA;
+      })
+      .slice(0, 14);
+    // Fall back to newest products if none are featured yet
+    if (featured.length > 0) return featured;
     return [...products]
       .filter((p) => p.status !== 'Draft' && p.status !== 'Archived')
       .slice(0, 14);
@@ -136,7 +150,7 @@ export default function BestSellersNewArrivalsCarousel({
           {[
             { id: 'bestsellers', label: 'Best Sellers', count: bestSellers.length },
             { id: 'newarrivals', label: 'New Arrivals', count: newArrivals.length },
-            { id: 'all', label: 'Editorial Picks', count: allFeatured.length },
+            { id: 'all', label: 'Featured', count: allFeatured.length },
           ].map((tab) => {
             const isActive = activeTab === tab.id;
             return (
@@ -187,6 +201,8 @@ export default function BestSellersNewArrivalsCarousel({
             const extraBadge =
               activeTab === 'newarrivals' ? (
                 <Badge variant="neutral">New</Badge>
+              ) : activeTab === 'all' ? (
+                <Badge variant="accent">Featured</Badge>
               ) : index < 3 ? (
                 <Badge variant="accent">Trending</Badge>
               ) : undefined;

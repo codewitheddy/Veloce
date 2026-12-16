@@ -13,6 +13,8 @@ import {
   setAppSetting
 } from '../../src/lib/mysql-db';
 import { requireAdmin, getAuthTokenFromRequest, extractUserFromToken } from '../middleware/auth';
+import { invalidateSeoCache } from '../services/seoCache';
+import { invalidateMetaCredsCache } from '../services/metaCapi';
 
 const router = Router();
 
@@ -111,10 +113,13 @@ export const DEFAULT_SITE_SETTINGS: Record<string, any> = {
     meta_title: 'Ropenix Collections | Premium eCommerce & Bespoke Fashion',
     meta_description: 'Curated luxury fashion, artisan timepieces, cutting-edge technology and tailored bespoke garments in Nairobi, Kenya.',
     meta_keywords: 'luxury shopping, artisan fashion, watches, nairobi commerce, ropenix collections, bespoke atelier',
-    og_image_url: '/src/assets/images/og_banner_default.jpg',
+    og_image_url: '/og-images/home.png',
     canonical_base_url: 'https://ropenix.co.ke',
     google_analytics_id: 'G-ROPENIX2026',
-    google_tag_manager_id: 'GTM-ROP9981'
+    google_tag_manager_id: 'GTM-ROP9981',
+    meta_pixel_id: '1146121417764208',
+    meta_capi_token: '',
+    meta_test_event_code: '',
   },
   access_control: {
     enforce_2fa: false,
@@ -545,6 +550,7 @@ const handleUpdateSettingsSection = async (req: Request, res: Response) => {
       ...sectionData,
     };
     await saveSqliteSiteSettings(fullSettings);
+    if (section === 'seo') { invalidateSeoCache(); invalidateMetaCredsCache(); }
     res.json({
       success: true,
       message: `Settings section '${section}' saved successfully.`,
@@ -572,6 +578,8 @@ const handleUpdateAllSettings = async (req: Request, res: Response) => {
       }
     }
     await saveSqliteSiteSettings(fullSettings);
+    invalidateSeoCache();
+    invalidateMetaCredsCache();
     res.json({ success: true, message: 'Site settings updated successfully.', data: fullSettings });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Failed to update site settings.';

@@ -78,7 +78,6 @@ import { usePageTracking } from './hooks/usePageTracking';
 import {
   trackAddToCart,
   trackRemoveFromCart,
-  trackViewItem,
   trackAddToWishlist,
   syncMetaAdvancedMatching,
 } from './lib/analytics';
@@ -110,10 +109,10 @@ export default function App() {
         email: user.email,
         phone: user.phone,
         name: user.name,
-        id: user.id,
+        id: (user as any).id,
       });
     }
-  }, [isAuthenticated, user?.email, user?.phone, user?.name, user?.id]);
+  }, [isAuthenticated, user?.email, user?.phone, user?.name, (user as any)?.id]);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -126,7 +125,7 @@ export default function App() {
   }, [darkMode]);
 
   useEffect(() => {
-    }, [darkMode]);
+  }, [darkMode]);
   useEffect(() => {
     if (darkMode) return;
     localStorage.setItem('theme', 'light');
@@ -197,6 +196,8 @@ export default function App() {
     if (path === '/services' || queryTab === 'services') return 'services';
     if (path === '/blog' || path === '/blogs' || queryTab === 'blog') return 'blog';
     if (path === '/contact' || path === '/about' || queryTab === 'contact' || queryTab === 'about') return 'contact';
+    if (path === '/shipping-returns' || path === '/shipping' || path === '/returns' || queryTab === 'shipping-returns') return 'shipping-returns';
+    if (path === '/terms' || queryTab === 'terms') return 'terms';
     if (path === '/privacy' || queryTab === 'privacy') return 'privacy';
     if (
       path === '/user' ||
@@ -224,6 +225,7 @@ export default function App() {
       params.get('productId') ||
       params.get('category') ||
       params.get('subcategory') ||
+      params.get('brand') ||
       params.get('on_sale') === 'true' ||
       params.get('onSale') === 'true' ||
       params.get('filter') === 'sale' ||
@@ -248,7 +250,7 @@ export default function App() {
 
     // Remembered active tab in session/local storage
     const savedTab = sessionStorage.getItem('veloce_active_tab') || localStorage.getItem('veloce_active_tab');
-    if (savedTab && ['home', 'store', 'services', 'blog', 'contact', 'user', 'checkout', 'privacy', 'admin'].includes(savedTab)) {
+    if (savedTab && ['home', 'store', 'services', 'blog', 'contact', 'user', 'checkout', 'privacy', 'shipping-returns', 'terms', 'admin'].includes(savedTab)) {
       return savedTab;
     }
 
@@ -273,6 +275,8 @@ export default function App() {
     else if (tab === 'user') base = '/account';
     else if (tab === 'checkout') base = '/checkout';
     else if (tab === 'privacy') base = '/privacy';
+    else if (tab === 'shipping-returns') base = '/shipping-returns';
+    else if (tab === 'terms') base = '/terms';
     else if (tab === 'unsubscribe') base = '/unsubscribe';
     else if (tab === 'reset-password') base = '/reset-password';
     else if (tab === 'review') {
@@ -333,6 +337,7 @@ export default function App() {
         if (tab !== 'store') {
           searchParams.delete('category');
           searchParams.delete('subcategory');
+          searchParams.delete('brand');
           searchParams.delete('on_sale');
           searchParams.delete('filter');
           searchParams.delete('type');
@@ -350,11 +355,6 @@ export default function App() {
   const handleOpenProductDetail = (product: Product) => {
     setSelectedProduct(product);
     setCurrentTab('store');
-    try {
-      trackViewItem(product);
-    } catch (err) {
-      console.warn('[Analytics] ViewItem dispatch notice:', err);
-    }
     if (typeof window !== 'undefined') {
       sessionStorage.setItem('veloce_active_tab', 'store');
       localStorage.setItem('veloce_active_tab', 'store');
@@ -592,7 +592,7 @@ export default function App() {
             return parsed;
           }
         }
-      } catch {}
+      } catch { }
     }
     return [];
   });
@@ -608,7 +608,7 @@ export default function App() {
             return false;
           }
         }
-      } catch {}
+      } catch { }
     }
     return true;
   });
@@ -618,7 +618,7 @@ export default function App() {
     if (products.length > 0) {
       try {
         localStorage.setItem('ropenix_products_cache', JSON.stringify(products));
-      } catch {}
+      } catch { }
     }
   }, [products]);
 
@@ -660,6 +660,15 @@ export default function App() {
       const params = new URLSearchParams(window.location.search);
       const sub = params.get('subcategory');
       if (sub) return sub;
+    }
+    return 'All';
+  });
+
+  const [selectedBrand, setSelectedBrand] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const brand = params.get('brand');
+      if (brand) return brand;
     }
     return 'All';
   });
@@ -744,6 +753,7 @@ export default function App() {
         if (params.get('subcategory')) {
           setSelectedSubcategory(params.get('subcategory') || 'All');
         }
+        setSelectedBrand(params.get('brand') || 'All');
         if (params.get('on_sale') === 'true' || params.get('onSale') === 'true' || params.get('filter') === 'sale') {
           setStoreFilterType('sale');
         } else if (params.get('type')) {
@@ -809,9 +819,12 @@ export default function App() {
       // 1. Authoritative Products from Backend API
       try {
         const fetchedProducts = await fetchProducts();
-        if (isMounted && Array.isArray(fetchedProducts) && fetchedProducts.length > 0) {
+        if (isMounted && Array.isArray(fetchedProducts)) {
           const sorted = sortProductsLatestFirst(fetchedProducts);
           setProducts(sorted);
+          if (sorted.length === 0) {
+            try { localStorage.removeItem('ropenix_products_cache'); } catch { }
+          }
         }
       } catch (err) {
         console.warn('[App] Could not fetch products from backend API:', err);
@@ -1287,6 +1300,22 @@ export default function App() {
     }
   };
 
+  const handleStoreBrandChange = (brand: string) => {
+    setSelectedBrand(brand || 'All');
+    if (typeof window !== 'undefined' && window.history.replaceState) {
+      const url = new URL(window.location.href);
+      if (url.pathname !== '/store' && !url.pathname.startsWith('/admin')) {
+        url.pathname = '/store';
+      }
+      if (brand && brand !== 'All') {
+        url.searchParams.set('brand', brand);
+      } else {
+        url.searchParams.delete('brand');
+      }
+      window.history.replaceState({}, '', url.toString());
+    }
+  };
+
   const handleStoreFilterTypeChange = (filterType: 'All' | 'physical' | 'digital' | 'service' | 'wishlist' | 'sale') => {
     setStoreFilterType(filterType);
     if (typeof window !== 'undefined' && window.history.replaceState) {
@@ -1698,7 +1727,8 @@ export default function App() {
 
   // Real-time operations
   const handleAddToCart = (product: Product, quantity: number, vars: Record<string, string>) => {
-    // GA4 Ecommerce Event: add_to_cart (currency KES)
+    if (!product || quantity <= 0) return;
+    // GA4 & Meta Pixel Ecommerce Event: AddToCart (currency KES)
     void trackAddToCart(product, quantity, vars); // Fire and forget
 
     setCart((prevCart) => {
@@ -1984,7 +2014,7 @@ export default function App() {
     productService.createProduct(newProduct)
       .then((saved) => {
         if (saved && (saved.id || (saved as any).product?.id)) {
-          const actualSaved = (saved as any).product || saved;
+          const actualSaved = mapBackendProductToFrontend((saved as any).product || saved);
           setProducts((prev) => {
             const next = prev.map((p) => (p.id === newProduct.id ? { ...p, ...actualSaved } : p));
             window.dispatchEvent(new CustomEvent('veloce_products_updated', { detail: next }));
@@ -1993,7 +2023,18 @@ export default function App() {
         }
       })
       .catch((err) => {
-        console.warn('[App] Failed to save new product to backend API endpoint:', err);
+        const msg = err?.response?.data?.error || err?.message || 'Backend save failed.';
+        console.error('[App] Failed to save new product to backend API endpoint:', msg, err);
+        addEmailToast({
+          id: `err-prod-create-${Date.now()}`,
+          orderId: newProduct.id,
+          customerName: user?.name || 'Admin',
+          customerEmail: user?.email || 'admin@ropenix.co.ke',
+          subject: 'Product Save Warning',
+          body: `Product created locally, but the server returned an error: ${msg}`,
+          status: 'warning',
+          timestamp: new Date().toLocaleTimeString(),
+        });
       });
   };
 
@@ -2226,7 +2267,18 @@ export default function App() {
         }
       })
       .catch((err) => {
-        console.warn('[App] Failed to update product details on backend:', err);
+        const msg = err?.response?.data?.error || err?.message || 'Backend update failed.';
+        console.error('[App] Failed to update product details on backend:', msg, err);
+        addEmailToast({
+          id: `err-prod-update-${Date.now()}`,
+          orderId: id,
+          customerName: user?.name || 'Admin',
+          customerEmail: user?.email || 'admin@ropenix.co.ke',
+          subject: 'Product Update Failed on Server',
+          body: `Could not persist product changes (including images) to server: ${msg}`,
+          status: 'warning',
+          timestamp: new Date().toLocaleTimeString(),
+        });
       });
   };
 
@@ -2631,6 +2683,36 @@ export default function App() {
     productService.deleteProduct(id).catch(() => { });
   };
 
+  const handleBulkImportProducts = async (
+    items: Partial<Product>[],
+    mode: 'create_new' | 'update_existing' = 'create_new'
+  ): Promise<{
+    created: Product[];
+    updated: Product[];
+    errors: Array<{ index: number; sku?: string; name?: string; error: string }>;
+  }> => {
+    const res = await productService.bulkImportProducts(items, mode);
+    const created: Product[] = Array.isArray(res?.created)
+      ? res.created.map(mapBackendProductToFrontend).filter(Boolean)
+      : [];
+    const updated: Product[] = Array.isArray(res?.updated)
+      ? res.updated.map(mapBackendProductToFrontend).filter(Boolean)
+      : [];
+    const errors = Array.isArray(res?.errors) ? res.errors : [];
+
+    setProducts((prev) => {
+      const updatedMap = new Map(updated.map((u) => [String(u.id), u]));
+      const existingIds = new Set(prev.map((p) => String(p.id)));
+      const mergedExisting = prev.map((p) => updatedMap.get(String(p.id)) || p);
+      const newlyCreated = created.filter((c) => !existingIds.has(String(c.id)));
+      const next = sortProductsLatestFirst([...newlyCreated, ...mergedExisting]);
+      window.dispatchEvent(new CustomEvent('veloce_products_updated', { detail: next }));
+      return next;
+    });
+
+    return { created, updated, errors };
+  };
+
   const handleBulkDeleteProducts = async (ids: string[]) => {
     if (!ids || ids.length === 0) return;
     const idsSet = new Set(ids.map(id => String(id)));
@@ -2774,8 +2856,10 @@ export default function App() {
             onSearchQueryChange={handleSearchQueryChange}
             initialCategory={selectedCategory}
             initialSubcategory={selectedSubcategory}
+            initialBrand={selectedBrand}
             initialFilterType={storeFilterType}
             onCategoryChange={handleStoreCategoryChange}
+            onBrandChange={handleStoreBrandChange}
             onFilterTypeChange={handleStoreFilterTypeChange}
             currentUserEmail={user?.email || ''}
             currentUserName={user?.name || ''}
@@ -2933,7 +3017,11 @@ export default function App() {
           />
         );
       case 'privacy':
-        return <PrivacyPolicy setCurrentTab={handleTabChange} />;
+        return <PrivacyPolicy setCurrentTab={handleTabChange} initialSection="privacy" />;
+      case 'shipping-returns':
+        return <PrivacyPolicy setCurrentTab={handleTabChange} initialSection="shipping-returns" />;
+      case 'terms':
+        return <PrivacyPolicy setCurrentTab={handleTabChange} initialSection="terms" />;
       case 'styleguide':
         // Design System is restricted exclusively to the admin dashboard
         if (userRole !== 'admin' && !hasValidAdminSession()) {
@@ -2988,6 +3076,7 @@ export default function App() {
           selectedProduct={selectedProduct}
           selectedCategory={selectedCategory}
           selectedSubcategory={selectedSubcategory}
+          selectedBrand={selectedBrand}
           searchQuery={searchQuery}
           products={products}
           blogs={INITIAL_BLOGS}
@@ -3013,6 +3102,7 @@ export default function App() {
               fontSize={fontSize}
               onChangeFontSize={setFontSize}
               onAddProduct={handleAddProduct}
+              onBulkImportProducts={handleBulkImportProducts}
               onUpdateOrderStatus={handleUpdateOrderStatus}
               onDeleteProduct={handleDeleteProduct}
               onBulkDeleteProducts={handleBulkDeleteProducts}
@@ -3021,6 +3111,17 @@ export default function App() {
               onUpdateProductThreshold={handleUpdateProductThreshold}
               onUpdateProductPrice={handleUpdateProductPrice}
               onUpdateProductStatus={handleUpdateProductStatus}
+              onToggleProductFeatured={(id, isFeatured) => {
+                setProducts((prev) => {
+                  const updated = prev.map((p) =>
+                    p.id === id ? { ...p, isFeatured, is_featured: isFeatured } : p
+                  );
+                  window.dispatchEvent(new CustomEvent('veloce_products_updated', { detail: updated }));
+                  return updated;
+                });
+                // Persist to backend — use the already-imported productService (no dynamic import needed)
+                void productService.updateProduct(id, { isFeatured, is_featured: isFeatured }).catch(() => { });
+              }}
               onUpdateProductPaymentRestriction={handleUpdateProductPaymentRestriction}
               onUpdateProductDetails={handleUpdateProductDetails}
               onAddCoupon={handleAddCoupon}

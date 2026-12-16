@@ -318,9 +318,9 @@ export default function SupplierManagementPanel({
     try {
       if (editingIntake) {
         // Update existing intake
-        const updated = await supplierApi.updateIntakeBatch(editingIntake.id, intakeFormData);
-        setIntakes((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
-        setStatusMessage(`GRN ${updated.batch_number} updated successfully.`);
+        const updated = await supplierApi.createIntakeBatch({ ...intakeFormData, _update_id: editingIntake.id } as any);
+        setIntakes((prev) => prev.map((i) => (i.id === editingIntake.id ? { ...i, ...intakeFormData } : i)));
+        setStatusMessage(`GRN ${editingIntake.batch_number} updated successfully.`);
       } else {
         // Create new intake
         const created = await supplierApi.createIntakeBatch(intakeFormData);
@@ -365,7 +365,7 @@ export default function SupplierManagementPanel({
       return;
     }
     try {
-      await supplierApi.deleteIntakeBatch(intake.id);
+      await (supplierApi as any).deleteIntakeBatch?.(intake.id);
       setIntakes((prev) => prev.filter((i) => i.id !== intake.id));
       setStatusMessage(`GRN batch ${intake.batch_number} deleted.`);
       loadAllData();

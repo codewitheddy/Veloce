@@ -13,6 +13,7 @@ interface SEOHeadProps {
   selectedProduct?: Product | null;
   selectedCategory?: string;
   selectedSubcategory?: string;
+  selectedBrand?: string;
   searchQuery?: string;
   products?: Product[];
   blogs?: BlogPost[];
@@ -23,6 +24,7 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
   selectedProduct,
   selectedCategory,
   selectedSubcategory,
+  selectedBrand,
   searchQuery,
   products = [],
   blogs = [],
@@ -32,42 +34,22 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
   const siteName = settings?.general?.site_name || 'Ropenix Collections';
 
   const seoConfig = useMemo<SEOConfig>(() => {
-    const shippingDetailsSchema = {
-      '@type': 'OfferShippingDetails',
-      shippingRate: {
-        '@type': 'MonetaryAmount',
-        value: '0',
-        currency: 'KES',
-      },
-      shippingDestination: {
-        '@type': 'DefinedRegion',
-        addressCountry: 'KE',
-      },
-      deliveryTime: {
-        '@type': 'ShippingDeliveryTime',
-        handlingTime: { '@type': 'QuantitativeValue', minValue: 0, maxValue: 2, unitCode: 'DAY' },
-        transitTime: { '@type': 'QuantitativeValue', minValue: 1, maxValue: 5, unitCode: 'DAY' },
-      },
-    };
-
-    const returnPolicySchema = {
-      '@type': 'MerchantReturnPolicy',
-      applicableCountry: 'KE',
-      returnPolicyCategory: 'https://schema.org/MerchantReturnFiniteReturnWindow',
-      merchantReturnDays: 7,
-      returnMethod: 'https://schema.org/ReturnByMail',
-      returnFees: 'https://schema.org/FreeReturn',
-    };
-
-    // 1. If viewing an individual product detail
+    // 1. Individual Product Page
     if (selectedProduct) {
       const productName = selectedProduct.name || (selectedProduct as any).title || 'Product Detail';
       const productImage = selectedProduct.imageUrl || (selectedProduct as any).image || settings?.seo?.og_image_url || `${BASE_URL}/og-image.png`;
       const gallery = selectedProduct.images || selectedProduct.gallery_images || [];
       const productCanonical = `${BASE_URL}/store?product=${encodeURIComponent(String(selectedProduct.id))}`;
+      const priceNum = Number(selectedProduct.price || 0);
+      const priceLabel = priceNum > 0 ? `KSh ${priceNum.toLocaleString('en-KE')}` : 'KES Pricing';
+      const isAvailable =
+        selectedProduct.type === 'digital' ||
+        selectedProduct.type === 'service' ||
+        ((selectedProduct.stock === null || selectedProduct.stock === undefined || Number(selectedProduct.stock) > 0) &&
+          selectedProduct.status === 'Active');
 
       const cleanDesc = (selectedProduct.description || selectedProduct.shortDescription || '')
-        .replace(/<[^>]*>?/gm, '')
+        .replace(/<[^>]*>?/gm, ' ')
         .replace(/\s+/g, ' ')
         .slice(0, 160)
         .trim();
@@ -78,33 +60,41 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
         productID: String(selectedProduct.id),
         name: productName,
         image: [productImage, ...gallery].filter(Boolean),
-        description: cleanDesc || `Buy ${productName} at ${siteName}. Curated quality with M-Pesa & card checkout and fast delivery across Kenya.`,
-        sku: selectedProduct.sku || `ROP-${selectedProduct.id}`,
-        mpn: selectedProduct.sku || `ROP-${selectedProduct.id}`,
-        brand: {
-          '@type': 'Brand',
-          name: selectedProduct.brand || siteName,
-        },
+        description: cleanDesc || `Buy ${productName} in Kenya for ${priceLabel} on ${siteName}. Pay via M-Pesa, card, or COD with delivery across Kenya.`,
+        url: productCanonical,
         offers: {
           '@type': 'Offer',
           url: productCanonical,
           priceCurrency: selectedProduct.currency || 'KES',
-          price: selectedProduct.price,
-          priceValidUntil: '2028-12-31',
+          price: priceNum,
           itemCondition: 'https://schema.org/NewCondition',
-          availability:
-            (selectedProduct.stock === null || selectedProduct.stock > 0)
-              ? 'https://schema.org/InStock'
-              : 'https://schema.org/OutOfStock',
+          availability: isAvailable ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
           seller: {
             '@type': 'Organization',
             name: siteName,
             url: BASE_URL,
           },
-          shippingDetails: shippingDetailsSchema,
-          hasMerchantReturnPolicy: returnPolicySchema,
         },
       };
+
+      if (selectedProduct.sku && String(selectedProduct.sku).trim()) {
+        productSchema.sku = String(selectedProduct.sku).trim();
+        productSchema.mpn = String(selectedProduct.sku).trim();
+      }
+      if ((selectedProduct as any).gtin || (selectedProduct as any).barcode) {
+        productSchema.gtin = String((selectedProduct as any).gtin || (selectedProduct as any).barcode).trim();
+      }
+      if ((selectedProduct as any).model || (selectedProduct as any).modelNumber) {
+        productSchema.model = String((selectedProduct as any).model || (selectedProduct as any).modelNumber).trim();
+      }
+      if (selectedProduct.brand && String(selectedProduct.brand).trim()) {
+        const bName = String(selectedProduct.brand).trim();
+        productSchema.brand = { '@type': 'Brand', name: bName };
+        productSchema.manufacturer = { '@type': 'Organization', name: bName };
+      }
+      if (selectedProduct.saleEndAt || selectedProduct.saleEndDate) {
+        productSchema.offers.priceValidUntil = String(selectedProduct.saleEndAt || selectedProduct.saleEndDate).slice(0, 10);
+      }
 
       if (selectedProduct.rating && selectedProduct.rating > 0 && selectedProduct.reviewsCount && selectedProduct.reviewsCount > 0) {
         productSchema.aggregateRating = {
@@ -120,58 +110,38 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
         '@context': 'https://schema.org',
         '@type': 'BreadcrumbList',
         itemListElement: [
-          {
-            '@type': 'ListItem',
-            position: 1,
-            name: 'Home',
-            item: `${BASE_URL}/`,
-          },
-          {
-            '@type': 'ListItem',
-            position: 2,
-            name: 'Store',
-            item: `${BASE_URL}/store`,
-          },
+          { '@type': 'ListItem', position: 1, name: 'Home', item: `${BASE_URL}/` },
+          { '@type': 'ListItem', position: 2, name: 'Store', item: `${BASE_URL}/store` },
           ...(selectedProduct.category
             ? [
-              {
-                '@type': 'ListItem',
-                position: 3,
-                name: selectedProduct.category,
-                item: `${BASE_URL}/store?category=${encodeURIComponent(selectedProduct.category)}`,
-              },
-              {
-                '@type': 'ListItem',
-                position: 4,
-                name: productName,
-                item: productCanonical,
-              },
-            ]
-            : [
-              {
-                '@type': 'ListItem',
-                position: 3,
-                name: productName,
-                item: productCanonical,
-              },
-            ]),
+                {
+                  '@type': 'ListItem',
+                  position: 3,
+                  name: selectedProduct.category,
+                  item: `${BASE_URL}/store?category=${encodeURIComponent(selectedProduct.category)}`,
+                },
+                { '@type': 'ListItem', position: 4, name: productName, item: productCanonical },
+              ]
+            : [{ '@type': 'ListItem', position: 3, name: productName, item: productCanonical }]),
         ],
       };
 
       return {
-        title: `${productName} | ${siteName}`,
-        description: cleanDesc || `Shop ${productName} on ${siteName}. Pay via M-Pesa or card with reliable delivery across Kenya.`,
-        keywords: `${productName}, buy ${productName} Kenya, ${selectedProduct.category || 'shop'}, online store Kenya, ${siteName}`,
+        title: `Buy ${productName} in Kenya | ${priceLabel} | ${siteName}`,
+        description:
+          cleanDesc ||
+          `Buy ${productName} in Kenya (${priceLabel}) on ${siteName}. M-Pesa & card checkout with courier delivery across Nairobi and Kenya.`,
+        keywords: `Buy ${productName} in Kenya, ${productName} price in Kenya, ${selectedProduct.brand ? `${selectedProduct.brand} products Kenya, ` : ''}${selectedProduct.category || 'shop'}, ${siteName}`,
         canonicalUrl: productCanonical,
         ogType: 'product',
         ogImage: productImage,
-        ogImageAlt: productName,
+        ogImageAlt: `${productName}${selectedProduct.brand ? ` by ${selectedProduct.brand}` : ''} in Kenya`,
         jsonLd: [productSchema, breadcrumbsSchema],
         productMeta: {
           retailerItemId: String(selectedProduct.id),
-          priceAmount: Number(selectedProduct.price || 0).toFixed(2),
+          priceAmount: priceNum.toFixed(2),
           priceCurrency: String(selectedProduct.currency || 'KES'),
-          availability: (selectedProduct.stock === null || selectedProduct.stock > 0) ? 'in stock' : 'out of stock',
+          availability: isAvailable ? 'in stock' : 'out of stock',
           condition: 'new',
           brand: String(selectedProduct.brand || siteName),
         },
@@ -181,25 +151,33 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
     // 2. Tab-specific SEO metadata
     switch (currentTab) {
       case 'store': {
+        const hasSpecificBrand = Boolean(selectedBrand && selectedBrand !== 'All');
         const hasSpecificCategory = Boolean(selectedCategory && selectedCategory !== 'All');
-        const categoryCanonical = hasSpecificCategory
+
+        const canonicalUrl = hasSpecificBrand
+          ? `${BASE_URL}/store?brand=${encodeURIComponent(String(selectedBrand))}`
+          : hasSpecificCategory
           ? `${BASE_URL}/store?category=${encodeURIComponent(String(selectedCategory))}`
           : `${BASE_URL}/store`;
 
-        const pageTitle = hasSpecificCategory
-          ? `${selectedCategory} Collection | ${siteName}`
-          : `Catalog & Curated Collections | ${siteName}`;
+        const pageTitle = hasSpecificBrand
+          ? `Buy ${selectedBrand} Products in Kenya | ${siteName}`
+          : hasSpecificCategory
+          ? `${selectedCategory} in Kenya | Shop ${selectedCategory} (KES) | ${siteName}`
+          : `Store & Online Catalog in Kenya (KES) | ${siteName}`;
 
-        const pageDesc = hasSpecificCategory
-          ? `Shop our curated ${selectedCategory} collection on ${siteName}. Authentic apparel, lifestyle essentials, and fast delivery across Kenya.`
-          : `Browse the complete ${siteName} catalog featuring luxury fashion, bespoke tailoring, footwear, beauty, accessories, and digital assets in Kenya.`;
+        const pageDesc = hasSpecificBrand
+          ? `Shop authentic ${selectedBrand} products in Kenya priced in Kenyan Shillings (KES) on ${siteName} with fast Nairobi & regional courier delivery.`
+          : hasSpecificCategory
+          ? `Shop ${selectedCategory} online in Kenya on ${siteName}. View verified KES pricing and order with M-Pesa, card, or Cash on Delivery.`
+          : `Browse the ${siteName} catalog of electronics, monitors, curated fashion, bespoke tailoring, beauty, and digital assets in Kenya (KES).`;
 
         const itemListSchema = {
           '@context': 'https://schema.org',
           '@type': 'CollectionPage',
           name: pageTitle,
           description: pageDesc,
-          url: categoryCanonical,
+          url: canonicalUrl,
           mainEntity: {
             '@type': 'ItemList',
             numberOfItems: products.length,
@@ -217,27 +195,12 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
           '@context': 'https://schema.org',
           '@type': 'BreadcrumbList',
           itemListElement: [
-            {
-              '@type': 'ListItem',
-              position: 1,
-              name: 'Home',
-              item: `${BASE_URL}/`,
-            },
-            {
-              '@type': 'ListItem',
-              position: 2,
-              name: 'Store',
-              item: `${BASE_URL}/store`,
-            },
-            ...(hasSpecificCategory
-              ? [
-                {
-                  '@type': 'ListItem',
-                  position: 3,
-                  name: selectedCategory,
-                  item: categoryCanonical,
-                },
-              ]
+            { '@type': 'ListItem', position: 1, name: 'Home', item: `${BASE_URL}/` },
+            { '@type': 'ListItem', position: 2, name: 'Store', item: `${BASE_URL}/store` },
+            ...(hasSpecificBrand
+              ? [{ '@type': 'ListItem', position: 3, name: String(selectedBrand), item: canonicalUrl }]
+              : hasSpecificCategory
+              ? [{ '@type': 'ListItem', position: 3, name: String(selectedCategory), item: canonicalUrl }]
               : []),
           ],
         };
@@ -245,8 +208,8 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
         return {
           title: pageTitle,
           description: pageDesc,
-          keywords: `online shopping Kenya, luxury fashion Nairobi, curated collections, ${hasSpecificCategory ? `${selectedCategory} Kenya, ` : ''}${siteName}`,
-          canonicalUrl: categoryCanonical,
+          keywords: `online shopping Kenya, electronics shop Nairobi, buy monitors Kenya, ${hasSpecificBrand ? `${selectedBrand} Kenya, ` : ''}${hasSpecificCategory ? `${selectedCategory} Kenya, ` : ''}${siteName}`,
+          canonicalUrl,
           ogType: 'website',
           jsonLd: [itemListSchema, breadcrumbsSchema],
         };
@@ -262,9 +225,9 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
             name: siteName,
             url: BASE_URL,
           },
-          areaServed: ['Kenya', 'East Africa', 'Worldwide'],
+          areaServed: ['Kenya', 'East Africa'],
           description:
-            'Bespoke tailoring, custom garment creation, precision measurement fitting, and direct consultations with master fashion artisans in Nairobi.',
+            'Bespoke tailoring, custom garment creation, precision measurement fitting, and consultations in Nairobi, Kenya.',
           offers: {
             '@type': 'Offer',
             priceCurrency: 'KES',
@@ -282,10 +245,10 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
         };
 
         return {
-          title: `Bespoke Tailoring & Custom Garment Consultations | ${siteName}`,
+          title: `Bespoke Tailoring & Custom Garment Services Kenya | ${siteName}`,
           description:
-            'Order custom tailored clothing, upload design inspiration, submit body measurements, and consult with master artisans in Nairobi.',
-          keywords: `custom tailoring Kenya, bespoke suits Nairobi, evening gowns Kenya, made to measure clothing, ${siteName} services`,
+            'Commission custom tailored clothing, submit body measurements, and consult with Ropenix artisans in Nairobi, Kenya.',
+          keywords: `custom tailoring Kenya, bespoke suits Nairobi, evening gowns Kenya, made to measure clothing, ${siteName}`,
           canonicalUrl: `${BASE_URL}/services`,
           ogType: 'website',
           jsonLd: [servicesSchema, breadcrumbsSchema],
@@ -296,7 +259,7 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
         const blogSchema = {
           '@context': 'https://schema.org',
           '@type': 'Blog',
-          name: `${siteName} Style Journal & Guides`,
+          name: `${siteName} Buying Guides & Journal`,
           url: `${BASE_URL}/blog`,
           publisher: {
             '@type': 'Organization',
@@ -305,10 +268,10 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
           },
         };
         return {
-          title: `Style Journal, Tailoring Care & Lifestyle Guides | ${siteName}`,
+          title: `Buying Guides & Journal for Kenya | ${siteName}`,
           description:
-            'Read sartorial insights, bespoke garment care guides, seasonal lookbooks, and modern African luxury styling advice.',
-          keywords: `fashion journal Kenya, bespoke tailoring guides, luxury styling tips Nairobi, ${siteName} blog`,
+            'Read electronics, 4K monitor, laptop, tailoring care, and shopping guides crafted for customers in Kenya.',
+          keywords: `buying guides Kenya, 4K monitors Kenya, electronics guides Nairobi, fashion journal Kenya, ${siteName}`,
           canonicalUrl: `${BASE_URL}/blog`,
           ogType: 'website',
           jsonLd: blogSchema,
@@ -317,30 +280,19 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
 
       case 'track':
       case 'tracking':
-      case 'order-tracking': {
-        const breadcrumbsSchema = {
-          '@context': 'https://schema.org',
-          '@type': 'BreadcrumbList',
-          itemListElement: [
-            { '@type': 'ListItem', position: 1, name: 'Home', item: `${BASE_URL}/` },
-            { '@type': 'ListItem', position: 2, name: 'Track Order', item: `${BASE_URL}/track` },
-          ],
-        };
+      case 'order-tracking':
         return {
-          title: `Track Your Order & Live Delivery Updates | ${siteName}`,
-          description: `Track your order in real-time with ${siteName}. Enter your order number to get live milestone updates, courier tracking, and delivery status.`,
-          keywords: `track order, live delivery tracking, courier status, order lookup, ${siteName} Kenya`,
+          title: `Track Your Order | ${siteName}`,
+          description: `Track your order status in real-time with ${siteName}.`,
+          robots: 'noindex, nofollow',
           canonicalUrl: `${BASE_URL}/track`,
-          ogType: 'website',
-          jsonLd: [breadcrumbsSchema],
         };
-      }
 
       case 'contact': {
         const contactPageSchema = {
           '@context': 'https://schema.org',
           '@type': 'ContactPage',
-          name: `Contact Support | ${siteName}`,
+          name: `About & Contact ${siteName}`,
           url: `${BASE_URL}/contact`,
         };
 
@@ -350,10 +302,10 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
           mainEntity: [
             {
               '@type': 'Question',
-              name: 'How do I track my order?',
+              name: 'Where does Ropenix Collections deliver?',
               acceptedAnswer: {
                 '@type': 'Answer',
-                text: 'You can track your order using the Live Courier Tracker in the footer navigation or by entering your order ID.',
+                text: 'Ropenix Collections delivers across Nairobi metro and regional towns across Kenya via trusted courier partners and PickUp Mtaani.',
               },
             },
             {
@@ -361,7 +313,7 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
               name: 'What payment methods are supported?',
               acceptedAnswer: {
                 '@type': 'Answer',
-                text: 'We support M-PESA Express STK push, M-PESA Paybill, Visa/Mastercard credit/debit cards, and Cash on Delivery.',
+                text: 'We support M-Pesa (STK Push & Paybill), credit/debit cards, and Cash on Delivery on eligible orders.',
               },
             },
           ],
@@ -372,31 +324,46 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
           '@type': 'BreadcrumbList',
           itemListElement: [
             { '@type': 'ListItem', position: 1, name: 'Home', item: `${BASE_URL}/` },
-            { '@type': 'ListItem', position: 2, name: 'Contact & FAQ', item: `${BASE_URL}/contact` },
+            { '@type': 'ListItem', position: 2, name: 'About & Contact', item: `${BASE_URL}/contact` },
           ],
         };
 
         return {
-          title: `Contact Support, Inquiries & FAQs | ${siteName}`,
-          description:
-            `Have questions about your order, shipping, or returns? Contact ${siteName} customer support or browse our comprehensive FAQs.`,
-          keywords: `contact ${siteName.toLowerCase()}, customer support Kenya, order tracking help, shipping FAQ Nairobi`,
+          title: `About & Contact ${siteName} Kenya | FAQs`,
+          description: `Learn about ${siteName} in Nairobi, Kenya, contact customer support (+254 182 180 965), or read our delivery and payment FAQs.`,
+          keywords: `about ${siteName.toLowerCase()}, contact ropenix kenya, nairobi ecommerce support, delivery FAQ kenya`,
           canonicalUrl: `${BASE_URL}/contact`,
           ogType: 'website',
           jsonLd: [contactPageSchema, faqSchema, breadcrumbsSchema],
         };
       }
 
-      case 'privacy': {
+      case 'shipping-returns':
         return {
-          title: `Privacy Policy & Terms of Service | ${siteName}`,
-          description:
-            'Read our comprehensive privacy policy detailing our SSL encryption standards, cookie policies, and data protection guarantees.',
-          keywords: 'privacy policy, terms of service, data protection, secure shopping Kenya',
+          title: `Delivery, Returns & Warranty Policy | ${siteName} Kenya`,
+          description: `Review ${siteName}'s Kenya delivery zones, return eligibility rules, refund timelines, and manufacturer warranty coverage.`,
+          keywords: 'delivery policy Kenya, returns policy Nairobi, warranty Ropenix Collections, ecommerce Kenya',
+          canonicalUrl: `${BASE_URL}/shipping-returns`,
+          ogType: 'website',
+        };
+
+      case 'privacy':
+        return {
+          title: `Privacy Policy & Cookie Controls | ${siteName}`,
+          description: 'Read our privacy policy covering order data handling, Google Analytics 4, Meta Pixel consent controls, and customer data rights.',
+          keywords: 'privacy policy, data protection Kenya, cookie consent, Ropenix Collections',
           canonicalUrl: `${BASE_URL}/privacy`,
           ogType: 'website',
         };
-      }
+
+      case 'terms':
+        return {
+          title: `Terms & Conditions | ${siteName} Kenya`,
+          description: `Terms and conditions governing KES orders, M-Pesa/card payments, shipping, custom tailoring, and returns at ${siteName}.`,
+          keywords: 'terms and conditions, ecommerce Kenya terms, Ropenix Collections',
+          canonicalUrl: `${BASE_URL}/terms`,
+          ogType: 'website',
+        };
 
       case 'checkout':
       case 'admin':
@@ -428,13 +395,13 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
         };
 
         return {
-          title: settings?.seo?.meta_title || `${siteName} | Curated Luxury eCommerce & Bespoke Tailoring in Kenya`,
+          title: settings?.seo?.meta_title || `${siteName} | Online Shopping Store in Kenya (KES)`,
           description:
             settings?.seo?.meta_description ||
-            `Discover everyday favourites chosen just for you at ${siteName}. Curated fashion, bespoke tailoring, beauty, and lifestyle essentials with fast Kenya delivery.`,
+            `Shop electronics, monitors, fashion, bespoke tailoring, and everyday essentials in Kenya (KES) on ${siteName} with fast Nairobi & nationwide delivery.`,
           keywords:
             settings?.seo?.meta_keywords ||
-            `Ropenix Collections, online shopping Kenya, luxury fashion Nairobi, bespoke tailoring, everyday essentials, ${siteName}`,
+            `Ropenix Collections, online shopping Kenya, electronics shop Nairobi, buy 4K monitors Kenya, bespoke tailoring Kenya, ${siteName}`,
           canonicalUrl: `${BASE_URL}/`,
           ogType: 'website',
           ogImage: settings?.seo?.og_image_url || undefined,
@@ -442,7 +409,7 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
         };
       }
     }
-  }, [currentTab, selectedProduct, selectedCategory, selectedSubcategory, searchQuery, products, blogs, settings, BASE_URL, siteName]);
+  }, [currentTab, selectedProduct, selectedCategory, selectedSubcategory, selectedBrand, searchQuery, products, blogs, settings, BASE_URL, siteName]);
 
   useSEO(seoConfig);
 

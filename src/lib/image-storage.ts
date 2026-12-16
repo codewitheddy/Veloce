@@ -1,7 +1,7 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
+ *
  * Image Storage & Optimization Service
  * Offloads base64 image data URIs to local disk in public/uploads/ as optimized WebP files
  * and ensures database records store lightweight static URLs rather than multi-megabyte payloads.
@@ -18,35 +18,94 @@ try {
   console.warn('[Image Storage] sharp not available, using raw buffer write.');
 }
 
-/**
- * Resolves upload directory path with the following precedence:
- * 1. UPLOADS_DIR environment variable (if absolute path) → Production cPanel support
- * 2. __dirname-relative path (robust on Phusion Passenger where cwd() may be unreliable)
- * 3. Default: public/uploads relative to process.cwd()
- */
-const UPLOADS_DIR = (() => {
-  // Priority 1: explicit env var (cPanel persistent uploads outside app dir)
-  const envPath = process.env.UPLOADS_DIR;
-  if (envPath && path.isAbsolute(envPath)) {
-    console.log('[Image Storage] Using persistent uploads directory from UPLOADS_DIR env:', envPath);
-    return envPath;
-  }
-
-  // Priority 2: __dirname-relative (reliable on Phusion Passenger / cPanel)
-  // In production the compiled file is dist/server.cjs, so __dirname is dist/
-  // We want <appRoot>/public/uploads, i.e. one level up from dist/
+export function resolveAppRootDir(): string {
   try {
     if (typeof __dirname === 'string' && __dirname) {
-      const candidate = path.resolve(__dirname, '..', 'public', 'uploads');
-      return candidate;
+      let current = __dirname;
+      const base = path.basename(current).toLowerCase();
+      if (base === 'dist' || base === 'routes' || base === 'lib' || base === 'services') {
+        current = path.resolve(current, '..');
+      }
+      if (path.basename(current).toLowerCase() === 'src' || path.basename(current).toLowerCase() === 'server') {
+        current = path.resolve(current, '..');
+      }
+      return current;
     }
   } catch (_) {}
+  return process.cwd();
+}
 
-  // Priority 3: cwd-relative fallback
-  const defaultPath = path.resolve(process.cwd(), 'public', 'uploads');
-  console.log('[Image Storage] Using default uploads directory:', defaultPath);
-  return defaultPath;
+function isPlaceholderUploadPath(p: string): boolean {
+  const normalized = p.replace(/\\/g, '/').toLowerCase();
+  return (
+    normalized.includes('/home/cpaneluser/') ||
+    normalized.includes('/home/username/') ||
+    normalized.includes('/home/your_cpanel_user/')
+  );
+}
+
+function isWritableDir(dirPath: string): boolean {
+  try {
+    if (!fs.existsSync(dirPath)) {
+      fs.mkdirSync(dirPath, { recursive: true });
+    }
+    fs.accessSync(dirPath, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves upload directory path with the following precedence:
+ * 1. UPLOADS_DIR environment variable (if absolute, non-placeholder, and writable) -> Production cPanel support
+ * 2. Existing writable ../persistent_uploads outside appRoot -> Survives cPanel redeployments automatically
+ * 3. Canonical <appRoot>/public/uploads (handles both dist/server.cjs and root server.cjs)
+ * 4. Default: public/uploads relative to process.cwd()
+ */
+const UPLOADS_DIR = (() => {
+  const appRoot = resolveAppRootDir();
+  const candidates: { label: string; dir: string }[] = [];
+
+  const envPath = (process.env.UPLOADS_DIR || '').trim();
+  if (envPath && path.isAbsolute(envPath) && !isPlaceholderUploadPath(envPath)) {
+    candidates.push({ label: 'UPLOADS_DIR env', dir: envPath });
+  } else if (envPath && isPlaceholderUploadPath(envPath)) {
+    console.warn('[Image Storage] Ignoring placeholder UPLOADS_DIR value:', envPath);
+  }
+
+  const siblingPersistent = path.resolve(appRoot, '..', 'persistent_uploads');
+  if (fs.existsSync(siblingPersistent)) {
+    candidates.push({ label: 'sibling persistent_uploads', dir: siblingPersistent });
+  }
+
+  const appPublicUploads = path.resolve(appRoot, 'public', 'uploads');
+  const cwdPublicUploads = path.resolve(process.cwd(), 'public', 'uploads');
+  candidates.push({ label: 'appRoot public/uploads', dir: appPublicUploads });
+  if (cwdPublicUploads !== appPublicUploads) {
+    candidates.push({ label: 'cwd public/uploads', dir: cwdPublicUploads });
+  }
+
+  for (const c of candidates) {
+    if (isWritableDir(c.dir)) {
+      console.log(`[Image Storage] Using uploads directory (${c.label}):`, c.dir);
+      return c.dir;
+    }
+  }
+
+  console.log('[Image Storage] Falling back to uploads directory:', appPublicUploads);
+  return appPublicUploads;
 })();
+
+export function getSecondaryUploadsDirs(): string[] {
+  const appRoot = resolveAppRootDir();
+  const all = [
+    path.resolve(appRoot, 'public', 'uploads'),
+    path.resolve(process.cwd(), 'public', 'uploads'),
+    path.resolve(appRoot, '..', 'persistent_uploads'),
+  ];
+  return Array.from(new Set(all)).filter((d) => d !== UPLOADS_DIR && fs.existsSync(d));
+}
 
 export function ensureUploadsDir(): string {
   if (!fs.existsSync(UPLOADS_DIR)) {
@@ -65,7 +124,7 @@ export function ensureUploadsDir(): string {
  * Returns the web-accessible URL (e.g. /uploads/prod_1728..._abcd.webp).
  * If the input is already a URL or empty, returns it unchanged.
  */
-export async function saveBase64ImageToDisk(input: string, prefix = 'prod'): Promise<string> {
+export async function saveBase64ImageToDisk(input: string, prefix = 'prod', throwOnError = false): Promise<string> {
   if (!input || typeof input !== 'string') return input;
   const trimmed = input.trim();
   if (!trimmed.startsWith('data:image/')) {
@@ -77,12 +136,17 @@ export async function saveBase64ImageToDisk(input: string, prefix = 'prod'): Pro
   try {
     const match = trimmed.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/s);
     if (!match) {
+      if (throwOnError) throw new Error('Invalid base64 image header.');
       return trimmed;
     }
 
     const mimeSubtype = match[1].toLowerCase();
     const base64Data = match[2];
     const buffer = Buffer.from(base64Data, 'base64');
+    if (buffer.length === 0) {
+      if (throwOnError) throw new Error('Decoded uploaded image payload is empty.');
+      return trimmed;
+    }
     const randomHex = crypto.randomBytes(4).toString('hex');
 
     if (sharp && mimeSubtype !== 'svg+xml') {
@@ -108,6 +172,9 @@ export async function saveBase64ImageToDisk(input: string, prefix = 'prod'): Pro
     return `/uploads/${filename}`;
   } catch (err) {
     console.error('[Image Storage] Error offloading base64 image to disk:', err);
+    if (throwOnError) {
+      throw err;
+    }
     return trimmed;
   }
 }

@@ -39,6 +39,8 @@ import {
   Loader2,
   AlertCircle
 } from 'lucide-react';
+import { compressImageClientSide } from '../utils/imageUtils';
+import { getStoredAuthToken } from '../utils/authTokens';
 
 export interface MediaLibraryItem {
   id: string;
@@ -108,13 +110,13 @@ export default function MediaLibraryModal({
   // Preview Lightbox
   const [previewItem, setPreviewItem] = useState<MediaLibraryItem | null>(null);
 
-  // Sync initial selection when modal opens
+  // Sync initial selection only when modal opens (prevents parent re-renders from resetting picks)
   useEffect(() => {
     if (isOpen) {
       setSelectedUrls(initialSelectedUrls || []);
       fetchLibrary();
     }
-  }, [isOpen, initialSelectedUrls]);
+  }, [isOpen]);
 
   // Clear notice after 5 seconds
   useEffect(() => {
@@ -164,35 +166,54 @@ export default function MediaLibraryModal({
     const newUploadedUrls: string[] = [];
     let successCount = 0;
     let failCount = 0;
+    let lastErrorMessage = '';
+
+    const token = getStoredAuthToken();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+      headers['x-auth-token'] = token;
+    }
 
     for (let i = 0; i < validFiles.length; i++) {
       const file = validFiles[i];
-      setUploadProgress(`Uploading ${i + 1} of ${validFiles.length}: ${file.name}`);
+      setUploadProgress(`Optimizing & uploading ${i + 1} of ${validFiles.length}: ${file.name}`);
 
       try {
-        const base64Data = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result as string);
-          reader.onerror = (e) => reject(e);
-          reader.readAsDataURL(file);
-        });
+        let base64Data = '';
+        try {
+          const compressed = await compressImageClientSide(file, 1400, 0.82);
+          base64Data = compressed.dataUrl;
+        } catch {
+          base64Data = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result as string);
+            reader.onerror = (e) => reject(e);
+            reader.readAsDataURL(file);
+          });
+        }
 
         const res = await fetch('/api/upload', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
+          credentials: 'same-origin',
           body: JSON.stringify({ image: base64Data, prefix: 'prod' }),
         });
 
-        const result = await res.json();
-        if (result.success && result.url) {
+        const result = await res.json().catch(() => ({}));
+        if (res.ok && result.success && result.url && !String(result.url).startsWith('data:')) {
           successCount++;
           newUploadedUrls.push(result.url);
         } else {
           failCount++;
+          lastErrorMessage = result?.error || `Server returned HTTP ${res.status}`;
         }
-      } catch (uploadErr) {
+      } catch (uploadErr: any) {
         console.error('File upload failed:', uploadErr);
         failCount++;
+        lastErrorMessage = uploadErr?.message || 'Network or server error';
       }
     }
 
@@ -202,7 +223,9 @@ export default function MediaLibraryModal({
     if (successCount > 0) {
       setActionNotice({
         type: 'success',
-        text: `Successfully uploaded ${successCount} image(s) as high-performance WebP.`,
+        text: failCount > 0
+          ? `Uploaded ${successCount} image(s) to server; ${failCount} failed (${lastErrorMessage}).`
+          : `Successfully uploaded ${successCount} image(s) as high-performance WebP.`,
       });
       // Refresh library to include the new images
       await fetchLibrary();
@@ -214,7 +237,10 @@ export default function MediaLibraryModal({
         setSelectedUrls([newUploadedUrls[0]]);
       }
     } else {
-      setActionNotice({ type: 'error', text: 'Failed to upload selected file(s).' });
+      setActionNotice({
+        type: 'error',
+        text: `Failed to upload selected file(s)${lastErrorMessage ? `: ${lastErrorMessage}` : '.'}`,
+      });
     }
   };
 

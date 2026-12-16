@@ -30,6 +30,47 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
 // src/lib/image-storage.ts
+function resolveAppRootDir() {
+  try {
+    if (typeof __dirname === "string" && __dirname) {
+      let current = __dirname;
+      const base = import_path.default.basename(current).toLowerCase();
+      if (base === "dist" || base === "routes" || base === "lib" || base === "services") {
+        current = import_path.default.resolve(current, "..");
+      }
+      if (import_path.default.basename(current).toLowerCase() === "src" || import_path.default.basename(current).toLowerCase() === "server") {
+        current = import_path.default.resolve(current, "..");
+      }
+      return current;
+    }
+  } catch (_) {
+  }
+  return process.cwd();
+}
+function isPlaceholderUploadPath(p) {
+  const normalized = p.replace(/\\/g, "/").toLowerCase();
+  return normalized.includes("/home/cpaneluser/") || normalized.includes("/home/username/") || normalized.includes("/home/your_cpanel_user/");
+}
+function isWritableDir(dirPath) {
+  try {
+    if (!import_fs.default.existsSync(dirPath)) {
+      import_fs.default.mkdirSync(dirPath, { recursive: true });
+    }
+    import_fs.default.accessSync(dirPath, import_fs.default.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function getSecondaryUploadsDirs() {
+  const appRoot = resolveAppRootDir();
+  const all = [
+    import_path.default.resolve(appRoot, "public", "uploads"),
+    import_path.default.resolve(process.cwd(), "public", "uploads"),
+    import_path.default.resolve(appRoot, "..", "persistent_uploads")
+  ];
+  return Array.from(new Set(all)).filter((d) => d !== UPLOADS_DIR && import_fs.default.existsSync(d));
+}
 function ensureUploadsDir() {
   if (!import_fs.default.existsSync(UPLOADS_DIR)) {
     try {
@@ -41,7 +82,7 @@ function ensureUploadsDir() {
   }
   return UPLOADS_DIR;
 }
-async function saveBase64ImageToDisk(input, prefix = "prod") {
+async function saveBase64ImageToDisk(input, prefix = "prod", throwOnError = false) {
   if (!input || typeof input !== "string") return input;
   const trimmed = input.trim();
   if (!trimmed.startsWith("data:image/")) {
@@ -51,11 +92,16 @@ async function saveBase64ImageToDisk(input, prefix = "prod") {
   try {
     const match = trimmed.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/s);
     if (!match) {
+      if (throwOnError) throw new Error("Invalid base64 image header.");
       return trimmed;
     }
     const mimeSubtype = match[1].toLowerCase();
     const base64Data = match[2];
     const buffer = Buffer.from(base64Data, "base64");
+    if (buffer.length === 0) {
+      if (throwOnError) throw new Error("Decoded uploaded image payload is empty.");
+      return trimmed;
+    }
     const randomHex = import_crypto.default.randomBytes(4).toString("hex");
     if (sharp && mimeSubtype !== "svg+xml") {
       const filename2 = `${prefix}_${Date.now()}_${randomHex}.webp`;
@@ -74,6 +120,9 @@ async function saveBase64ImageToDisk(input, prefix = "prod") {
     return `/uploads/${filename}`;
   } catch (err) {
     console.error("[Image Storage] Error offloading base64 image to disk:", err);
+    if (throwOnError) {
+      throw err;
+    }
     return trimmed;
   }
 }
@@ -145,21 +194,32 @@ var init_image_storage = __esm({
       console.warn("[Image Storage] sharp not available, using raw buffer write.");
     }
     UPLOADS_DIR = (() => {
-      const envPath = process.env.UPLOADS_DIR;
-      if (envPath && import_path.default.isAbsolute(envPath)) {
-        console.log("[Image Storage] Using persistent uploads directory from UPLOADS_DIR env:", envPath);
-        return envPath;
+      const appRoot = resolveAppRootDir();
+      const candidates = [];
+      const envPath = (process.env.UPLOADS_DIR || "").trim();
+      if (envPath && import_path.default.isAbsolute(envPath) && !isPlaceholderUploadPath(envPath)) {
+        candidates.push({ label: "UPLOADS_DIR env", dir: envPath });
+      } else if (envPath && isPlaceholderUploadPath(envPath)) {
+        console.warn("[Image Storage] Ignoring placeholder UPLOADS_DIR value:", envPath);
       }
-      try {
-        if (typeof __dirname === "string" && __dirname) {
-          const candidate = import_path.default.resolve(__dirname, "..", "public", "uploads");
-          return candidate;
+      const siblingPersistent = import_path.default.resolve(appRoot, "..", "persistent_uploads");
+      if (import_fs.default.existsSync(siblingPersistent)) {
+        candidates.push({ label: "sibling persistent_uploads", dir: siblingPersistent });
+      }
+      const appPublicUploads = import_path.default.resolve(appRoot, "public", "uploads");
+      const cwdPublicUploads = import_path.default.resolve(process.cwd(), "public", "uploads");
+      candidates.push({ label: "appRoot public/uploads", dir: appPublicUploads });
+      if (cwdPublicUploads !== appPublicUploads) {
+        candidates.push({ label: "cwd public/uploads", dir: cwdPublicUploads });
+      }
+      for (const c of candidates) {
+        if (isWritableDir(c.dir)) {
+          console.log(`[Image Storage] Using uploads directory (${c.label}):`, c.dir);
+          return c.dir;
         }
-      } catch (_) {
       }
-      const defaultPath = import_path.default.resolve(process.cwd(), "public", "uploads");
-      console.log("[Image Storage] Using default uploads directory:", defaultPath);
-      return defaultPath;
+      console.log("[Image Storage] Falling back to uploads directory:", appPublicUploads);
+      return appPublicUploads;
     })();
   }
 });
@@ -199,6 +259,7 @@ function normalizeImageUrl(url) {
   return trimmed.split("?")[0].split("#")[0].replace(/\/+$/, "").toLowerCase();
 }
 function dedupeUrls(urls) {
+  if (!Array.isArray(urls)) return [];
   const seen = /* @__PURE__ */ new Set();
   const result = [];
   for (const raw of urls) {
@@ -1118,17 +1179,42 @@ async function updateMysqlUserPasswordById(userId, newPasswordHash) {
   );
   return res.affectedRows > 0;
 }
+function safeJsonArray(val, fallback = []) {
+  if (Array.isArray(val)) return val;
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (!trimmed) return fallback;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) return parsed;
+      if (parsed === null || parsed === void 0) return fallback;
+    } catch {
+    }
+  }
+  return fallback;
+}
+function safeJsonObject(val, fallback = {}) {
+  if (val && typeof val === "object" && !Array.isArray(val)) return val;
+  if (typeof val === "string" && val.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(val);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch {
+    }
+  }
+  return fallback;
+}
 function parseProductRow(row) {
   if (!row) return null;
   const rowCategory = String(row.category || "").toLowerCase();
   const rowName = String(row.name || "").toLowerCase();
   const isFood = rowCategory.includes("food") || rowCategory.includes("beverage") || rowCategory.includes("drink") || rowCategory.includes("snack") || rowCategory.includes("grocery") || rowName.includes("pepero");
-  const parsedVariations = typeof row.variations === "string" ? safeJsonParse(row.variations, []) : row.variations || [];
-  let parsedOptions = typeof row.options === "string" ? safeJsonParse(row.options, []) : row.options || [];
-  const parsedMatrix = typeof row.variant_matrix === "string" ? safeJsonParse(row.variant_matrix, []) : row.variantMatrix || row.variant_matrix || [];
-  const parsedColorImages = typeof row.color_images === "string" ? safeJsonParse(row.color_images, {}) : row.colorImages || row.color_images || {};
-  let parsedAvailableSizes = typeof row.available_sizes === "string" ? safeJsonParse(row.available_sizes, []) : row.availableSizes || row.available_sizes || [];
-  let parsedColorOptions = typeof row.color_options === "string" ? safeJsonParse(row.color_options, []) : row.colorOptions || row.color_options || [];
+  const parsedVariations = safeJsonArray(row.variations, []);
+  let parsedOptions = safeJsonArray(row.options, []);
+  const parsedMatrix = safeJsonArray(row.variant_matrix ?? row.variantMatrix, []);
+  const parsedColorImages = safeJsonObject(row.color_images ?? row.colorImages, {});
+  let parsedAvailableSizes = safeJsonArray(row.available_sizes ?? row.availableSizes, []);
+  let parsedColorOptions = safeJsonArray(row.color_options ?? row.colorOptions, []);
   if (isFood) {
     parsedAvailableSizes = [];
     parsedColorOptions = [];
@@ -1222,12 +1308,27 @@ function parseProductRow(row) {
     agreed_cost_price: row.agreedCostPrice !== null && row.agreedCostPrice !== void 0 ? Number(row.agreedCostPrice) : row.costPrice !== null && row.costPrice !== void 0 ? Number(row.costPrice) : void 0,
     leadTimeDays: Number(row.leadTimeDays || row.lead_time_days || 3),
     lead_time_days: Number(row.leadTimeDays || row.lead_time_days || 3),
-    tags: typeof row.tags === "string" ? safeJsonParse(row.tags, row.tags.split(",").map((t) => t.trim())) : row.tags || [],
-    images: dedupeUrls(typeof row.images === "string" ? safeJsonParse(row.images, [row.imageUrl || ""]) : Array.isArray(row.images) ? row.images : [row.imageUrl || ""]),
+    tags: (() => {
+      if (Array.isArray(row.tags)) return row.tags.map((t) => String(t ?? "").trim()).filter(Boolean);
+      if (typeof row.tags === "string") {
+        const trimmed = row.tags.trim();
+        if (!trimmed) return [];
+        if (trimmed.startsWith("[")) {
+          return safeJsonArray(trimmed, []).map((t) => String(t ?? "").trim()).filter(Boolean);
+        }
+        return trimmed.split(",").map((t) => t.trim()).filter(Boolean);
+      }
+      return [];
+    })(),
+    images: (() => {
+      const parsed = safeJsonArray(row.images, []);
+      if (parsed.length > 0) return dedupeUrls(parsed);
+      return row.imageUrl ? dedupeUrls([String(row.imageUrl)]) : [];
+    })(),
     variations: parsedVariations,
-    reviews: typeof row.reviews === "string" ? safeJsonParse(row.reviews, []) : row.reviews || [],
-    features: typeof row.features === "string" ? safeJsonParse(row.features, []) : row.features || [],
-    specifications: typeof row.specifications === "string" ? safeJsonParse(row.specifications, []) : row.specifications || []
+    reviews: safeJsonArray(row.reviews, []),
+    features: safeJsonArray(row.features, []),
+    specifications: safeJsonArray(row.specifications, [])
   };
 }
 function safeJsonParse(val, fallback) {
@@ -1240,7 +1341,18 @@ function safeJsonParse(val, fallback) {
 async function getMysqlProducts() {
   const pool = await getDbPool();
   const [rows] = await pool.query("SELECT * FROM products ORDER BY created_at DESC");
-  return (rows || []).map(parseProductRow);
+  const validProducts = [];
+  for (const row of rows || []) {
+    try {
+      const parsed = parseProductRow(row);
+      if (parsed && parsed.id) {
+        validProducts.push(parsed);
+      }
+    } catch (rowErr) {
+      console.error("[MySQL] Skipping malformed product row during getMysqlProducts:", row?.id, rowErr);
+    }
+  }
+  return validProducts;
 }
 async function getMysqlProductById(id) {
   const pool = await getDbPool();
@@ -1354,20 +1466,20 @@ async function saveMysqlProduct(p) {
       updated_at = VALUES(updated_at)`,
     [
       id,
-      p.sku || "",
-      p.slug || p.name?.toLowerCase().replace(/\s+/g, "-") || "",
-      p.name || "Untitled Product",
-      p.brand || "Ropenix",
-      p.countryOfOrigin || p.country_of_origin || "Kenya",
+      String(p.sku || "").trim().slice(0, 250),
+      String(p.slug || p.name?.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || "").slice(0, 250),
+      String(p.name || "Untitled Product").trim().slice(0, 250),
+      String(p.brand || "Ropenix").trim().slice(0, 250),
+      String(p.countryOfOrigin || p.country_of_origin || "Kenya").trim().slice(0, 250),
       p.description || "",
       p.shortDescription || "",
       p.detailedDescription || "",
-      Number(p.price || 0),
+      Number.isFinite(Number(p.price)) ? Number(p.price) : 0,
       p.originalPrice ? Number(p.originalPrice) : null,
       p.costPrice ? Number(p.costPrice) : null,
       p.previousPrice ? Number(p.previousPrice) : null,
-      p.category || "All",
-      p.subcategory || "",
+      String(p.category || "All").trim().slice(0, 250),
+      String(p.subcategory || p.subcategoryId || "").trim().slice(0, 250),
       JSON.stringify(Array.isArray(p.tags) ? p.tags : []),
       p.type || "physical",
       (() => {
@@ -3966,7 +4078,7 @@ async function removeFromSqliteWishlist(userId, productId) {
 }
 async function getSqliteCart(userIdOrSession) {
   const session = await getMysqlCartSession(userIdOrSession);
-  return session ? session.items : [];
+  return session ? session.items ?? [] : [];
 }
 async function saveSqliteCart(userIdOrSession, items) {
   await saveMysqlCartSession(userIdOrSession, items);
@@ -8855,6 +8967,9 @@ function errorHandler(err, _req, res, _next) {
   res.status(statusCode).json(response);
 }
 
+// server/index.ts
+init_image_storage();
+
 // server/routes/auth.ts
 var import_express = require("express");
 var import_crypto6 = __toESM(require("crypto"), 1);
@@ -10608,19 +10723,21 @@ function normalizeProduct(raw) {
   const id = String(p.id || "").trim();
   const sku = String(p.sku || "").trim();
   const slug = String(p.slug || "").trim();
+  const normalizedTags = Array.isArray(p.tags) ? p.tags.map((t) => String(t ?? "").trim()).filter(Boolean) : typeof p.tags === "string" && p.tags.trim() ? p.tags.trim().startsWith("[") ? parseJsonArray(p.tags).map((t) => String(t ?? "").trim()).filter(Boolean) : p.tags.split(",").map((t) => t.trim()).filter(Boolean) : [];
   const normalized = {
     ...p,
     id,
     sku,
     name: String(p.name || "").trim(),
-    price: Number(p.price || 0),
+    price: Number.isFinite(Number(p.price)) ? Number(p.price) : 0,
     originalPrice: p.originalPrice !== void 0 ? p.originalPrice : p.original_price !== void 0 ? p.original_price : p.previousPrice,
     original_price: p.original_price !== void 0 ? p.original_price : p.originalPrice !== void 0 ? p.originalPrice : p.previousPrice,
-    stock: Math.max(0, parseInt(String(p.stock || 0), 10) || 0),
+    stock: Math.max(0, parseInt(String(p.stock ?? 0), 10) || 0),
     category: String(p.category || "Uncategorized").trim(),
     subcategoryId: pickFirst(p.subcategoryId, p.subcategory_id) || null,
     subcategory_id: pickFirst(p.subcategory_id, p.subcategoryId) || null,
     status: p.status || "Active",
+    tags: normalizedTags,
     imageUrl: primaryImg || cleanImages[0] || "",
     image_url: primaryImg || cleanImages[0] || "",
     images: cleanImages,
@@ -10726,9 +10843,6 @@ async function loadProductsCache() {
 
 // server/services/seoCache.ts
 var _fns = /* @__PURE__ */ new Set();
-function registerSeoInvalidator(fn) {
-  _fns.add(fn);
-}
 function invalidateSeoCache() {
   for (const fn of _fns) {
     try {
@@ -11262,7 +11376,20 @@ var asyncHandler3 = (fn) => {
     Promise.resolve(fn(req, res, next)).catch(next);
   };
 };
-var productStatusEnum = import_zod5.z.enum(["Active", "Inactive", "Draft", "Archived", "Out of Stock"]);
+var normalizeProductStatus = (val) => {
+  if (typeof val !== "string") return "Active";
+  const s = val.trim().toLowerCase();
+  if (s === "published" || s === "active") return "Active";
+  if (s === "draft" || s === "scheduled") return "Draft";
+  if (s === "archived") return "Archived";
+  if (s === "inactive") return "Inactive";
+  if (s === "out of stock" || s === "out_of_stock") return "Out of Stock";
+  return val;
+};
+var productStatusEnum = import_zod5.z.preprocess(
+  (v) => v === void 0 || v === null || v === "" ? "Active" : normalizeProductStatus(v),
+  import_zod5.z.enum(["Active", "Inactive", "Draft", "Archived", "Out of Stock"])
+);
 var createProductSchema = import_zod5.z.object({
   name: import_zod5.z.string().trim().min(1, "Product name is required").max(255),
   sku: import_zod5.z.string().trim().max(100).optional().nullable(),
@@ -11291,10 +11418,10 @@ var createProductSchema = import_zod5.z.object({
   subcategoryId: import_zod5.z.string().trim().max(100).optional().nullable(),
   type: import_zod5.z.string().trim().max(50).optional().nullable(),
   status: productStatusEnum.optional().default("Active"),
-  imageUrl: import_zod5.z.string().max(2048).optional().nullable(),
-  image_url: import_zod5.z.string().max(2048).optional().nullable(),
-  images: import_zod5.z.union([import_zod5.z.array(import_zod5.z.string().max(2048)).max(50, "Cannot exceed 50 images"), import_zod5.z.string()]).optional().nullable(),
-  gallery_images: import_zod5.z.union([import_zod5.z.array(import_zod5.z.string().max(2048)).max(50, "Cannot exceed 50 images"), import_zod5.z.string()]).optional().nullable(),
+  imageUrl: import_zod5.z.string().max(4096).optional().nullable(),
+  image_url: import_zod5.z.string().max(4096).optional().nullable(),
+  images: import_zod5.z.union([import_zod5.z.array(import_zod5.z.string().max(4096)).max(50, "Cannot exceed 50 images"), import_zod5.z.string()]).optional().nullable(),
+  gallery_images: import_zod5.z.union([import_zod5.z.array(import_zod5.z.string().max(4096)).max(50, "Cannot exceed 50 images"), import_zod5.z.string()]).optional().nullable(),
   stock: import_zod5.z.coerce.number().int("Stock must be an integer").finite().min(0, "Stock cannot be negative").optional().default(10),
   lowStockThreshold: import_zod5.z.coerce.number().int().finite().min(0).optional().nullable(),
   low_stock_threshold: import_zod5.z.coerce.number().int().finite().min(0).optional().nullable(),
@@ -11476,6 +11603,146 @@ router5.post(["/bulk_action", "/bulk_action/"], requireAdmin, asyncHandler3(asyn
     }
   }
   res.json({ success: true, message: `Bulk action '${action}' completed.`, affected_count: affectedCount });
+  invalidateSeoCache();
+}));
+router5.post(["/bulk_import", "/bulk_import/"], requireAdmin, asyncHandler3(async (req, res) => {
+  const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+  const mode = req.body?.mode === "update_existing" ? "update_existing" : "create_new";
+  if (rawItems.length === 0) {
+    return res.status(400).json({ success: false, error: "items array is required and cannot be empty." });
+  }
+  if (rawItems.length > 500) {
+    return res.status(400).json({ success: false, error: "Maximum 500 products per bulk CSV batch." });
+  }
+  await loadProductsCache();
+  const createdProducts = [];
+  const updatedProducts = [];
+  const errors = [];
+  for (let i = 0; i < rawItems.length; i++) {
+    const raw = rawItems[i];
+    const parsed = createProductSchema.safeParse(raw);
+    if (!parsed.success) {
+      errors.push({
+        index: i,
+        sku: raw?.sku ? String(raw.sku) : void 0,
+        name: raw?.name ? String(raw.name) : void 0,
+        error: parsed.error.issues[0]?.message || "Validation failed."
+      });
+      continue;
+    }
+    const data = parsed.data;
+    const rawSku = data.sku ? String(data.sku).trim() : "";
+    const existingBySku = rawSku ? getCachedProduct(rawSku) : void 0;
+    const rawImages = data.images || data.gallery_images;
+    const parsedImages = parseJsonArray(rawImages).filter(isValidImageUrl);
+    const primaryImg = data.image_url && isValidImageUrl(data.image_url) ? data.image_url.trim() : data.imageUrl && isValidImageUrl(data.imageUrl) ? data.imageUrl.trim() : parsedImages[0] || "";
+    const cleanImages = dedupeUrls2([primaryImg, ...parsedImages].filter(isValidImageUrl)).slice(0, 50);
+    const parsedTags = Array.isArray(data.tags) ? data.tags.map((t) => String(t ?? "").trim()).filter(Boolean) : typeof data.tags === "string" && data.tags.trim() ? data.tags.split(",").map((t) => t.trim()).filter(Boolean) : [];
+    const now = new Date(Date.now() + i).toISOString();
+    if (existingBySku && mode === "update_existing") {
+      const merged = {
+        ...existingBySku,
+        name: data.name,
+        brand: data.brand ? String(data.brand).trim() : existingBySku.brand,
+        countryOfOrigin: data.countryOfOrigin || data.country_of_origin || existingBySku.countryOfOrigin,
+        country_of_origin: data.country_of_origin || data.countryOfOrigin || existingBySku.country_of_origin,
+        type: data.type || existingBySku.type || "physical",
+        price: Number(data.price || 0),
+        costPrice: data.costPrice !== void 0 && data.costPrice !== null ? Number(data.costPrice) : data.cost_price !== void 0 && data.cost_price !== null ? Number(data.cost_price) : existingBySku.costPrice,
+        cost_price: data.cost_price !== void 0 && data.cost_price !== null ? Number(data.cost_price) : data.costPrice !== void 0 && data.costPrice !== null ? Number(data.costPrice) : existingBySku.cost_price,
+        category: data.category || existingBySku.category || "Workspace",
+        description: sanitizeRichText(data.description ?? existingBySku.description ?? ""),
+        imageUrl: primaryImg || cleanImages[0] || existingBySku.imageUrl || "",
+        image_url: primaryImg || cleanImages[0] || existingBySku.image_url || "",
+        images: cleanImages.length > 0 ? cleanImages : existingBySku.images || [],
+        gallery_images: cleanImages.length > 0 ? cleanImages : existingBySku.images || [],
+        tags: parsedTags.length > 0 ? parsedTags : existingBySku.tags || [],
+        status: data.status || existingBySku.status || "Active",
+        stock: (data.type || existingBySku.type) === "physical" ? Number(data.stock ?? existingBySku.stock ?? 0) : 0,
+        lowStockThreshold: Number(data.lowStockThreshold ?? data.low_stock_threshold ?? existingBySku.lowStockThreshold ?? 5),
+        low_stock_threshold: Number(data.low_stock_threshold ?? data.lowStockThreshold ?? existingBySku.low_stock_threshold ?? 5),
+        updated_at: now,
+        updatedAt: now
+      };
+      try {
+        const saved = await saveMysqlProduct(merged);
+        const cached = setCachedProduct(saved || merged);
+        updatedProducts.push(cached);
+      } catch (dbErr) {
+        errors.push({ index: i, sku: rawSku, name: data.name, error: dbErr?.message || "Failed updating product in DB." });
+      }
+      continue;
+    }
+    let finalSku = rawSku || `SKU-${Date.now()}-${i + 1}`;
+    if (getCachedProduct(finalSku)) {
+      let suffix = 2;
+      while (getCachedProduct(`${finalSku}-${suffix}`) && suffix < 1e3) {
+        suffix++;
+      }
+      finalSku = `${finalSku}-${suffix}`;
+    }
+    const newId = `prod-${import_crypto8.default.randomUUID()}`;
+    const newRecord = {
+      id: newId,
+      name: data.name,
+      sku: finalSku,
+      slug: `${String(data.name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || "item"}-${newId.slice(-6)}`,
+      price: Number(data.price || 0),
+      basePrice: Number(data.price || 0),
+      costPrice: data.costPrice !== void 0 && data.costPrice !== null ? Number(data.costPrice) : data.cost_price !== void 0 && data.cost_price !== null ? Number(data.cost_price) : null,
+      cost_price: data.cost_price !== void 0 && data.cost_price !== null ? Number(data.cost_price) : data.costPrice !== void 0 && data.costPrice !== null ? Number(data.costPrice) : null,
+      category: data.category || "Workspace",
+      type: data.type || "physical",
+      status: data.status || "Active",
+      stock: (data.type || "physical") === "physical" ? Number(data.stock ?? 0) : 0,
+      lowStockThreshold: Number(data.lowStockThreshold ?? data.low_stock_threshold ?? 5),
+      low_stock_threshold: Number(data.low_stock_threshold ?? data.lowStockThreshold ?? 5),
+      track_stock: (data.type || "physical") === "physical",
+      is_featured: false,
+      isFeatured: false,
+      description: sanitizeRichText(data.description || ""),
+      imageUrl: primaryImg || cleanImages[0] || "",
+      image_url: primaryImg || cleanImages[0] || "",
+      images: cleanImages,
+      gallery_images: cleanImages,
+      tags: parsedTags,
+      hasVariants: false,
+      has_variants: false,
+      options: [],
+      variantMatrix: [],
+      variant_matrix: [],
+      variants: [],
+      variations: [],
+      colorImages: {},
+      color_images: {},
+      hasSizeGuide: false,
+      has_size_guide: false,
+      brand: data.brand ? String(data.brand).trim() : null,
+      countryOfOrigin: data.countryOfOrigin || data.country_of_origin || null,
+      country_of_origin: data.country_of_origin || data.countryOfOrigin || null,
+      created_at: now,
+      createdAt: now,
+      updated_at: now,
+      updatedAt: now
+    };
+    try {
+      const saved = await saveMysqlProduct(newRecord);
+      const cached = setCachedProduct(saved || newRecord);
+      createdProducts.push(cached);
+    } catch (dbErr) {
+      errors.push({ index: i, sku: finalSku, name: data.name, error: dbErr?.message || "Failed creating product in DB." });
+    }
+  }
+  invalidateSeoCache();
+  return res.status(errors.length > 0 && createdProducts.length === 0 && updatedProducts.length === 0 ? 400 : 200).json({
+    success: createdProducts.length > 0 || updatedProducts.length > 0,
+    createdCount: createdProducts.length,
+    updatedCount: updatedProducts.length,
+    errorCount: errors.length,
+    created: createdProducts,
+    updated: updatedProducts,
+    errors
+  });
 }));
 router5.get(["/", ""], optionalAuth, asyncHandler3(async (req, res) => {
   res.setHeader("Cache-Control", "public, max-age=15, stale-while-revalidate=120");
@@ -12793,7 +13060,7 @@ async function validateCart(cartItemsOrOptions, couponCodeParam, clientTotalPara
     couponCode = cartItemsOrOptions.couponCode || couponCodeParam;
     clientTotal = cartItemsOrOptions.expectedTotal ?? cartItemsOrOptions.clientTotal ?? clientTotalParam;
   }
-  const allProducts = await loadProductsCache(true);
+  const allProducts = await loadProductsCache();
   const productMap = /* @__PURE__ */ new Map();
   for (const p of allProducts) {
     if (p.id) productMap.set(String(p.id).trim(), p);
@@ -12998,13 +13265,49 @@ init_mysql_db();
 
 // server/services/metaCapi.ts
 var import_crypto9 = __toESM(require("crypto"), 1);
+init_mysql_db();
 var META_GRAPH_VERSION = process.env.META_API_VERSION || "v21.0";
 var DEFAULT_PIXEL_ID = "1146121417764208";
-function getMetaPixelId() {
-  return (process.env.META_PIXEL_ID || process.env.VITE_META_PIXEL_ID || DEFAULT_PIXEL_ID).trim();
+var _credsCache = null;
+var CREDS_TTL = 5 * 60 * 1e3;
+async function getDbCreds() {
+  if (_credsCache && Date.now() - _credsCache.ts < CREDS_TTL) {
+    return { pixelId: _credsCache.pixelId, capiToken: _credsCache.capiToken, testCode: _credsCache.testCode };
+  }
+  try {
+    const raw = await getMysqlSiteSettings();
+    const seo = raw?.seo_settings ? typeof raw.seo_settings === "string" ? JSON.parse(raw.seo_settings) : raw.seo_settings : raw?.seo || {};
+    _credsCache = {
+      pixelId: (seo?.meta_pixel_id || "").trim(),
+      capiToken: (seo?.meta_capi_token || "").trim(),
+      testCode: (seo?.meta_test_event_code || "").trim(),
+      ts: Date.now()
+    };
+    return { pixelId: _credsCache.pixelId, capiToken: _credsCache.capiToken, testCode: _credsCache.testCode };
+  } catch {
+    return { pixelId: "", capiToken: "", testCode: "" };
+  }
 }
-function getMetaCapiToken() {
-  return (process.env.META_CAPI_ACCESS_TOKEN || process.env.FACEBOOK_CAPI_TOKEN || "").trim();
+function invalidateMetaCredsCache() {
+  _credsCache = null;
+}
+async function getMetaPixelId() {
+  const envVal = (process.env.META_PIXEL_ID || process.env.VITE_META_PIXEL_ID || "").trim();
+  if (envVal) return envVal;
+  const { pixelId } = await getDbCreds();
+  return pixelId || DEFAULT_PIXEL_ID;
+}
+async function getMetaCapiToken() {
+  const envVal = (process.env.META_CAPI_ACCESS_TOKEN || process.env.FACEBOOK_CAPI_TOKEN || "").trim();
+  if (envVal) return envVal;
+  const { capiToken } = await getDbCreds();
+  return capiToken;
+}
+async function getMetaTestEventCode() {
+  const envVal = (process.env.META_TEST_EVENT_CODE || "").trim();
+  if (envVal) return envVal;
+  const { testCode } = await getDbCreds();
+  return testCode;
 }
 function sha256Normalize(value) {
   if (!value || typeof value !== "string") return void 0;
@@ -13095,11 +13398,11 @@ function buildUserData(input = {}, req) {
   return userData;
 }
 async function sendMetaCapiEvent(input) {
-  const accessToken = getMetaCapiToken();
+  const accessToken = await getMetaCapiToken();
   if (!accessToken) {
     return { sent: false, skipped: true };
   }
-  const pixelId = getMetaPixelId();
+  const pixelId = await getMetaPixelId();
   if (!pixelId) {
     return { sent: false, skipped: true };
   }
@@ -13110,9 +13413,7 @@ async function sendMetaCapiEvent(input) {
     const cleanCustomData = {};
     if (input.customData && typeof input.customData === "object") {
       for (const [k, v] of Object.entries(input.customData)) {
-        if (v !== void 0 && v !== null) {
-          cleanCustomData[k] = v;
-        }
+        if (v !== void 0 && v !== null) cleanCustomData[k] = v;
       }
     }
     const eventPayload = {
@@ -13132,13 +13433,9 @@ async function sendMetaCapiEvent(input) {
     if (Object.keys(cleanCustomData).length > 0) {
       eventPayload.custom_data = cleanCustomData;
     }
-    const body = {
-      data: [eventPayload]
-    };
-    const testCode = (process.env.META_TEST_EVENT_CODE || "").trim();
-    if (testCode) {
-      body.test_event_code = testCode;
-    }
+    const body = { data: [eventPayload] };
+    const testCode = await getMetaTestEventCode();
+    if (testCode) body.test_event_code = testCode;
     const endpoint = `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(pixelId)}/events?access_token=${encodeURIComponent(accessToken)}`;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5e3);
@@ -13152,7 +13449,27 @@ async function sendMetaCapiEvent(input) {
       if (!response.ok) {
         const errText = await response.text().catch(() => "");
         console.warn(`[Meta CAPI] Graph API ${response.status} for ${input.eventName}:`, errText.slice(0, 300));
-        return { sent: false, error: `HTTP ${response.status}` };
+        let friendlyError = `HTTP ${response.status}`;
+        try {
+          const errJson = JSON.parse(errText);
+          const msg = errJson?.error?.message || errJson?.error?.error_user_msg || "";
+          const code = errJson?.error?.code || 0;
+          const subcode = errJson?.error?.error_subcode || 0;
+          if (code === 190 || subcode === 463 || subcode === 460) {
+            friendlyError = "Invalid or expired token. Use a System User token from Meta Business Manager \u2192 System Users \u2192 Generate New Token.";
+          } else if (code === 200 || code === 10) {
+            friendlyError = "Token lacks required permissions. Ensure it has ads_management and business_management permissions.";
+          } else if (code === 100) {
+            friendlyError = `Invalid request: ${msg || "check your Pixel ID is correct"}`;
+          } else if (msg) {
+            friendlyError = msg;
+          } else {
+            friendlyError = `Graph API error ${code}${subcode ? `.${subcode}` : ""}: ${errText.slice(0, 150)}`;
+          }
+        } catch {
+          friendlyError = errText.slice(0, 200) || `HTTP ${response.status}`;
+        }
+        return { sent: false, error: friendlyError };
       }
       return { sent: true };
     } finally {
@@ -14334,10 +14651,13 @@ var DEFAULT_SITE_SETTINGS = {
     meta_title: "Ropenix Collections | Premium eCommerce & Bespoke Fashion",
     meta_description: "Curated luxury fashion, artisan timepieces, cutting-edge technology and tailored bespoke garments in Nairobi, Kenya.",
     meta_keywords: "luxury shopping, artisan fashion, watches, nairobi commerce, ropenix collections, bespoke atelier",
-    og_image_url: "/src/assets/images/og_banner_default.jpg",
+    og_image_url: "/og-images/home.png",
     canonical_base_url: "https://ropenix.co.ke",
     google_analytics_id: "G-ROPENIX2026",
-    google_tag_manager_id: "GTM-ROP9981"
+    google_tag_manager_id: "GTM-ROP9981",
+    meta_pixel_id: "1146121417764208",
+    meta_capi_token: "",
+    meta_test_event_code: ""
   },
   access_control: {
     enforce_2fa: false,
@@ -14734,6 +15054,10 @@ var handleUpdateSettingsSection = async (req, res) => {
       ...sectionData
     };
     await saveMysqlSiteSettings(fullSettings);
+    if (section === "seo") {
+      invalidateSeoCache();
+      invalidateMetaCredsCache();
+    }
     res.json({
       success: true,
       message: `Settings section '${section}' saved successfully.`,
@@ -14759,6 +15083,8 @@ var handleUpdateAllSettings = async (req, res) => {
       }
     }
     await saveMysqlSiteSettings(fullSettings);
+    invalidateSeoCache();
+    invalidateMetaCredsCache();
     res.json({ success: true, message: "Site settings updated successfully.", data: fullSettings });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to update site settings.";
@@ -15341,7 +15667,7 @@ router12.post("/", requireAuth, reviewRateLimiter, validateBody(CreateReviewSche
       mediaUrls: mediaUrls || images || []
     });
     try {
-      await loadProductsCache(true);
+      await loadProductsCache();
     } catch (_) {
     }
     res.status(201).json({
@@ -16261,9 +16587,12 @@ async function handleLocalImageUpload(input, prefix = "prod") {
     generateThumbnailWithSharp(input, 300, 78)
   ]);
   const [staticUrl, staticThumbUrl] = await Promise.all([
-    saveBase64ImageToDisk(fullResult.dataUri, prefix),
-    saveBase64ImageToDisk(thumbResult.dataUri, "thumb")
+    saveBase64ImageToDisk(fullResult.dataUri, prefix, true),
+    saveBase64ImageToDisk(thumbResult.dataUri, "thumb", true)
   ]);
+  if (!staticUrl || staticUrl.startsWith("data:")) {
+    throw new Error("Failed to write uploaded image to server disk.");
+  }
   return {
     url: staticUrl,
     thumbnail_url: staticThumbUrl,
@@ -16323,8 +16652,11 @@ router15.post("/optimize", async (req, res) => {
       processImageWithSharp(input, Number(maxWidth), Number(maxWidth), Number(quality)),
       generateThumbnailWithSharp(input, 300, 78)
     ]);
-    const staticUrl = await saveBase64ImageToDisk(fullResult.dataUri, "opt");
-    const staticThumbUrl = await saveBase64ImageToDisk(thumbResult.dataUri, "thumb");
+    const staticUrl = await saveBase64ImageToDisk(fullResult.dataUri, "opt", true);
+    const staticThumbUrl = await saveBase64ImageToDisk(thumbResult.dataUri, "thumb", true);
+    if (!staticUrl || staticUrl.startsWith("data:")) {
+      throw new Error("Failed to write optimized image to server disk.");
+    }
     return res.json({
       success: true,
       url: staticUrl,
@@ -17197,7 +17529,7 @@ router18.get("/postgres/status", async (_req, res) => {
 router18.post("/sqlite/purge-all", requireAdmin, async (_req, res) => {
   try {
     await purgeAllMysqlData();
-    await loadProductsCache(true);
+    await loadProductsCache();
     res.json({ success: true, message: "All data purged cleanly from backend database." });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to purge database data.";
@@ -17212,7 +17544,7 @@ router18.post("/sqlite/sync-push", requireAdmin, async (req, res) => {
     }
     await pushSyncData(payload);
     try {
-      await loadProductsCache(true);
+      await loadProductsCache();
     } catch (_) {
     }
     res.json({ success: true, message: "Database state successfully synchronized." });
@@ -17443,6 +17775,39 @@ router19.post(["/meta-event", "/meta-event/"], async (req, res) => {
     return res.status(202).json({ success: true, queued: false });
   }
 });
+router19.post(["/meta-test", "/meta-test/"], requireAdmin, async (req, res) => {
+  try {
+    const pixelId = await getMetaPixelId();
+    const token = await getMetaCapiToken();
+    if (!token) {
+      return res.json({
+        success: false,
+        connected: false,
+        error: "No CAPI Access Token configured. Add it in Settings \u2192 SEO & Metadata."
+      });
+    }
+    const result = await sendMetaCapiEvent({
+      eventName: "PageView",
+      eventId: `test_${Date.now()}`,
+      eventSourceUrl: process.env.FRONTEND_URL || "https://ropenix.co.ke",
+      actionSource: "website",
+      req
+    });
+    if (result.sent) {
+      return res.json({ success: true, connected: true, pixelId, message: "Test event sent successfully to Meta Graph API." });
+    } else if (result.skipped) {
+      return res.json({ success: false, connected: false, error: "Token or Pixel ID missing." });
+    } else {
+      return res.json({ success: false, connected: false, error: result.error || "Graph API rejected the event." });
+    }
+  } catch (err) {
+    return res.status(500).json({ success: false, connected: false, error: err?.message || "Test failed." });
+  }
+});
+router19.post(["/meta-invalidate-cache", "/meta-invalidate-cache/"], requireAdmin, (_req, res) => {
+  invalidateMetaCredsCache();
+  return res.json({ success: true });
+});
 var analytics_default = router19;
 
 // server/index.ts
@@ -17472,10 +17837,14 @@ function resolveImageUrl(imgUrl, baseUrl) {
   if (!imgUrl || typeof imgUrl !== "string") {
     return `${baseUrl}/og-image.png`;
   }
-  if (imgUrl.startsWith("http://") || imgUrl.startsWith("https://")) {
-    return imgUrl;
+  const trimmed = imgUrl.trim();
+  if (!trimmed || trimmed.startsWith("data:")) {
+    return `${baseUrl}/og-image.png`;
   }
-  const normalized = imgUrl.startsWith("/") ? imgUrl : `/${imgUrl}`;
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    return trimmed;
+  }
+  const normalized = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
   return `${baseUrl}${normalized}`;
 }
 function mapGoogleProductCategory(category, subcategory) {
@@ -17537,8 +17906,10 @@ function buildNormalizedFeedItem(prod, baseUrl) {
   const desc = cleanDescription(prod.description || prod.shortDescription || prod.detailedDescription);
   const link = `${baseUrl}/store?product=${encodeURIComponent(prodId)}`;
   const primaryImg = resolveImageUrl(prod.imageUrl || prod.image_url || prod.images && prod.images[0] || prod.image, baseUrl);
-  const gallery = (Array.isArray(prod.images) ? prod.images : []).filter((img) => img && img !== prod.imageUrl && img !== prod.image).slice(0, 10).map((img) => resolveImageUrl(img, baseUrl));
-  const isAvailable = (prod.stock === null || prod.stock > 0 || prod.stockQty && prod.stockQty > 0) && prod.status === "Active";
+  const gallery = (Array.isArray(prod.images) ? prod.images : []).filter((img) => typeof img === "string" && Boolean(img.trim()) && !img.trim().startsWith("data:") && img !== prod.imageUrl && img !== prod.image).slice(0, 10).map((img) => resolveImageUrl(img, baseUrl));
+  const statusNorm = String(prod.status || "Active").trim().toLowerCase();
+  const isActiveStatus = statusNorm !== "draft" && statusNorm !== "archived";
+  const isAvailable = (prod.type === "digital" || prod.type === "service" || prod.stock === null || prod.stock === void 0 || Number(prod.stock) > 0 || prod.stockQty !== void 0 && Number(prod.stockQty) > 0) && isActiveStatus;
   const availability = isAvailable ? "in stock" : "out of stock";
   const condition = "new";
   const brand = prod.brand || "Ropenix Collections";
@@ -17903,7 +18274,9 @@ var STATIC_PAGES = [
   "/services",
   "/blog",
   "/contact",
-  "/privacy"
+  "/shipping-returns",
+  "/privacy",
+  "/terms"
 ];
 var cachedSitemap = null;
 var CACHE_TTL_MS = 60 * 60 * 1e3;
@@ -17977,16 +18350,16 @@ function extractValidImages(imageUrl, imagesRaw, baseUrl) {
 async function buildDynamicSitemap(baseUrl) {
   const pool = await getDbPool();
   const [productRows] = await pool.query(
-    `SELECT id, slug, name, imageUrl, images, status, updated_at, created_at 
-     FROM products 
+    `SELECT id, slug, name, brand, imageUrl, images, status, updated_at, created_at
+     FROM products
      WHERE status IN (?)
      ORDER BY id ASC`,
     [ALLOWED_PRODUCT_STATUSES]
   );
   const [categoryRows] = await pool.query(
-    `SELECT id, name, slug, updated_at 
-     FROM categories 
-     WHERE is_active = 1 
+    `SELECT id, name, slug, updated_at
+     FROM categories
+     WHERE is_active = 1
      ORDER BY display_order ASC, name ASC`
   );
   let xml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -17997,19 +18370,35 @@ async function buildDynamicSitemap(baseUrl) {
 `;
   for (const pagePath of STATIC_PAGES) {
     const pageLoc = pagePath === "/" ? `${baseUrl}/` : `${baseUrl}${pagePath}`;
+    const priority = pagePath === "/" ? "1.0" : pagePath === "/store" ? "0.9" : "0.7";
+    const changefreq = pagePath === "/" || pagePath === "/store" ? "daily" : "weekly";
     xml += `  <url>
 `;
     xml += `    <loc>${escapeXml(pageLoc)}</loc>
 `;
+    xml += `    <changefreq>${changefreq}</changefreq>
+`;
+    xml += `    <priority>${priority}</priority>
+`;
     xml += `  </url>
 `;
   }
+  const brandLatestMap = /* @__PURE__ */ new Map();
   if (Array.isArray(productRows)) {
     for (const prod of productRows) {
       if (!prod.id) continue;
       const encodedId = encodeURIComponent(String(prod.id));
       const loc = `${baseUrl}/store?product=${encodedId}`;
       const lastmod = formatIsoDate(prod.updated_at) || formatIsoDate(prod.created_at);
+      if (prod.brand && typeof prod.brand === "string") {
+        const cleanBrand = prod.brand.trim();
+        if (cleanBrand && cleanBrand.toLowerCase() !== "generic" && cleanBrand.toLowerCase() !== "unbranded") {
+          const existingDate = brandLatestMap.get(cleanBrand);
+          if (!existingDate || lastmod && lastmod > existingDate) {
+            brandLatestMap.set(cleanBrand, lastmod);
+          }
+        }
+      }
       xml += `  <url>
 `;
       xml += `    <loc>${escapeXml(loc)}</loc>
@@ -18018,6 +18407,10 @@ async function buildDynamicSitemap(baseUrl) {
         xml += `    <lastmod>${lastmod}</lastmod>
 `;
       }
+      xml += `    <changefreq>daily</changefreq>
+`;
+      xml += `    <priority>0.8</priority>
+`;
       const prodImages = extractValidImages(prod.imageUrl, prod.images, baseUrl);
       const prodTitle = prod.name ? escapeXml(String(prod.name)) : "Product Image";
       for (const imgUrl of prodImages) {
@@ -18048,9 +18441,30 @@ async function buildDynamicSitemap(baseUrl) {
         xml += `    <lastmod>${lastmod}</lastmod>
 `;
       }
+      xml += `    <changefreq>weekly</changefreq>
+`;
+      xml += `    <priority>0.8</priority>
+`;
       xml += `  </url>
 `;
     }
+  }
+  for (const [brandName, brandLastmod] of brandLatestMap.entries()) {
+    const loc = `${baseUrl}/store?brand=${encodeURIComponent(brandName)}`;
+    xml += `  <url>
+`;
+    xml += `    <loc>${escapeXml(loc)}</loc>
+`;
+    if (brandLastmod) {
+      xml += `    <lastmod>${brandLastmod}</lastmod>
+`;
+    }
+    xml += `    <changefreq>weekly</changefreq>
+`;
+    xml += `    <priority>0.7</priority>
+`;
+    xml += `  </url>
+`;
   }
   xml += `</urlset>`;
   return xml;
@@ -18086,105 +18500,306 @@ var sitemap_default = router21;
 // server/routes/seo.ts
 var import_express22 = require("express");
 
-// server/services/navSnapshot.ts
-function buildNavSnapshot(categories) {
-  const catLinks = categories.slice(0, 20).map(
-    (c) => `<li><a href="/store?category=${c.encodedName}">${escHtml(c.name)}</a></li>`
-  ).join("");
-  return `<div id="rop-ssr-nav" aria-hidden="true" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)"><nav aria-label="Site navigation"><a href="/">Home</a><a href="/store">Store</a><a href="/services">Services</a><a href="/blog">Journal</a><a href="/contact">Contact</a><a href="/privacy">Privacy</a>` + (catLinks ? `<ul aria-label="Product categories">${catLinks}</ul>` : "") + `</nav><footer><a href="/">Ropenix Collections</a><a href="/store">Shop</a><a href="/services">Bespoke Tailoring</a><a href="/blog">Journal</a><a href="/contact">Contact</a><a href="/privacy">Privacy Policy</a></footer></div>`;
-}
-function escHtml(str) {
-  return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
 // server/services/productSnippet.ts
 var _cache = null;
 var CACHE_TTL = 3 * 60 * 1e3;
-function invalidateProductSnippetCache() {
-  _cache = null;
+function escHtml(str) {
+  return String(str ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
 }
-function escHtml2(str) {
-  return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function stripTags(str) {
+  return String(str ?? "").replace(/<[^>]*>?/gm, " ").replace(/\s+/g, " ").trim();
 }
 function formatKes(price) {
-  return `KES ${Number(price).toLocaleString("en-KE", { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+  return `KSh ${Number(price || 0).toLocaleString("en-KE", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0
+  })}`;
 }
-function buildListHtml(products, limit) {
-  const items = products.slice(0, limit).map(
-    (p) => `<li><a href="/store?product=${encodeURIComponent(String(p.id))}">${escHtml2(p.name)} \u2014 ${escHtml2(formatKes(p.price))}</a></li>`
-  ).join("");
-  return `<ul aria-label="Featured products">${items}</ul>`;
-}
-async function buildSnippets() {
-  const all = await loadProductsCache();
-  const active = Array.isArray(all) ? all.filter(
-    (p) => p.status !== "Draft" && p.status !== "Archived" && !p.isHidden && !p.isArchived
-  ).map((p) => ({
-    id: p.id,
-    name: String(p.title || p.name || ""),
-    price: Number(p.price || 0),
-    currency: String(p.currency || "KES")
-  })).filter((p) => p.name && p.id) : [];
-  const wrap = (inner) => `<div id="rop-ssr-products" aria-hidden="true" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">${inner}</div>`;
-  return {
-    home: wrap(buildListHtml(active, 12)),
-    store: wrap(buildListHtml(active, 24)),
-    ts: Date.now()
-  };
-}
-async function getProductSnippet(page) {
+async function getActiveProducts() {
   if (!_cache || Date.now() - _cache.ts > CACHE_TTL) {
     try {
-      _cache = await buildSnippets();
+      const all = await loadProductsCache();
+      const active = Array.isArray(all) ? all.filter(
+        (p) => p && p.status !== "Draft" && p.status !== "Archived" && !p.isHidden && !p.isArchived
+      ) : [];
+      _cache = { products: active, ts: Date.now() };
     } catch {
-      return "";
+      return [];
     }
   }
-  return _cache[page];
+  return _cache.products;
+}
+function buildNavHtml() {
+  return `<header style="padding:16px 24px;border-bottom:1px solid #e5e7eb;font-family:system-ui,sans-serif;">
+  <nav aria-label="Primary Navigation" style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">
+    <a href="/" style="font-weight:600;color:#111827;text-decoration:none;">Ropenix Collections</a>
+    <a href="/store">Store</a>
+    <a href="/services">Bespoke Services</a>
+    <a href="/blog">Journal</a>
+    <a href="/contact">Contact &amp; About</a>
+    <a href="/shipping-returns">Delivery &amp; Returns</a>
+    <a href="/privacy">Privacy Policy</a>
+    <a href="/terms">Terms &amp; Conditions</a>
+  </nav>
+</header>`;
+}
+function buildFooterHtml() {
+  return `<footer style="padding:24px;border-top:1px solid #e5e7eb;margin-top:32px;font-family:system-ui,sans-serif;font-size:14px;color:#4b5563;">
+  <p><strong>Ropenix Collections</strong> \u2014 Nairobi, Kenya \u2022 Email: concierge@ropenix.co.ke \u2022 Phone: +254 182 180 965 \u2022 Currency: KES (KSh)</p>
+  <p><a href="/contact">About &amp; Contact</a> | <a href="/shipping-returns">Delivery, Returns &amp; Warranty</a> | <a href="/privacy">Privacy Policy</a> | <a href="/terms">Terms &amp; Conditions</a></p>
+</footer>`;
+}
+function buildProductDetailSsrHtml(product, allActive) {
+  const prodName = String(product.title || product.name || "Product");
+  const price = Number(product.price || 0);
+  const priceFormatted = formatKes(price);
+  const category = String(product.category || "Store");
+  const brand = product.brand ? String(product.brand) : "";
+  const sku = product.sku ? String(product.sku) : "";
+  const model = product.model || product.modelNumber ? String(product.model || product.modelNumber) : "";
+  const origin = product.countryOfOrigin || product.country_of_origin || "";
+  const isInStock = product.type === "digital" || product.type === "service" || (product.stock === null || product.stock === void 0 || Number(product.stock) > 0) && product.status === "Active";
+  const availabilityText = isInStock ? "In stock in Kenya" : "Currently out of stock";
+  const desc = stripTags(product.detailedDescription || product.detailed_description || product.description || product.shortDescription);
+  const imgUrl = product.imageUrl || product.image_url || (Array.isArray(product.images) ? product.images[0] : "");
+  const features = Array.isArray(product.features) ? product.features.filter(Boolean) : [];
+  const specs = Array.isArray(product.specifications) ? product.specifications : Array.isArray(product.specs) ? product.specs : [];
+  const related = allActive.filter((p) => String(p.id) !== String(product.id) && p.category === product.category).slice(0, 6);
+  return `${buildNavHtml()}
+<main id="rop-ssr-page" style="max-width:1120px;margin:0 auto;padding:24px;font-family:system-ui,sans-serif;color:#111827;">
+  <nav aria-label="Breadcrumb" style="font-size:13px;color:#6b7280;margin-bottom:16px;">
+    <a href="/">Home</a> &rsaquo; <a href="/store">Store</a> &rsaquo; <a href="/store?category=${encodeURIComponent(category)}">${escHtml(category)}</a> &rsaquo; <span>${escHtml(prodName)}</span>
+  </nav>
+  <article itemscope itemtype="https://schema.org/Product">
+    <h1>${escHtml(prodName)}</h1>
+    ${imgUrl ? `<img src="${escHtml(imgUrl)}" alt="${escHtml(prodName)}${brand ? ` by ${escHtml(brand)}` : ""} - Kenya" width="600" height="600" style="max-width:420px;height:auto;" />` : ""}
+    <p><strong>Price in Kenya:</strong> ${escHtml(priceFormatted)} (KES)</p>
+    <p><strong>Availability:</strong> ${escHtml(availabilityText)}</p>
+    ${brand ? `<p><strong>Brand:</strong> <a href="/store?brand=${encodeURIComponent(brand)}">${escHtml(brand)}</a></p>` : ""}
+    ${sku ? `<p><strong>SKU:</strong> ${escHtml(sku)}</p>` : ""}
+    ${model ? `<p><strong>Model:</strong> ${escHtml(model)}</p>` : ""}
+    ${origin ? `<p><strong>Origin:</strong> ${escHtml(origin)}</p>` : ""}
+    <section aria-labelledby="ssr-desc-h2">
+      <h2 id="ssr-desc-h2">Product Overview</h2>
+      <p>${escHtml(desc || `${prodName} available to order online in Kenya through Ropenix Collections.`)}</p>
+    </section>
+    ${features.length > 0 ? `<section aria-labelledby="ssr-feat-h2"><h2 id="ssr-feat-h2">Key Features</h2><ul>${features.map((f) => `<li>${escHtml(f)}</li>`).join("")}</ul></section>` : ""}
+    ${specs.length > 0 ? `<section aria-labelledby="ssr-spec-h2"><h2 id="ssr-spec-h2">Technical Specifications</h2><table><tbody>${specs.map((s) => `<tr><th align="left">${escHtml(s.key || s.label || "")}</th><td>${escHtml(s.value || "")}</td></tr>`).join("")}</tbody></table></section>` : ""}
+    <section aria-labelledby="ssr-faq-h2">
+      <h2 id="ssr-faq-h2">Frequently Asked Questions</h2>
+      <dl>
+        <dt>What is ${escHtml(prodName)} and what is its price in Kenya?</dt>
+        <dd>${escHtml(prodName)} is available on Ropenix Collections for ${escHtml(priceFormatted)} (KES).</dd>
+        <dt>Is ${escHtml(prodName)} currently available?</dt>
+        <dd>${escHtml(availabilityText)}.</dd>
+        <dt>Where does Ropenix deliver and how can I pay?</dt>
+        <dd>We deliver across Nairobi and all regions in Kenya via courier and PickUp Mtaani. Customers can pay via M-Pesa, credit/debit card, or Cash on Delivery on eligible orders.</dd>
+        <dt>What warranty and return policy applies?</dt>
+        <dd>Eligible physical products may qualify for manufacturer warranty terms stated in the product details and our <a href="/shipping-returns">Delivery &amp; Returns Policy</a>.</dd>
+      </dl>
+    </section>
+    ${related.length > 0 ? `<section aria-labelledby="ssr-rel-h2"><h2 id="ssr-rel-h2">Related ${escHtml(category)} in Kenya</h2><ul>${related.map((r) => `<li><a href="/store?product=${encodeURIComponent(String(r.id))}">${escHtml(r.name || r.title)} \u2014 ${escHtml(formatKes(Number(r.price || 0)))}</a></li>`).join("")}</ul></section>` : ""}
+  </article>
+</main>
+${buildFooterHtml()}`;
+}
+function buildCatalogSsrHtml(title, intro, products, activeFilterLabel) {
+  const categories = Array.from(new Set(products.map((p) => p.category).filter(Boolean))).slice(0, 20);
+  const brands = Array.from(new Set(products.map((p) => p.brand).filter((b) => b && String(b).toLowerCase() !== "generic"))).slice(0, 20);
+  const itemsHtml = products.slice(0, 36).map(
+    (p) => `<li><a href="/store?product=${encodeURIComponent(String(p.id))}">${escHtml(p.name || p.title)} \u2014 ${escHtml(formatKes(Number(p.price || 0)))}</a>${p.brand ? ` (${escHtml(p.brand)})` : ""}</li>`
+  ).join("");
+  return `${buildNavHtml()}
+<main id="rop-ssr-page" style="max-width:1120px;margin:0 auto;padding:24px;font-family:system-ui,sans-serif;color:#111827;">
+  <h1>${escHtml(title)}</h1>
+  <p>${escHtml(intro)}</p>
+  ${activeFilterLabel ? `<p>Filtered by: <strong>${escHtml(activeFilterLabel)}</strong></p>` : ""}
+  ${categories.length > 0 ? `<section aria-label="Categories"><h2>Browse Categories</h2><ul>${categories.map((c) => `<li><a href="/store?category=${encodeURIComponent(String(c))}">${escHtml(c)}</a></li>`).join("")}</ul></section>` : ""}
+  ${brands.length > 0 ? `<section aria-label="Brands"><h2>Shop by Brand</h2><ul>${brands.map((b) => `<li><a href="/store?brand=${encodeURIComponent(String(b))}">${escHtml(b)}</a></li>`).join("")}</ul></section>` : ""}
+  <section aria-label="Products"><h2>Available Products in Kenya (KES)</h2><ul>${itemsHtml}</ul></section>
+</main>
+${buildFooterHtml()}`;
+}
+async function renderSsrBodyForRoute(options) {
+  const active = await getActiveProducts();
+  const path5 = options.path.toLowerCase();
+  if (options.product) {
+    return buildProductDetailSsrHtml(options.product, active);
+  }
+  if (options.brand) {
+    const brandLower = options.brand.trim().toLowerCase();
+    const matching = active.filter((p) => String(p.brand || "").trim().toLowerCase() === brandLower);
+    return buildCatalogSsrHtml(
+      `Buy ${options.brand} Products in Kenya`,
+      `Shop authentic ${options.brand} products priced in Kenyan Shillings (KES) on Ropenix Collections with courier delivery across Nairobi and Kenya.`,
+      matching,
+      options.brand
+    );
+  }
+  if (options.category) {
+    const catLower = options.category.trim().toLowerCase();
+    const matching = active.filter((p) => String(p.category || "").trim().toLowerCase() === catLower);
+    return buildCatalogSsrHtml(
+      `${options.category} in Kenya \u2014 Ropenix Collections`,
+      `Browse curated ${options.category} items in Kenyan Shillings (KES) with M-Pesa, card checkout, and delivery across Kenya.`,
+      matching,
+      options.category
+    );
+  }
+  if (path5 === "/store") {
+    return buildCatalogSsrHtml(
+      "Ropenix Store \u2014 Shop Online in Kenya (KES)",
+      "Explore electronics, monitors, curated fashion, bespoke tailoring, beauty, and digital products priced in Kenyan Shillings (KES).",
+      active
+    );
+  }
+  if (path5 === "/services") {
+    return `${buildNavHtml()}<main id="rop-ssr-page" style="max-width:1120px;margin:0 auto;padding:24px;font-family:system-ui,sans-serif;"><h1>Bespoke Tailoring &amp; Custom Garment Services in Kenya</h1><p>Commission custom-made garments with precision measurements, fabric selection, and dedicated consultation from Ropenix Collections in Nairobi, Kenya.</p></main>${buildFooterHtml()}`;
+  }
+  if (path5 === "/blog") {
+    return `${buildNavHtml()}<main id="rop-ssr-page" style="max-width:1120px;margin:0 auto;padding:24px;font-family:system-ui,sans-serif;"><h1>Ropenix Journal \u2014 Buying Guides &amp; Insights for Kenya</h1><p>Explore product buying guides, monitor and electronics comparisons, tailoring advice, and shopping insights for Kenyan customers.</p></main>${buildFooterHtml()}`;
+  }
+  if (path5 === "/contact") {
+    return `${buildNavHtml()}<main id="rop-ssr-page" style="max-width:1120px;margin:0 auto;padding:24px;font-family:system-ui,sans-serif;"><h1>About &amp; Contact Ropenix Collections</h1><p>Ropenix Collections is a Kenyan online retailer based in Nairobi offering electronics, lifestyle products, curated fashion, and custom tailoring. Reach us via concierge@ropenix.co.ke or +254 182 180 965.</p></main>${buildFooterHtml()}`;
+  }
+  if (path5 === "/shipping-returns") {
+    return `${buildNavHtml()}<main id="rop-ssr-page" style="max-width:1120px;margin:0 auto;padding:24px;font-family:system-ui,sans-serif;"><h1>Delivery, Returns &amp; Warranty Policy \u2014 Kenya</h1><p>Ropenix Collections delivers across Nairobi and regional Kenya via trusted courier partners and PickUp Mtaani, with M-Pesa, Card, and Cash on Delivery checkout. Inspect return and warranty eligibility in your Account Orders portal or contact concierge@ropenix.co.ke.</p></main>${buildFooterHtml()}`;
+  }
+  if (path5 === "/privacy") {
+    return `${buildNavHtml()}<main id="rop-ssr-page" style="max-width:1120px;margin:0 auto;padding:24px;font-family:system-ui,sans-serif;"><h1>Privacy Policy \u2014 Ropenix Collections</h1><p>Learn how Ropenix Collections handles order details, cookies, consent preferences, Google Analytics 4, and Meta Pixel measurement transparently under Kenyan and international data privacy standards.</p></main>${buildFooterHtml()}`;
+  }
+  if (path5 === "/terms") {
+    return `${buildNavHtml()}<main id="rop-ssr-page" style="max-width:1120px;margin:0 auto;padding:24px;font-family:system-ui,sans-serif;"><h1>Terms &amp; Conditions \u2014 Ropenix Collections</h1><p>Terms governing purchases in Kenyan Shillings (KES), order verification, delivery dispatch, bespoke commissions, and returns at Ropenix Collections.</p></main>${buildFooterHtml()}`;
+  }
+  return buildCatalogSsrHtml(
+    "Ropenix Collections \u2014 Online Shopping Store in Kenya",
+    "Shop electronics, monitors, workspace gear, fashion, bespoke tailoring, and everyday essentials in Kenyan Shillings (KES) with fast delivery across Kenya.",
+    active.slice(0, 18)
+  );
 }
 
 // server/routes/seo.ts
-init_mysql_db();
 var router22 = (0, import_express22.Router)();
-var _catCache = null;
-var CAT_CACHE_TTL = 5 * 60 * 1e3;
-async function getCachedCategories() {
-  if (_catCache && Date.now() - _catCache.ts < CAT_CACHE_TTL) return _catCache.names;
-  try {
-    const pool = await getDbPool();
-    const [rows] = await pool.query(
-      "SELECT name FROM categories WHERE is_active = 1 ORDER BY display_order ASC, name ASC LIMIT 20"
-    );
-    const names = Array.isArray(rows) ? rows.filter((r) => r.name).map((r) => ({
-      name: String(r.name),
-      encodedName: encodeURIComponent(String(r.name))
-    })) : [];
-    _catCache = { names, ts: Date.now() };
-    return names;
-  } catch {
-    return _catCache?.names ?? [];
-  }
-}
-function invalidateNavCache() {
-  _catCache = null;
-  invalidateProductSnippetCache();
-}
-registerSeoInvalidator(invalidateNavCache);
 router22.get("/robots.txt", (_req, res) => {
-  const robotsTxt = `User-agent: *
+  const robotsTxt = `# Robots.txt for Ropenix Collections
+# https://ropenix.co.ke
+
+User-agent: Googlebot
 Allow: /
 Allow: /store
+Allow: /category/
 Allow: /services
 Allow: /blog
 Allow: /contact
+Allow: /shipping-returns
 Allow: /privacy
-
-Disallow: /login
+Allow: /terms
 Disallow: /admin
+Disallow: /admin/
 Disallow: /checkout
 Disallow: /cart
 Disallow: /account
+Disallow: /user
+Disallow: /login
+Disallow: /register
+Disallow: /orders
+Disallow: /wishlist
+Disallow: /styleguide
 Disallow: /api/
+Disallow: /unsubscribe
+Disallow: /reset-password
+Disallow: /*?*sort=
+Disallow: /*?*filter=
+Disallow: /*?*page=
+
+User-agent: Bingbot
+Allow: /
+Allow: /store
+Allow: /category/
+Allow: /services
+Allow: /blog
+Allow: /contact
+Allow: /shipping-returns
+Allow: /privacy
+Allow: /terms
+Disallow: /admin
+Disallow: /admin/
+Disallow: /checkout
+Disallow: /cart
+Disallow: /account
+Disallow: /user
+Disallow: /login
+Disallow: /register
+Disallow: /orders
+Disallow: /wishlist
+Disallow: /styleguide
+Disallow: /api/
+Disallow: /unsubscribe
+Disallow: /reset-password
+Disallow: /*?*sort=
+Disallow: /*?*filter=
+Disallow: /*?*page=
+
+# ChatGPT Search Crawler (allowed for public product & category discovery)
+User-agent: OAI-SearchBot
+Allow: /
+Allow: /store
+Allow: /category/
+Allow: /services
+Allow: /blog
+Allow: /contact
+Allow: /shipping-returns
+Allow: /privacy
+Allow: /terms
+Disallow: /admin
+Disallow: /admin/
+Disallow: /checkout
+Disallow: /cart
+Disallow: /account
+Disallow: /user
+Disallow: /login
+Disallow: /register
+Disallow: /orders
+Disallow: /wishlist
+Disallow: /styleguide
+Disallow: /api/
+Disallow: /unsubscribe
+Disallow: /reset-password
+Disallow: /*?*sort=
+Disallow: /*?*filter=
+Disallow: /*?*page=
+
+# Keep AI model training crawler permissions separate from OAI-SearchBot search visibility
+User-agent: GPTBot
+Disallow: /
+
+User-agent: *
+Allow: /
+Allow: /store
+Allow: /category/
+Allow: /services
+Allow: /blog
+Allow: /contact
+Allow: /shipping-returns
+Allow: /privacy
+Allow: /terms
+Disallow: /admin
+Disallow: /admin/
+Disallow: /checkout
+Disallow: /cart
+Disallow: /account
+Disallow: /user
+Disallow: /login
+Disallow: /register
+Disallow: /orders
+Disallow: /wishlist
+Disallow: /styleguide
+Disallow: /api/
+Disallow: /unsubscribe
+Disallow: /reset-password
+Disallow: /*?*sort=
+Disallow: /*?*filter=
+Disallow: /*?*page=
 
 Sitemap: https://ropenix.co.ke/sitemap.xml
 `;
@@ -18210,61 +18825,49 @@ function escapeAttr(str) {
     }
   });
 }
-function buildProductMerchantSchemas(product, canonicalUrl, prodImg, cleanDesc, baseUrl) {
-  const prodName = product.title || product.name || "Curated Product";
+function buildProductMerchantSchemas(product, canonicalUrl, prodImgs, cleanDesc, baseUrl) {
+  const prodName = String(product.title || product.name || "Product");
+  const isAvailable = product.type === "digital" || product.type === "service" || (product.stock === null || product.stock === void 0 || Number(product.stock) > 0) && product.status === "Active";
   const productSchema = {
     "@context": "https://schema.org",
     "@type": "Product",
     productID: String(product.id),
     name: prodName,
-    image: [prodImg],
+    image: prodImgs,
     description: cleanDesc,
-    sku: product.sku || `ROP-${product.id}`,
-    mpn: product.sku || `ROP-${product.id}`,
-    brand: {
-      "@type": "Brand",
-      name: product.brand || "Ropenix Collections"
-    },
+    url: canonicalUrl,
     offers: {
       "@type": "Offer",
       url: canonicalUrl,
       priceCurrency: product.currency || "KES",
-      price: product.price || 0,
-      priceValidUntil: "2028-12-31",
+      price: Number(product.price || 0),
       itemCondition: "https://schema.org/NewCondition",
-      availability: product.stock === null || product.stock > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
+      availability: isAvailable ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
       seller: {
         "@type": "Organization",
         name: "Ropenix Collections",
         url: baseUrl
-      },
-      shippingDetails: {
-        "@type": "OfferShippingDetails",
-        shippingRate: {
-          "@type": "MonetaryAmount",
-          value: "0",
-          currency: "KES"
-        },
-        shippingDestination: {
-          "@type": "DefinedRegion",
-          addressCountry: "KE"
-        },
-        deliveryTime: {
-          "@type": "ShippingDeliveryTime",
-          handlingTime: { "@type": "QuantitativeValue", minValue: 0, maxValue: 2, unitCode: "DAY" },
-          transitTime: { "@type": "QuantitativeValue", minValue: 1, maxValue: 5, unitCode: "DAY" }
-        }
-      },
-      hasMerchantReturnPolicy: {
-        "@type": "MerchantReturnPolicy",
-        applicableCountry: "KE",
-        returnPolicyCategory: "https://schema.org/MerchantReturnFiniteReturnWindow",
-        merchantReturnDays: 7,
-        returnMethod: "https://schema.org/ReturnByMail",
-        returnFees: "https://schema.org/FreeReturn"
       }
     }
   };
+  if (product.sku && String(product.sku).trim()) {
+    productSchema.sku = String(product.sku).trim();
+    productSchema.mpn = String(product.sku).trim();
+  }
+  if (product.gtin || product.barcode) {
+    productSchema.gtin = String(product.gtin || product.barcode).trim();
+  }
+  if (product.model || product.modelNumber) {
+    productSchema.model = String(product.model || product.modelNumber).trim();
+  }
+  if (product.brand && String(product.brand).trim()) {
+    const bName = String(product.brand).trim();
+    productSchema.brand = { "@type": "Brand", name: bName };
+    productSchema.manufacturer = { "@type": "Organization", name: bName };
+  }
+  if (product.saleEndAt || product.saleEndDate) {
+    productSchema.offers.priceValidUntil = String(product.saleEndAt || product.saleEndDate).slice(0, 10);
+  }
   if (Number(product.rating) > 0 && Number(product.reviewsCount) > 0) {
     productSchema.aggregateRating = {
       "@type": "AggregateRating",
@@ -18311,6 +18914,7 @@ async function resolveSeoMetadata(req) {
   const baseUrl = `https://${host.includes("localhost") || host.includes("127.0.0.1") ? "ropenix.co.ke" : host}`;
   const path5 = req.path.toLowerCase().replace(/\/+$/, "") || "/";
   const defaultImage = `${baseUrl}/og-image.png`;
+  const hasFacetedQuery = Boolean(req.query.sort || req.query.filter || req.query.minPrice || req.query.maxPrice || req.query.page && Number(req.query.page) > 1);
   const storeSlugMatch = path5.match(/^\/store\/([^/]+)$/);
   const prodParamRaw = req.query.product || req.query.productId || (storeSlugMatch ? decodeURIComponent(storeSlugMatch[1]) : "");
   if (prodParamRaw) {
@@ -18322,37 +18926,44 @@ async function resolveSeoMetadata(req) {
       (p) => String(p.id).toLowerCase() === prodParamLower || p.slug && String(p.slug).toLowerCase() === prodParamLower || p.sku && String(p.sku).toLowerCase() === prodParamLower
     );
     if (product) {
-      const prodName = String(product.title || product.name || "Curated Product");
-      const cleanDesc = String(product.description || product.shortDescription || "").replace(/<[^>]*>?/gm, "").replace(/\s+/g, " ").trim().slice(0, 160) || `Shop ${prodName} on Ropenix Collections. Curated luxury fashion, tailoring, and essentials with fast delivery across Kenya.`;
-      const rawImg = String(product.imageUrl || product.image_url || product.image || product.galleryImages && product.galleryImages[0] || product.images && product.images[0] || defaultImage);
-      const prodImg = rawImg && !rawImg.startsWith("http") ? `${baseUrl}${rawImg.startsWith("/") ? "" : "/"}${rawImg}` : rawImg;
+      const prodName = String(product.title || product.name || "Product");
+      const priceNum = Number(product.price || 0);
+      const priceStr = priceNum > 0 ? `KSh ${priceNum.toLocaleString("en-KE")}` : "Best Price in KES";
+      const cleanDesc = String(product.description || product.shortDescription || "").replace(/<[^>]*>?/gm, " ").replace(/\s+/g, " ").trim().slice(0, 160) || `Buy ${prodName} in Kenya for ${priceStr}. Shop on Ropenix Collections with M-Pesa, card checkout, and delivery across Nairobi & Kenya.`;
+      const rawImgs = [
+        product.imageUrl || product.image_url || product.image,
+        ...Array.isArray(product.images) ? product.images : []
+      ].filter((u) => typeof u === "string" && Boolean(u.trim()) && !u.startsWith("data:")).map((u) => u.startsWith("http") ? u : `${baseUrl}${u.startsWith("/") ? "" : "/"}${u}`);
+      const prodImgs = Array.from(new Set(rawImgs.length > 0 ? rawImgs : [defaultImage]));
       const canonicalUrl = `${baseUrl}/store?product=${encodeURIComponent(String(product.id))}`;
-      const ogImageUrl = `${baseUrl}/og-images/products/${encodeURIComponent(String(product.id))}.png?name=${encodeURIComponent(prodName)}&image=${encodeURIComponent(prodImg)}&price=${Number(product.price || 0)}&currency=${encodeURIComponent(String(product.currency || "KES"))}&v=${encodeURIComponent(String(product.updated_at || product.price || ""))}`;
+      const ogImageUrl = `${baseUrl}/og-images/products/${encodeURIComponent(String(product.id))}.png?name=${encodeURIComponent(prodName)}&image=${encodeURIComponent(prodImgs[0])}&price=${priceNum}&currency=${encodeURIComponent(String(product.currency || "KES"))}&v=${encodeURIComponent(String(product.updated_at || priceNum || ""))}`;
+      const isAvailable = product.type === "digital" || product.type === "service" || (product.stock === null || product.stock === void 0 || Number(product.stock) > 0) && product.status === "Active";
+      const ssrBody2 = await renderSsrBodyForRoute({ path: "/store", product });
       return {
-        title: `${prodName} | Ropenix Collections`,
+        title: `Buy ${prodName} in Kenya | ${priceStr} | Ropenix Collections`,
         description: cleanDesc,
         canonical: canonicalUrl,
         image: ogImageUrl,
         ogType: "product",
-        schema: buildProductMerchantSchemas(product, canonicalUrl, prodImg, cleanDesc, baseUrl),
+        schema: buildProductMerchantSchemas(product, canonicalUrl, prodImgs, cleanDesc, baseUrl),
+        ssrBody: ssrBody2,
         productMeta: {
           retailerItemId: String(product.id),
-          priceAmount: Number(product.price || 0).toFixed(2),
+          priceAmount: priceNum.toFixed(2),
           priceCurrency: String(product.currency || "KES"),
-          availability: product.stock === null || Number(product.stock) > 0 ? "in stock" : "out of stock",
+          availability: isAvailable ? "in stock" : "out of stock",
           condition: "new",
-          brand: String(product.brand || "Ropenix Collections")
+          brand: product.brand ? String(product.brand) : void 0
         }
       };
-    } else {
-      return {
-        title: "Product Not Found | Ropenix Collections",
-        description: "The requested product is no longer available in the Ropenix Collections catalog.",
-        canonical: `${baseUrl}/store`,
-        image: defaultImage,
-        notFound: true
-      };
     }
+    return {
+      title: "Product Not Found | Ropenix Collections",
+      description: "The requested product is no longer available in the Ropenix Collections catalog.",
+      canonical: `${baseUrl}/store`,
+      image: defaultImage,
+      notFound: true
+    };
   }
   const noindexPrefixes = [
     "/admin",
@@ -18377,73 +18988,117 @@ async function resolveSeoMetadata(req) {
       noindex: true
     };
   }
+  if (path5 === "/store" && req.query.brand) {
+    const brandName = String(req.query.brand).trim();
+    const canonical = `${baseUrl}/store?brand=${encodeURIComponent(brandName)}`;
+    const ssrBody2 = await renderSsrBodyForRoute({ path: "/store", brand: brandName });
+    return {
+      title: `Buy ${brandName} Products in Kenya | ${brandName} Prices | Ropenix Collections`,
+      description: `Shop authentic ${brandName} products in Kenya priced in KES on Ropenix Collections. Fast Nairobi & nationwide delivery with M-Pesa and card checkout.`,
+      canonical,
+      image: defaultImage,
+      noindex: hasFacetedQuery,
+      ssrBody: ssrBody2,
+      schema: {
+        "@context": "https://schema.org",
+        "@type": "CollectionPage",
+        name: `${brandName} Products in Kenya`,
+        url: canonical
+      }
+    };
+  }
   const categorySlugMatch = path5.match(/^\/category\/([^/]+)$/);
   const rawCategory = req.query.category || (categorySlugMatch ? decodeURIComponent(categorySlugMatch[1]).replace(/-/g, " ") : "");
   if ((path5 === "/store" || Boolean(categorySlugMatch)) && rawCategory) {
     const cat = String(rawCategory).trim();
     const categorySlug = cat.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 100);
     const ogImageUrl = `${baseUrl}/og-images/categories/${categorySlug}.png?name=${encodeURIComponent(cat)}`;
+    const canonical = `${baseUrl}/store?category=${encodeURIComponent(cat)}`;
+    const ssrBody2 = await renderSsrBodyForRoute({ path: "/store", category: cat });
     return {
-      title: `${cat} Collection | Ropenix Collections`,
-      description: `Shop our curated ${cat} collection on Ropenix Collections. Authentic craftsmanship and reliable delivery across Kenya.`,
-      canonical: `${baseUrl}/store?category=${encodeURIComponent(cat)}`,
-      image: ogImageUrl
+      title: `${cat} in Kenya | Shop ${cat} Online (KES) | Ropenix Collections`,
+      description: `Shop ${cat} online in Kenya at Ropenix Collections. Compare prices in KES and enjoy M-Pesa checkout with courier delivery across Nairobi and Kenya.`,
+      canonical,
+      image: ogImageUrl,
+      noindex: hasFacetedQuery,
+      ssrBody: ssrBody2
     };
   }
+  const ssrBody = await renderSsrBodyForRoute({ path: path5 });
   switch (path5) {
     case "/store":
-    case "/products":
-    case "/shop":
-    case "/catalog":
       return {
-        title: "Store & Curated Collections | Ropenix Collections",
-        description: "Browse the Ropenix Collections catalog: luxury fashion, bespoke tailoring, footwear, beauty, accessories, and everyday essentials in Kenya.",
+        title: "Store & Online Catalog in Kenya (KES) | Ropenix Collections",
+        description: "Shop electronics, computer monitors, fashion, bespoke tailoring, beauty, and digital assets in Kenyan Shillings (KES) with delivery across Kenya.",
         canonical: `${baseUrl}/store`,
-        image: defaultImage
+        image: defaultImage,
+        noindex: hasFacetedQuery,
+        ssrBody
       };
     case "/services":
       return {
-        title: "Bespoke Tailoring & Artisan Services | Ropenix Collections",
-        description: "Experience bespoke tailoring, custom garment creation, precision measurement fittings, and styling consultations in Nairobi.",
+        title: "Bespoke Tailoring & Custom Garment Services Kenya | Ropenix Collections",
+        description: "Commission custom tailored garments in Nairobi with precision measurements, fabric curation, and consultation via Ropenix Collections.",
         canonical: `${baseUrl}/services`,
-        image: defaultImage
+        image: defaultImage,
+        ssrBody
       };
     case "/blog":
-    case "/blogs":
       return {
-        title: "Style Journal, Tailoring Care & Fashion Guides | Ropenix Collections",
-        description: "Read sartorial insights, bespoke garment care guides, luxury styling advice, and modern African textile heritage.",
+        title: "Buying Guides & Journal for Kenya | Ropenix Collections",
+        description: "Read electronics, 4K monitor, laptop, workspace, and fashion buying guides tailored for shoppers in Kenya.",
         canonical: `${baseUrl}/blog`,
-        image: defaultImage
+        image: defaultImage,
+        ssrBody
       };
     case "/track":
       return {
         title: "Real-Time Order Tracking & Courier Transit | Ropenix Collections",
-        description: "Track your Ropenix orders with live dispatch updates, courier checkpoints, and estimated delivery times.",
+        description: "Track your Ropenix Kenya orders with live dispatch updates and courier checkpoints.",
         canonical: `${baseUrl}/track`,
-        image: defaultImage
+        image: defaultImage,
+        noindex: true,
+        ssrBody
       };
     case "/contact":
-    case "/about":
       return {
-        title: "Contact Us & VIP Customer Concierge | Ropenix Collections",
-        description: "Get in touch with Ropenix concierge for support, bespoke tailoring appointments, and partnership inquiries.",
+        title: "About & Contact Ropenix Collections Kenya",
+        description: "Contact Ropenix Collections in Nairobi, Kenya for customer support, product inquiries, bulk orders, and bespoke services.",
         canonical: `${baseUrl}/contact`,
-        image: defaultImage
+        image: defaultImage,
+        ssrBody
+      };
+    case "/shipping-returns":
+      return {
+        title: "Delivery, Returns & Warranty Policy | Ropenix Collections Kenya",
+        description: "Read Ropenix Collections shipping, Nairobi & nationwide Kenya courier delivery, return eligibility, and warranty policy.",
+        canonical: `${baseUrl}/shipping-returns`,
+        image: defaultImage,
+        ssrBody
       };
     case "/privacy":
       return {
-        title: "Privacy Policy & Customer Security | Ropenix Collections",
-        description: "Learn how Ropenix Collections protects your personal data, transaction security, and customer privacy.",
+        title: "Privacy Policy & Cookie Controls | Ropenix Collections",
+        description: "Learn how Ropenix Collections protects customer information, consent preferences, and transaction security.",
         canonical: `${baseUrl}/privacy`,
-        image: defaultImage
+        image: defaultImage,
+        ssrBody
+      };
+    case "/terms":
+      return {
+        title: "Terms & Conditions | Ropenix Collections Kenya",
+        description: "Read the Terms & Conditions governing KES pricing, orders, M-Pesa/card payments, delivery, and returns on Ropenix Collections.",
+        canonical: `${baseUrl}/terms`,
+        image: defaultImage,
+        ssrBody
       };
     default:
       return {
-        title: "Ropenix Collections | Curated Luxury eCommerce & Bespoke Tailoring in Kenya",
-        description: "Discover everyday favourites chosen just for you at Ropenix Collections. Luxury fashion, bespoke tailoring, beauty, and lifestyle essentials with fast Kenya delivery.",
+        title: "Ropenix Collections | Online Shopping Store in Kenya (KES)",
+        description: "Discover electronics, 4K monitors, curated fashion, bespoke tailoring, and everyday essentials in Kenya priced in KES with fast delivery.",
         canonical: `${baseUrl}/`,
-        image: defaultImage
+        image: defaultImage,
+        ssrBody
       };
   }
 }
@@ -18506,18 +19161,42 @@ async function renderHtmlWithSeo(rawHtml, req) {
     html = html.replace(/(<meta\s+name=["']twitter:description["']\s+content=)[^>]*>/i, `<meta name="twitter:description" content="${escapeAttr(meta.description)}" />`);
     html = html.replace(/(<meta\s+name=["']twitter:url["']\s+content=)[^>]*>/i, `<meta name="twitter:url" content="${escapeAttr(meta.canonical)}" />`);
     html = html.replace(/(<meta\s+name=["']twitter:image["']\s+content=)[^>]*>/i, `<meta name="twitter:image" content="${escapeAttr(meta.image)}" />`);
+    const verifications = [];
     const metaDomainToken = (process.env.META_DOMAIN_VERIFICATION || process.env.VITE_META_DOMAIN_VERIFICATION || "").trim();
     if (metaDomainToken && !html.includes("facebook-domain-verification")) {
-      html = html.replace(
-        /<head>/i,
-        `<head>
-  <meta name="facebook-domain-verification" content="${escapeAttr(metaDomainToken)}" />`
-      );
+      verifications.push(`  <meta name="facebook-domain-verification" content="${escapeAttr(metaDomainToken)}" />`);
+    }
+    const googleVerifyToken = (process.env.GOOGLE_SITE_VERIFICATION || "").trim();
+    if (googleVerifyToken && !html.includes("google-site-verification")) {
+      verifications.push(`  <meta name="google-site-verification" content="${escapeAttr(googleVerifyToken)}" />`);
+    }
+    const bingVerifyToken = (process.env.BING_SITE_VERIFICATION || process.env.MSVALIDATE_01 || "").trim();
+    if (bingVerifyToken && !html.includes("msvalidate.01")) {
+      verifications.push(`  <meta name="msvalidate.01" content="${escapeAttr(bingVerifyToken)}" />`);
+    }
+    if (verifications.length > 0) {
+      html = html.replace(/<head>/i, `<head>
+${verifications.join("\n")}`);
+    }
+    try {
+      const activePixelId = await getMetaPixelId();
+      if (activePixelId && /^\d{8,24}$/.test(activePixelId) && activePixelId !== "1146121417764208") {
+        html = html.replace(/1146121417764208/g, activePixelId);
+      }
+      if (activePixelId) {
+        html = html.replace(
+          /<\/head>/i,
+          `  <script>window.__activeMetaPixelId = ${JSON.stringify(activePixelId)};</script>
+</head>`
+        );
+      }
+    } catch {
     }
     if (meta.noindex) {
-      html = html.replace(/(<meta\s+name=["']robots["']\s+content=)[^>]*>/i, `<meta name="robots" content="noindex, nofollow" />`);
-      html = html.replace(/(<meta\s+name=["']googlebot["']\s+content=)[^>]*>/i, `<meta name="googlebot" content="noindex, nofollow" />`);
-      html = html.replace(/(<meta\s+name=["']bingbot["']\s+content=)[^>]*>/i, `<meta name="bingbot" content="noindex, nofollow" />`);
+      const directive = req.query.page || req.query.sort || req.query.filter ? "noindex, follow" : "noindex, nofollow";
+      html = html.replace(/(<meta\s+name=["']robots["']\s+content=)[^>]*>/i, `<meta name="robots" content="${directive}" />`);
+      html = html.replace(/(<meta\s+name=["']googlebot["']\s+content=)[^>]*>/i, `<meta name="googlebot" content="${directive}" />`);
+      html = html.replace(/(<meta\s+name=["']bingbot["']\s+content=)[^>]*>/i, `<meta name="bingbot" content="${directive}" />`);
     }
     if (meta.productMeta) {
       const pm = meta.productMeta;
@@ -18527,7 +19206,7 @@ async function renderHtmlWithSeo(rawHtml, req) {
         `  <meta property="product:price:currency" content="${escapeAttr(pm.priceCurrency)}" />`,
         `  <meta property="product:availability" content="${escapeAttr(pm.availability)}" />`,
         `  <meta property="product:condition" content="${escapeAttr(pm.condition)}" />`,
-        `  <meta property="product:brand" content="${escapeAttr(pm.brand)}" />`
+        ...pm.brand ? [`  <meta property="product:brand" content="${escapeAttr(pm.brand)}" />`] : []
       ].join("\n");
       html = html.replace(/<\/head>/i, `
 ${productMetaTags}
@@ -18535,41 +19214,15 @@ ${productMetaTags}
     }
     if (meta.schema) {
       const schemaScript = `
-  <!-- Googlebot Structured Data (Auto-Injected) -->
+  <!-- Search Engine Structured Data (Auto-Injected) -->
   <script type="application/ld+json">
 ${JSON.stringify(meta.schema, null, 2)}
   </script>
 `;
       html = html.replace(/<\/head>/i, `${schemaScript}</head>`);
     }
-    if (!meta.noindex) {
-      try {
-        const cats = await getCachedCategories();
-        const navHtml = buildNavSnapshot(cats);
-        html = html.replace(
-          /(<div\s+id=["']root["'][^>]*>)/i,
-          `$1${navHtml}`
-        );
-      } catch {
-      }
-    }
-    if (!meta.noindex) {
-      const reqPath = req.path.toLowerCase().replace(/\/+$/, "") || "/";
-      let snippetPage = null;
-      if (reqPath === "/" || reqPath === "" || reqPath === "/home") snippetPage = "home";
-      else if (reqPath === "/store" || reqPath === "/products" || reqPath === "/shop") snippetPage = "store";
-      if (snippetPage && !req.query.product && !req.query.category) {
-        try {
-          const snippet = await getProductSnippet(snippetPage);
-          if (snippet) {
-            html = html.replace(
-              /(<div\s+id=["']root["'][^>]*>)/i,
-              `$1${snippet}`
-            );
-          }
-        } catch {
-        }
-      }
+    if (meta.ssrBody && html.includes('<div id="root"></div>')) {
+      html = html.replace('<div id="root"></div>', `<div id="root">${meta.ssrBody}</div>`);
     }
     return { html, status: 200 };
   } catch {
@@ -19027,19 +19680,12 @@ app.get(["/health", "/api/health"], async (_req, res) => {
 });
 app.use(import_express24.default.json({ limit: "50mb" }));
 app.use(import_express24.default.urlencoded({ limit: "50mb", extended: true }));
-var uploadsStaticDir = (() => {
-  const envPath = process.env.UPLOADS_DIR;
-  if (envPath && import_path4.default.isAbsolute(envPath)) {
-    console.log("[Image Server] Using persistent uploads directory from env:", envPath);
-    return envPath;
-  }
-  const defaultPath = import_path4.default.resolve(process.cwd(), "public", "uploads");
-  console.log("[Image Server] Using default uploads directory:", defaultPath);
-  return defaultPath;
-})();
+var uploadsStaticDir = ensureUploadsDir();
+var secondaryUploadDirs = getSecondaryUploadsDirs();
+console.log("[Image Server] Active uploads directory:", uploadsStaticDir);
 var uploadsCacheDir = (() => {
   const envPath = process.env.UPLOADS_CACHE_DIR;
-  if (envPath) {
+  if (envPath && !envPath.includes("/home/cpaneluser/")) {
     console.log("[Image Server] Using cache directory from env:", envPath);
     return envPath;
   }
@@ -19071,17 +19717,27 @@ app.get("/uploads/:filename", async (req, res, next) => {
     return next();
   }
   const parsed = import_path4.default.parse(filename);
+  const searchDirs = [uploadsStaticDir, ...secondaryUploadDirs];
   let origPath = import_path4.default.join(uploadsStaticDir, filename);
   if (!import_fs4.default.existsSync(origPath)) {
     const altExts = [".webp", ".jpg", ".jpeg", ".png"];
     let foundAlt = false;
-    for (const ext of altExts) {
-      const altCandidate = import_path4.default.join(uploadsStaticDir, `${parsed.name}${ext}`);
-      if (import_fs4.default.existsSync(altCandidate)) {
-        origPath = altCandidate;
+    for (const dir of searchDirs) {
+      const exactCandidate = import_path4.default.join(dir, filename);
+      if (import_fs4.default.existsSync(exactCandidate)) {
+        origPath = exactCandidate;
         foundAlt = true;
         break;
       }
+      for (const ext of altExts) {
+        const altCandidate = import_path4.default.join(dir, `${parsed.name}${ext}`);
+        if (import_fs4.default.existsSync(altCandidate)) {
+          origPath = altCandidate;
+          foundAlt = true;
+          break;
+        }
+      }
+      if (foundAlt) break;
     }
     if (!foundAlt) {
       return next();
@@ -19149,6 +19805,9 @@ app.get("/uploads/:filename", async (req, res, next) => {
   }
 });
 app.use("/uploads", import_express24.default.static(uploadsStaticDir, { maxAge: "365d", immutable: true }));
+for (const fallbackDir of secondaryUploadDirs) {
+  app.use("/uploads", import_express24.default.static(fallbackDir, { maxAge: "365d", immutable: true }));
+}
 app.use("/auth", auth_default);
 app.use("/api/auth", auth_default);
 app.use("/api/users", users_default);
@@ -19195,6 +19854,17 @@ app.get("/meta-catalog.tsv", (req, res, next) => {
 });
 app.use("/", sitemap_default);
 app.use("/og-images", og_images_default);
+app.get(["/products", "/shop", "/catalog"], (req, res) => {
+  const qs = req.originalUrl.includes("?") ? req.originalUrl.slice(req.originalUrl.indexOf("?")) : "";
+  res.redirect(301, `/store${qs}`);
+});
+app.get("/about", (_req, res) => {
+  res.redirect(301, "/contact");
+});
+app.get("/blogs", (req, res) => {
+  const qs = req.originalUrl.includes("?") ? req.originalUrl.slice(req.originalUrl.indexOf("?")) : "";
+  res.redirect(301, `/blog${qs}`);
+});
 app.use("/", seo_default);
 app.use(errorHandler);
 async function startServer() {
@@ -19206,7 +19876,7 @@ async function startServer() {
     await ensureDefaultCustomers().catch((err) => console.warn("[MySQL] Default customer seed notice:", err));
     await ensureDefaultProducts().catch((err) => console.warn("[MySQL] Default product seed notice:", err));
     await ensureDefaultHeroBanners().catch((err) => console.warn("[MySQL] Default hero banners seed notice:", err));
-    await loadProductsCache(true);
+    await loadProductsCache();
   } catch (err) {
     console.error("[MySQL Startup] Error initializing MySQL database:", err);
   }
@@ -19406,7 +20076,7 @@ var server_default2 = server_default;
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
+ *
  * Image Storage & Optimization Service
  * Offloads base64 image data URIs to local disk in public/uploads/ as optimized WebP files
  * and ensures database records store lightweight static URLs rather than multi-megabyte payloads.
@@ -19535,11 +20205,19 @@ var server_default2 = server_default;
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
+ *
  * Dynamic XML Sitemap Generator
- * Conforms strictly to sitemaps.org protocol & Google Search Console specifications.
+ * Conforms strictly to sitemaps.org protocol, Google Search Console & Bing Webmaster specifications.
  * Queries MySQL directly, extracts absolute image metadata, parses real updated_at timestamps,
- * and maintains a 1-hour in-memory cache to preserve database resources.
+ * includes indexable Product, Category, Brand & Policy pages, and excludes private/checkout paths.
+ */
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Semantic SSR HTML Renderer for Search Engines & AI Answer Engines (Googlebot, Bingbot, OAI-SearchBot)
+ * Injects real, visible, structured HTML inside <div id="root"> matching the exact URL requested.
+ * React 19 cleanly replaces #root on client hydration without affecting interactivity or design.
  */
 /**
  * @license

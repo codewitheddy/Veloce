@@ -52,7 +52,7 @@ interface LandingHomeProps {
   onProductClick: (product: Product) => void;
   onSelectCategory?: (category: string, subcategory?: string) => void;
   onSelectSale?: () => void;
-  onTriggerEmailToast?: (mockOrder: Order, status: string) => void;
+  onTriggerEmailToast?: (...args: any[]) => void;
   onTriggerCustomEmail?: (subject: string, body: string, status?: string) => void;
   onAddToCart?: (product: Product, quantity: number, vars: Record<string, string>) => void;
   cart?: CartItem[];
@@ -206,9 +206,9 @@ export default function LandingHome({
   const categoryCollections = useMemo(() => {
     const map = new Map<string, { name: string; count: number; image: string }>();
 
-    // 1. Pre-populate map with active configured categories from store
+    // 1. Pre-populate map with active configured PARENT categories only (no subcategories)
     categories.forEach((cat) => {
-      if (cat.name && cat.status !== 'Inactive') {
+      if (cat.name && cat.status !== 'Inactive' && !cat.parentId) {
         const catName = cat.name.trim();
         const catImg = cat.imageUrl || (cat as any).image || '';
         map.set(catName.toLowerCase(), {
@@ -219,11 +219,21 @@ export default function LandingHome({
       }
     });
 
+    // Build a set of parent category names (lowercase) so product-derived entries
+    // don't re-introduce subcategories that weren't in the parent list
+    const parentNames = new Set(
+      categories
+        .filter((c) => !c.parentId && c.status !== 'Inactive')
+        .map((c) => c.name.trim().toLowerCase())
+    );
+
     // 2. Count active products in each category & capture sample images if category image is unassigned
     activeProducts.forEach((p) => {
       const cat = (p.category || 'Collection').trim();
       if (!cat) return;
       const lower = cat.toLowerCase();
+      // Only include this product's category if it is a parent category
+      if (map.size > 0 && !parentNames.has(lower)) return;
       const existing = map.get(lower);
       const img = p.imageUrl || p.images?.[0] || '';
       if (!existing) {

@@ -352,20 +352,30 @@ export const mapBackendProductToFrontend = (item: any): any => {
     brand: item.brand || '',
     countryOfOrigin: item.country_of_origin || item.countryOfOrigin || '',
     country_of_origin: item.country_of_origin || item.countryOfOrigin || '',
-    tags: Array.isArray(item.tags) 
-      ? item.tags 
-      : (typeof item.tags === 'string' && item.tags ? item.tags.split(',').map((t: string) => t.trim()) : ['Catalog']),
+    tags: (() => {
+      if (Array.isArray(item.tags)) {
+        return item.tags.map((t: any) => String(t ?? '').trim()).filter(Boolean);
+      }
+      if (typeof item.tags === 'string' && item.tags.trim()) {
+        const trimmed = item.tags.trim();
+        if (trimmed.startsWith('[')) {
+          return parseJsonArray(trimmed).map((t: any) => String(t ?? '').trim()).filter(Boolean);
+        }
+        return trimmed.split(',').map((t: string) => t.trim()).filter(Boolean);
+      }
+      return ['Catalog'];
+    })(),
     type: item.type || 'physical',
     imageUrl: primaryImg,
     images: parsedImages,
-    stock: item.stock !== undefined && item.stock !== null ? Number(item.stock) : 10,
+    stock: item.stock !== undefined && item.stock !== null ? (Number(item.stock) || 0) : 10,
     lowStockThreshold: item.low_stock_threshold || item.lowStockThreshold || 5,
-    rating: item.rating !== undefined && item.rating !== null ? Number(item.rating) : 0,
-    reviewsCount: Number(item.reviewsCount ?? (Array.isArray(item.reviews) ? item.reviews.length : 0)),
+    rating: item.rating !== undefined && item.rating !== null ? (Number(item.rating) || 0) : 0,
+    reviewsCount: Number(item.reviewsCount ?? (Array.isArray(item.reviews) ? item.reviews.length : 0)) || 0,
     reviews: Array.isArray(item.reviews) ? item.reviews : [],
     features: Array.isArray(item.features)
       ? item.features
-      : (typeof item.features === 'string' && item.features.startsWith('[')
+      : (typeof item.features === 'string' && item.features.trim().startsWith('[')
         ? parseJsonArray(item.features)
         : (typeof item.features === 'string' && item.features.trim() ? item.features.split('\n').map((s: string) => s.trim()).filter(Boolean) : [])),
     status: item.status || 'Active',
@@ -449,11 +459,35 @@ export const fetchProducts = async (params?: {
   onSale?: boolean | string;
   min_price?: number;
   max_price?: number;
+  all?: boolean | string;
+  page?: number;
+  limit?: number;
+  page_size?: number;
 }): Promise<any[]> => {
-  const response = await api.get('/products/', { params });
+  const effectiveParams: Record<string, any> = { ...(params || {}) };
+  if (
+    effectiveParams.all === undefined &&
+    effectiveParams.page === undefined &&
+    effectiveParams.limit === undefined &&
+    effectiveParams.page_size === undefined
+  ) {
+    effectiveParams.all = 'true';
+  }
+  const response = await api.get('/products/', { params: effectiveParams });
   const rawData = response.data;
   const items = Array.isArray(rawData) ? rawData : (rawData && Array.isArray(rawData.results) ? rawData.results : []);
-  return items.map(mapBackendProductToFrontend);
+  const mapped: any[] = [];
+  for (const item of items) {
+    try {
+      const normalized = mapBackendProductToFrontend(item);
+      if (normalized && normalized.id) {
+        mapped.push(normalized);
+      }
+    } catch (mapErr) {
+      console.warn('[fetchProducts] Skipping malformed product record:', item?.id, mapErr);
+    }
+  }
+  return mapped;
 };
 
 export const authService = {
@@ -669,6 +703,11 @@ export const productService = {
     status?: 'Active' | 'Inactive' | 'Draft' | 'Archived';
   }) => {
     const response = await api.post('/products/bulk_action/', payload);
+    return response.data;
+  },
+
+  bulkImportProducts: async (items: any[], mode: 'create_new' | 'update_existing' = 'create_new') => {
+    const response = await api.post('/products/bulk_import', { items, mode });
     return response.data;
   },
 };

@@ -67,7 +67,7 @@ export const buttonVariants = cva(
       variant: 'primary',
       size: 'md',
       shape: 'square',
-      fullWidth: false,
+      fullWidth: 'false',
     },
   }
 );
@@ -114,7 +114,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         disabled={isDisabled}
         aria-busy={loading || undefined}
         className={cn(
-          buttonVariants({ variant, size, shape, fullWidth }),
+          buttonVariants({ variant, size, shape, fullWidth: fullWidth ? 'true' : 'false' }),
           loading && 'cursor-wait opacity-80',
           className
         )}

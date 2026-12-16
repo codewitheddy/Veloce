@@ -190,10 +190,19 @@ interface BulkProductUploadModalProps {
   isOpen: boolean;
   onClose: () => void;
   onAddProduct: (newProduct: Product) => void;
+  onBulkImportProducts?: (
+    items: Partial<Product>[],
+    mode: 'create_new' | 'update_existing'
+  ) => Promise<{
+    created: Product[];
+    updated: Product[];
+    errors: Array<{ index: number; sku?: string; name?: string; error: string }>;
+  }>;
   products: Product[];
   onUpdateProductDetails?: (id: string, updatedFields: Partial<Product>) => void;
   availableCategories: string[];
   onAddCategory?: (category: string) => void;
+  onAddCategoriesBulk?: (categories: string[]) => void;
 }
 
 interface ParsedRow {
@@ -209,13 +218,15 @@ export default function BulkProductUploadModal({
   isOpen,
   onClose,
   onAddProduct,
+  onBulkImportProducts,
   products,
   onUpdateProductDetails,
   availableCategories,
-  onAddCategory
+  onAddCategory,
+  onAddCategoriesBulk
 }: BulkProductUploadModalProps) {
   const [dragActive, setDragActive] = useState<boolean>(false);
-  const [importMode, setImportMode] = useState<'create_new' | 'update_existing'>('update_existing');
+  const [importMode, setImportMode] = useState<'create_new' | 'update_existing'>('create_new');
   const [rawLines, setRawLines] = useState<string[][]>([]);
   const [columnMapping, setColumnMapping] = useState<Record<string, ProductAttributeKey>>({});
   const [activeStepTab, setActiveStepTab] = useState<'mapping' | 'categories' | 'preview'>('mapping');
@@ -518,8 +529,20 @@ export default function BulkProductUploadModal({
         parsedStatus = 'Draft';
       } else if (normStatus === 'archived') {
         parsedStatus = 'Archived';
-      } else if (rawStatus && normStatus !== 'active') {
+      } else if (normStatus === 'published' || normStatus === 'active') {
+        parsedStatus = 'Active';
+      } else if (rawStatus) {
         warnings.push(`Status "${rawStatus}" not recognized. Defaulting to "Active".`);
+      }
+
+      // Validate / Sanitize CSV Image URL so non-URL text doesn't corrupt product media
+      const trimmedImg = (rawImgUrl || '').trim();
+      const hasValidCsvImage = /^https?:\/\/.+/i.test(trimmedImg) || trimmedImg.startsWith('/');
+      const resolvedImageUrl = hasValidCsvImage
+        ? trimmedImg
+        : 'https://images.unsplash.com/photo-1586075010923-2dd4570fb338?auto=format&fit=crop&q=80&w=800';
+      if (trimmedImg && !hasValidCsvImage) {
+        warnings.push(`Invalid Image URL "${trimmedImg.slice(0, 40)}". Using default catalog image.`);
       }
 
       // Resolve category using smart mapping
@@ -550,8 +573,9 @@ export default function BulkProductUploadModal({
         stock: parsedStock,
         lowStockThreshold: parsedType === 'physical' ? parsedThreshold : undefined,
         category: resolvedCategory,
-        description: rawDesc || `High-quality design item for modern workflow configurations. Specially crafted for spatial ergonomics.`,
-        imageUrl: rawImgUrl || 'https://images.unsplash.com/photo-1586075010923-2dd4570fb338?auto=format&fit=crop&q=80&w=800',
+        description: rawDesc || `High-quality item for everyday utility.`,
+        imageUrl: resolvedImageUrl,
+        images: [resolvedImageUrl],
         tags: rawTags ? rawTags.split(',').map(t => t.trim()).filter(Boolean) : [resolvedCategory.toLowerCase() || 'workspace'],
         status: parsedStatus,
         rating: 0,
@@ -626,8 +650,8 @@ export default function BulkProductUploadModal({
     fileInputRef.current?.click();
   };
 
-  // Import products to main memory
-  const handleExecuteImport = () => {
+  // Import products atomically to backend & main state
+  const handleExecuteImport = async () => {
     const validRows = parsedRows.filter(r => r.isValid);
     if (validRows.length === 0) {
       alert("No valid products to import. Please check column mappings and resolve required validation errors.");
@@ -635,21 +659,62 @@ export default function BulkProductUploadModal({
     }
 
     setIsImporting(true);
-    
-    setTimeout(() => {
+    const uniqueNewCategories = new Set<string>();
+    validRows.forEach((row) => {
+      if (row.product.category) {
+        uniqueNewCategories.add(row.product.category);
+      }
+    });
+
+    if (onAddCategoriesBulk && uniqueNewCategories.size > 0) {
+      onAddCategoriesBulk(Array.from(uniqueNewCategories));
+    } else if (onAddCategory) {
+      uniqueNewCategories.forEach(cat => onAddCategory(cat));
+    }
+
+    try {
+      if (onBulkImportProducts) {
+        const result = await onBulkImportProducts(
+          validRows.map((r) => r.product),
+          importMode
+        );
+        const addedCount = result.created.length;
+        const updatedCount = result.updated.length;
+        const errCount = result.errors.length;
+
+        if (addedCount === 0 && updatedCount === 0 && errCount > 0) {
+          alert(`Bulk import failed: ${result.errors[0]?.error || 'Please verify your CSV rows and try again.'}`);
+          setIsImporting(false);
+          return;
+        }
+
+        let successString = '';
+        if (addedCount > 0 && updatedCount > 0) {
+          successString = `Bulk import complete! Saved ${addedCount} new products and updated ${updatedCount} existing items.`;
+        } else if (updatedCount > 0) {
+          successString = `Bulk import complete! Updated ${updatedCount} existing catalog items.`;
+        } else {
+          successString = `Bulk import complete! Saved ${addedCount} new products to database.`;
+        }
+        if (errCount > 0) {
+          successString += ` (${errCount} row(s) skipped due to validation errors.)`;
+        }
+        setSuccessMsg(successString);
+        setTimeout(() => {
+          setSuccessMsg('');
+          setRawLines([]);
+          setFileName('');
+          onClose();
+        }, 2500);
+        return;
+      }
+
+      // Fallback sequential path if parent didn't pass atomic onBulkImportProducts
       let addedCount = 0;
       let updatedCount = 0;
-      const uniqueNewCategories = new Set<string>();
-      const importedProducts: Product[] = [];
-
       validRows.forEach((row) => {
         const rowSku = row.product.sku;
         const existingProduct = rowSku ? products.find(p => p.sku && p.sku.toLowerCase() === rowSku.toLowerCase()) : null;
-
-        if (row.product.category) {
-          uniqueNewCategories.add(row.product.category);
-        }
-
         if (existingProduct && importMode === 'update_existing' && onUpdateProductDetails) {
           const updatedFields: Partial<Product> = {
             name: row.product.name,
@@ -663,59 +728,32 @@ export default function BulkProductUploadModal({
             category: row.product.category,
             description: row.product.description,
             imageUrl: row.product.imageUrl,
+            images: row.product.images,
             tags: row.product.tags,
             status: row.product.status,
+            stock: row.product.type === 'physical' ? row.product.stock : null,
+            lowStockThreshold: row.product.type === 'physical' ? row.product.lowStockThreshold : existingProduct.lowStockThreshold,
           };
-          if (row.product.type === 'physical') {
-            updatedFields.stock = row.product.stock;
-            updatedFields.lowStockThreshold = row.product.lowStockThreshold;
-          } else {
-            updatedFields.stock = null;
-          }
-          
           onUpdateProductDetails(existingProduct.id, updatedFields);
-          importedProducts.push({ ...existingProduct, ...updatedFields });
           updatedCount++;
         } else {
-          const newProduct = row.product as Product;
-          onAddProduct(newProduct);
-          importedProducts.push(newProduct);
+          onAddProduct(row.product as Product);
           addedCount++;
         }
       });
 
-      if (onAddCategory) {
-        uniqueNewCategories.forEach(cat => {
-          onAddCategory(cat);
-        });
-      }
-
-      // Broadcast products updated event
-      try {
-        const allProducts = [...products, ...importedProducts];
-        window.dispatchEvent(new CustomEvent('veloce_products_updated', { detail: allProducts }));
-      } catch (err) {
-        console.warn('Failed to broadcast updated products:', err);
-      }
-
-      setIsImporting(false);
-      let successString = '';
-      if (addedCount > 0 && updatedCount > 0) {
-        successString = `Bulk import complete! Successfully added ${addedCount} new products and updated ${updatedCount} existing items.`;
-      } else if (updatedCount > 0) {
-        successString = `Bulk import complete! Successfully updated ${updatedCount} existing catalog items.`;
-      } else {
-        successString = `Bulk import complete! Successfully registered ${addedCount} new products in catalog.`;
-      }
-      setSuccessMsg(successString);
-      
+      setSuccessMsg(`Bulk import complete! Registered ${addedCount} added, ${updatedCount} updated.`);
       setTimeout(() => {
         setSuccessMsg('');
         setRawLines([]);
         setFileName('');
         onClose();
-      }, 3000);
-    }, 1000);
+      }, 2500);
+    } catch (err: any) {
+      alert(`Bulk import failed: ${err?.response?.data?.error || err?.message || 'Unexpected server error.'}`);
+    } finally {
+      setIsImporting(false);
+    }
   };
 
   // Metrics calculation

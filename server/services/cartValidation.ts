@@ -173,7 +173,7 @@ export async function validateCart(
     clientTotal = cartItemsOrOptions.expectedTotal ?? cartItemsOrOptions.clientTotal ?? clientTotalParam;
   }
 
-  const allProducts = await loadProductsCache(true);
+  const allProducts = await loadProductsCache();
   const productMap = new Map<string, any>();
   for (const p of allProducts) {
     if (p.id) productMap.set(String(p.id).trim(), p);

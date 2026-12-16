@@ -19,7 +19,8 @@ import {
   SupplierLedgerEntry,
   SupplierStatement,
   SupplierDashboardMetrics,
-  SupplierReportData
+  SupplierReportData,
+  SupplierPaymentStatus
 } from '../types/supplier';
 
 dotenv.config();
@@ -69,6 +70,7 @@ export function normalizeImageUrl(url: string | null | undefined): string {
 }
 
 export function dedupeUrls(urls: (string | null | undefined)[]): string[] {
+  if (!Array.isArray(urls)) return [];
   const seen = new Set<string>();
   const result: string[] = [];
   for (const raw of urls) {
@@ -1138,18 +1140,45 @@ export async function updateMysqlUserPasswordById(userId: string, newPasswordHas
 // PRODUCTS CRUD
 // ============================================================================
 
+function safeJsonArray<T = any>(val: unknown, fallback: T[] = []): T[] {
+  if (Array.isArray(val)) return val as T[];
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return fallback;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) return parsed as T[];
+      if (parsed === null || parsed === undefined) return fallback;
+    } catch {
+      // Fallback for comma-separated plain strings when appropriate
+    }
+  }
+  return fallback;
+}
+
+function safeJsonObject<T extends Record<string, any> = Record<string, any>>(val: unknown, fallback: T = {} as T): T {
+  if (val && typeof val === 'object' && !Array.isArray(val)) return val as T;
+  if (typeof val === 'string' && val.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(val);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as T;
+    } catch {}
+  }
+  return fallback;
+}
+
 function parseProductRow(row: any): any {
   if (!row) return null;
   const rowCategory = String(row.category || '').toLowerCase();
   const rowName = String(row.name || '').toLowerCase();
   const isFood = rowCategory.includes('food') || rowCategory.includes('beverage') || rowCategory.includes('drink') || rowCategory.includes('snack') || rowCategory.includes('grocery') || rowName.includes('pepero');
 
-  const parsedVariations = typeof row.variations === 'string' ? safeJsonParse(row.variations, []) : row.variations || [];
-  let parsedOptions = typeof row.options === 'string' ? safeJsonParse(row.options, []) : row.options || [];
-  const parsedMatrix = typeof row.variant_matrix === 'string' ? safeJsonParse(row.variant_matrix, []) : row.variantMatrix || row.variant_matrix || [];
-  const parsedColorImages = typeof row.color_images === 'string' ? safeJsonParse(row.color_images, {}) : row.colorImages || row.color_images || {};
-  let parsedAvailableSizes = typeof row.available_sizes === 'string' ? safeJsonParse(row.available_sizes, []) : row.availableSizes || row.available_sizes || [];
-  let parsedColorOptions = typeof row.color_options === 'string' ? safeJsonParse(row.color_options, []) : row.colorOptions || row.color_options || [];
+  const parsedVariations = safeJsonArray(row.variations, []);
+  let parsedOptions = safeJsonArray(row.options, []);
+  const parsedMatrix = safeJsonArray(row.variant_matrix ?? row.variantMatrix, []);
+  const parsedColorImages = safeJsonObject(row.color_images ?? row.colorImages, {});
+  let parsedAvailableSizes = safeJsonArray(row.available_sizes ?? row.availableSizes, []);
+  let parsedColorOptions = safeJsonArray(row.color_options ?? row.colorOptions, []);
 
   if (isFood) {
     parsedAvailableSizes = [];
@@ -1287,12 +1316,27 @@ function parseProductRow(row: any): any {
     agreed_cost_price: row.agreedCostPrice !== null && row.agreedCostPrice !== undefined ? Number(row.agreedCostPrice) : (row.costPrice !== null && row.costPrice !== undefined ? Number(row.costPrice) : undefined),
     leadTimeDays: Number(row.leadTimeDays || row.lead_time_days || 3),
     lead_time_days: Number(row.leadTimeDays || row.lead_time_days || 3),
-    tags: typeof row.tags === 'string' ? safeJsonParse(row.tags, row.tags.split(',').map((t: string) => t.trim())) : row.tags || [],
-    images: dedupeUrls(typeof row.images === 'string' ? safeJsonParse(row.images, [row.imageUrl || '']) : (Array.isArray(row.images) ? row.images : [row.imageUrl || ''])),
+    tags: (() => {
+      if (Array.isArray(row.tags)) return row.tags.map((t: any) => String(t ?? '').trim()).filter(Boolean);
+      if (typeof row.tags === 'string') {
+        const trimmed = row.tags.trim();
+        if (!trimmed) return [];
+        if (trimmed.startsWith('[')) {
+          return safeJsonArray<any>(trimmed, []).map((t) => String(t ?? '').trim()).filter(Boolean);
+        }
+        return trimmed.split(',').map((t: string) => t.trim()).filter(Boolean);
+      }
+      return [];
+    })(),
+    images: (() => {
+      const parsed = safeJsonArray<string>(row.images, []);
+      if (parsed.length > 0) return dedupeUrls(parsed);
+      return row.imageUrl ? dedupeUrls([String(row.imageUrl)]) : [];
+    })(),
     variations: parsedVariations,
-    reviews: typeof row.reviews === 'string' ? safeJsonParse(row.reviews, []) : row.reviews || [],
-    features: typeof row.features === 'string' ? safeJsonParse(row.features, []) : row.features || [],
-    specifications: typeof row.specifications === 'string' ? safeJsonParse(row.specifications, []) : row.specifications || [],
+    reviews: safeJsonArray(row.reviews, []),
+    features: safeJsonArray(row.features, []),
+    specifications: safeJsonArray(row.specifications, []),
   };
 }
 
@@ -1307,7 +1351,18 @@ function safeJsonParse(val: string, fallback: any): any {
 export async function getMysqlProducts(): Promise<any[]> {
   const pool = await getDbPool();
   const [rows]: any = await pool.query('SELECT * FROM products ORDER BY created_at DESC');
-  return (rows || []).map(parseProductRow);
+  const validProducts: any[] = [];
+  for (const row of (rows || [])) {
+    try {
+      const parsed = parseProductRow(row);
+      if (parsed && parsed.id) {
+        validProducts.push(parsed);
+      }
+    } catch (rowErr) {
+      console.error('[MySQL] Skipping malformed product row during getMysqlProducts:', row?.id, rowErr);
+    }
+  }
+  return validProducts;
 }
 
 export async function getMysqlProductById(id: string): Promise<any | null> {
@@ -1454,20 +1509,20 @@ export async function saveMysqlProduct(p: any): Promise<any> {
       updated_at = VALUES(updated_at)`,
     [
       id,
-      p.sku || '',
-      p.slug || p.name?.toLowerCase().replace(/\s+/g, '-') || '',
-      p.name || 'Untitled Product',
-      p.brand || 'Ropenix',
-      p.countryOfOrigin || p.country_of_origin || 'Kenya',
+      String(p.sku || '').trim().slice(0, 250),
+      String(p.slug || p.name?.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || '').slice(0, 250),
+      String(p.name || 'Untitled Product').trim().slice(0, 250),
+      String(p.brand || 'Ropenix').trim().slice(0, 250),
+      String(p.countryOfOrigin || p.country_of_origin || 'Kenya').trim().slice(0, 250),
       p.description || '',
       p.shortDescription || '',
       p.detailedDescription || '',
-      Number(p.price || 0),
+      Number.isFinite(Number(p.price)) ? Number(p.price) : 0,
       p.originalPrice ? Number(p.originalPrice) : null,
       p.costPrice ? Number(p.costPrice) : null,
       p.previousPrice ? Number(p.previousPrice) : null,
-      p.category || 'All',
-      p.subcategory || '',
+      String(p.category || 'All').trim().slice(0, 250),
+      String(p.subcategory || p.subcategoryId || '').trim().slice(0, 250),
       JSON.stringify(Array.isArray(p.tags) ? p.tags : []),
       p.type || 'physical',
       (() => {
@@ -5230,7 +5285,7 @@ export async function removeFromSqliteWishlist(userId: string, productId: string
 
 export async function getSqliteCart(userIdOrSession: string): Promise<any[]> {
   const session = await getMysqlCartSession(userIdOrSession);
-  return session ? session.items : [];
+  return session ? (session as any).items ?? [] : [];
 }
 
 export async function saveSqliteCart(userIdOrSession: string, items: any[]): Promise<void> {

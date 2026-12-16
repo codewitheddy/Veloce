@@ -35,6 +35,7 @@ import { startEmailQueueWorker, stopEmailQueueWorker } from './email/queue';
 import { startEmailScheduler, stopEmailScheduler } from './email/scheduler';
 import { performExpiryBackgroundCheck } from './services/expiryChecker';
 import { errorHandler } from './middleware/errorHandler';
+import { ensureUploadsDir, getSecondaryUploadsDirs } from '../src/lib/image-storage';
 
 // Import Domain Routers
 import authRouter from './routes/auth';
@@ -193,20 +194,13 @@ app.use(express.urlencoded({ limit: '50mb', extended: true }));
  * Production: Set UPLOADS_DIR env var to absolute path outside app directory
  * Development: Defaults to public/uploads (safe to delete/recreate on each build)
  */
-const uploadsStaticDir = (() => {
-  const envPath = process.env.UPLOADS_DIR;
-  if (envPath && path.isAbsolute(envPath)) {
-    console.log('[Image Server] Using persistent uploads directory from env:', envPath);
-    return envPath;
-  }
-  const defaultPath = path.resolve(process.cwd(), 'public', 'uploads');
-  console.log('[Image Server] Using default uploads directory:', defaultPath);
-  return defaultPath;
-})();
+const uploadsStaticDir = ensureUploadsDir();
+const secondaryUploadDirs = getSecondaryUploadsDirs();
+console.log('[Image Server] Active uploads directory:', uploadsStaticDir);
 
 const uploadsCacheDir = (() => {
   const envPath = process.env.UPLOADS_CACHE_DIR;
-  if (envPath) {
+  if (envPath && !envPath.includes('/home/cpaneluser/')) {
     console.log('[Image Server] Using cache directory from env:', envPath);
     return envPath;
   }
@@ -243,19 +237,29 @@ app.get('/uploads/:filename', async (req: Request, res: Response, next) => {
   }
 
   const parsed = path.parse(filename);
+  const searchDirs = [uploadsStaticDir, ...secondaryUploadDirs];
   let origPath = path.join(uploadsStaticDir, filename);
 
-  // 1. If requested file doesn't exist, check alternative extensions (.webp, .jpg, .png)
+  // 1. Locate requested file across active and legacy upload dirs (checking .webp, .jpg, .png alternatives)
   if (!fs.existsSync(origPath)) {
     const altExts = ['.webp', '.jpg', '.jpeg', '.png'];
     let foundAlt = false;
-    for (const ext of altExts) {
-      const altCandidate = path.join(uploadsStaticDir, `${parsed.name}${ext}`);
-      if (fs.existsSync(altCandidate)) {
-        origPath = altCandidate;
+    for (const dir of searchDirs) {
+      const exactCandidate = path.join(dir, filename);
+      if (fs.existsSync(exactCandidate)) {
+        origPath = exactCandidate;
         foundAlt = true;
         break;
       }
+      for (const ext of altExts) {
+        const altCandidate = path.join(dir, `${parsed.name}${ext}`);
+        if (fs.existsSync(altCandidate)) {
+          origPath = altCandidate;
+          foundAlt = true;
+          break;
+        }
+      }
+      if (foundAlt) break;
     }
     if (!foundAlt) {
       return next();
@@ -338,6 +342,9 @@ app.get('/uploads/:filename', async (req: Request, res: Response, next) => {
 });
 
 app.use('/uploads', express.static(uploadsStaticDir, { maxAge: '365d', immutable: true }));
+for (const fallbackDir of secondaryUploadDirs) {
+  app.use('/uploads', express.static(fallbackDir, { maxAge: '365d', immutable: true }));
+}
 
 // ============================================================================
 // Mount Modular Domain Routers
@@ -380,6 +387,18 @@ app.get('/meta-catalog.csv', (req, res, next) => { req.url = '/meta.csv'; feedsR
 app.get('/meta-catalog.tsv', (req, res, next) => { req.url = '/meta.tsv'; feedsRouter(req, res, next); });
 app.use('/', sitemapRouter);
 app.use('/og-images', ogImagesRouter);
+// Canonical 301 redirects for legacy/alias storefront URLs (eliminates duplicate content)
+app.get(['/products', '/shop', '/catalog'], (req: Request, res: Response) => {
+  const qs = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+  res.redirect(301, `/store${qs}`);
+});
+app.get('/about', (_req: Request, res: Response) => {
+  res.redirect(301, '/contact');
+});
+app.get('/blogs', (req: Request, res: Response) => {
+  const qs = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+  res.redirect(301, `/blog${qs}`);
+});
 app.use('/', seoRouter);
 
 // Global Error Handler
@@ -397,7 +416,7 @@ async function startServer() {
     await ensureDefaultCustomers().catch((err) => console.warn('[MySQL] Default customer seed notice:', err));
     await ensureDefaultProducts().catch((err) => console.warn('[MySQL] Default product seed notice:', err));
     await ensureDefaultHeroBanners().catch((err) => console.warn('[MySQL] Default hero banners seed notice:', err));
-    await loadProductsCache(true);
+    await loadProductsCache();
   } catch (err) {
     console.error('[MySQL Startup] Error initializing MySQL database:', err);
   }

@@ -143,6 +143,9 @@ export interface SEOSettings {
   canonical_base_url: string;
   google_analytics_id: string;
   google_tag_manager_id: string;
+  meta_pixel_id: string;
+  meta_capi_token: string;
+  meta_test_event_code: string;
 }
 
 export interface StaffRolePermission {

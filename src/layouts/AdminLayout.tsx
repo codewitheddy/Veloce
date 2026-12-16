@@ -32,6 +32,14 @@ interface AdminLayoutProps {
   fontSize: string;
   onChangeFontSize: (size: string) => void;
   onAddProduct: (product: any) => void;
+  onBulkImportProducts?: (
+    items: Partial<Product>[],
+    mode: 'create_new' | 'update_existing'
+  ) => Promise<{
+    created: Product[];
+    updated: Product[];
+    errors: Array<{ index: number; sku?: string; name?: string; error: string }>;
+  }>;
   onUpdateOrderStatus: (orderId: string, status: Order['status'], trackingNumber?: string) => void;
   onUpdateOrderPaymentStatus?: (orderId: string, paymentStatus: 'unpaid' | 'paid', paidNote?: string) => void;
   onDeleteProduct: (productId: string) => void;
@@ -41,6 +49,7 @@ interface AdminLayoutProps {
   onUpdateProductThreshold: (productId: string, newThreshold: number) => void;
   onUpdateProductPrice: (productId: string, newPrice: number) => void;
   onUpdateProductStatus: (productId: string, newStatus: Product['status']) => void;
+  onToggleProductFeatured?: (productId: string, isFeatured: boolean) => void;
   onUpdateProductPaymentRestriction: (productId: string, restriction: 'prepaid' | 'cod' | 'both') => void;
   onUpdateProductDetails: (productId: string, updates: Partial<Product>) => void;
   onAddCoupon: (code: string, percent: number, expiryDate?: string, desc?: string, active?: boolean) => void;
@@ -73,6 +82,7 @@ export default function AdminLayout({
   fontSize,
   onChangeFontSize,
   onAddProduct,
+  onBulkImportProducts,
   onUpdateOrderStatus,
   onUpdateOrderPaymentStatus,
   onDeleteProduct,
@@ -82,6 +92,7 @@ export default function AdminLayout({
   onUpdateProductThreshold,
   onUpdateProductPrice,
   onUpdateProductStatus,
+  onToggleProductFeatured,
   onUpdateProductPaymentRestriction,
   onUpdateProductDetails,
   onAddCoupon,
@@ -183,6 +194,7 @@ export default function AdminLayout({
             orders={orders}
             inventoryAuditLogs={inventoryAuditLogs}
             onAddProduct={onAddProduct}
+            onBulkImportProducts={onBulkImportProducts}
             onUpdateOrderStatus={onUpdateOrderStatus}
             onUpdateOrderPaymentStatus={onUpdateOrderPaymentStatus}
             onDeleteProduct={onDeleteProduct}
@@ -192,6 +204,7 @@ export default function AdminLayout({
             onUpdateProductThreshold={onUpdateProductThreshold}
             onUpdateProductPrice={onUpdateProductPrice}
             onUpdateProductStatus={onUpdateProductStatus}
+            onToggleProductFeatured={onToggleProductFeatured}
             onUpdateProductPaymentRestriction={onUpdateProductPaymentRestriction}
             onUpdateProductDetails={onUpdateProductDetails}
             coupons={coupons}

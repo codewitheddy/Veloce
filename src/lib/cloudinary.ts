@@ -15,6 +15,7 @@ export interface CloudinaryUploadOptions {
   tags?: string[];
   publicId?: string;
   onProgress?: (progress: number) => void;
+  allowLocalFallback?: boolean;
 }
 
 export interface CloudinaryUploadResult {
@@ -125,9 +126,10 @@ export async function uploadImageToCloudinary(
   }
 
   // 2. Transmit to local server endpoint (/api/upload)
+  let uploadErrorMsg = 'Failed to upload image to server.';
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const timeoutId = setTimeout(() => controller.abort(), 45000);
 
     const token = getStoredAuthToken();
     const headers: Record<string, string> = {
@@ -152,34 +154,62 @@ export async function uploadImageToCloudinary(
 
     clearTimeout(timeoutId);
 
-    if (response.ok) {
-      const data = await response.json();
-      if (data.success && data.url) {
-        return {
-          success: true,
-          url: data.url,
-          secureUrl: data.url,
-          format: data.format || 'webp',
-          width: data.width || compressedWidth,
-          height: data.height || compressedHeight,
-          bytes: data.bytes || compressedBytes,
-          isCloudinary: false,
-        };
-      }
+    const rawText = await response.text();
+    let data: any = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      data = null;
     }
+
+    if (response.ok && data?.success && typeof data?.url === 'string' && !data.url.startsWith('data:')) {
+      return {
+        success: true,
+        url: data.url,
+        secureUrl: data.url,
+        format: data.format || 'webp',
+        width: data.width || compressedWidth,
+        height: data.height || compressedHeight,
+        bytes: data.bytes || compressedBytes,
+        isCloudinary: false,
+      };
+    }
+
+    uploadErrorMsg =
+      data?.error ||
+      `Upload rejected by server (HTTP ${response.status}). Check server upload directory permissions.`;
+    console.warn('[Upload Service] Server rejected upload:', response.status, uploadErrorMsg);
   } catch (err: any) {
-    console.warn('[Local Server Upload Notice, using client data URL]:', err.message);
+    uploadErrorMsg =
+      err?.name === 'AbortError'
+        ? 'Upload timed out. Please try a smaller image or check your connection.'
+        : err?.message || 'Network error while uploading image to server.';
+    console.warn('[Local Server Upload Notice]:', uploadErrorMsg);
   }
 
-  // 3. Graceful offline fallback: return pre-compressed local data URL so UI never blocks
+  // 3. Optional local fallback only when explicitly requested
+  if (options.allowLocalFallback) {
+    return {
+      success: true,
+      url: base64Payload,
+      secureUrl: base64Payload,
+      width: compressedWidth,
+      height: compressedHeight,
+      bytes: compressedBytes,
+      isCloudinary: false,
+      error: uploadErrorMsg,
+    };
+  }
+
   return {
-    success: true,
-    url: base64Payload,
-    secureUrl: base64Payload,
+    success: false,
+    url: '',
+    secureUrl: '',
     width: compressedWidth,
     height: compressedHeight,
     bytes: compressedBytes,
     isCloudinary: false,
+    error: uploadErrorMsg,
   };
 }
 

@@ -61,8 +61,8 @@ export default function ContactAbout({ onTriggerEmailToast }: ContactAboutProps)
       category: 'returns',
       categoryName: 'Returns & Refunds',
       icon: RotateCcw,
-      q: 'What is Ropenix’s standard return policy window?',
-      a: 'We offer a 30-day money-back guarantee for all unblemished physical accessories and products returned in their original protective packaging.'
+      q: 'What is Ropenix’s return and refund policy?',
+      a: 'Eligible unblemished physical items returned in original packaging with all accessories and seals intact may be submitted for return or exchange through your Account Orders page. Custom bespoke garments and opened software/digital downloads are excluded unless defective on arrival.'
     },
     {
       id: 'returns-2',
@@ -70,31 +70,31 @@ export default function ContactAbout({ onTriggerEmailToast }: ContactAboutProps)
       categoryName: 'Returns & Refunds',
       icon: RotateCcw,
       q: 'How do I initiate a return or product exchange?',
-      a: 'Navigate to your User Account portal, select the Order History section, click "Request Return", upload a quick photo of the item condition, and download your pre-paid courier return slip.'
+      a: 'Navigate to your Account Portal, open Order History, click "Request Return", upload supporting photos, and our Nairobi support team will review and coordinate courier collection or exchange.'
     },
     {
       id: 'returns-3',
       category: 'returns',
       categoryName: 'Returns & Refunds',
       icon: RotateCcw,
-      q: 'Are digital creator assets and Figma kits refundable?',
-      a: 'Due to the instant nature of digital files (Figma grids, vector packs, software manuals), digital asset purchases are non-refundable once the secure download link has been extracted.'
+      q: 'Are digital downloads and software assets refundable?',
+      a: 'Because digital assets provide immediate download access after checkout, they are non-refundable once the secure download link has been accessed.'
     },
     {
       id: 'general-1',
       category: 'general',
-      categoryName: 'General & Materials',
+      categoryName: 'General & Payments',
       icon: Package,
-      q: 'What materials are used in Ropenix physical products?',
-      a: 'Our shelves, stands, and accessories are constructed exclusively from FSC-Certified solid American White Oak and Black Walnut. We finish surfaces with organic, non-toxic matte safflower oil to preserve natural grain without discoloration.'
+      q: 'What payment methods are accepted in Kenya?',
+      a: 'All product prices are listed in Kenyan Shillings (KES). We accept Lipa na M-Pesa (STK Push and Paybill), major credit/debit cards, and Cash on Delivery on eligible orders.'
     },
     {
       id: 'general-2',
       category: 'general',
-      categoryName: 'General & Materials',
+      categoryName: 'General & Warranty',
       icon: Package,
-      q: 'Do your products come with a warranty or guarantee?',
-      a: 'All Ropenix physical products include a comprehensive 2-year manufacturer warranty covering structural integrity and craftsmanship defect protection with complimentary parts replacement.'
+      q: 'Do electronics and physical products include a warranty?',
+      a: 'Brand-name electronics and hardware carry the applicable manufacturer warranty specified on each product page. Keep your Ropenix order receipt for warranty support or assistance.'
     }
   ];
 
@@ -102,7 +102,7 @@ export default function ContactAbout({ onTriggerEmailToast }: ContactAboutProps)
     { id: 'all', label: 'All Queries', icon: Layers },
     { id: 'shipping', label: 'Shipping & Delivery', icon: Truck },
     { id: 'returns', label: 'Returns & Refunds', icon: RotateCcw },
-    { id: 'general', label: 'General & Materials', icon: Package },
+    { id: 'general', label: 'Payments & Warranty', icon: Package },
   ];
 
   const filteredFAQs = faqData.filter((item) => {
@@ -186,16 +186,15 @@ export default function ContactAbout({ onTriggerEmailToast }: ContactAboutProps)
           
           {/* Brand Intro Card */}
           <div className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 sm:p-8 shadow-xs">
-            <div className="flex items-center gap-2 text-indigo-600 dark:text-indigo-400 text-xs font-bold uppercase tracking-widest font-mono mb-3">
+            <div className="flex items-center gap-2 text-indigo-600 dark:text-indigo-400 text-xs font-medium uppercase tracking-widest font-mono mb-3">
               <Sparkles className="h-4 w-4" />
-              Crafted in Nairobi, Kenya
+              Serving Nairobi &amp; Kenya
             </div>
-            <h2 className="font-display font-bold text-gray-950 dark:text-white text-2xl sm:text-3xl mb-4">
-              Direct Contact & Customer Helpdesk
-            </h2>
+            <h1 className="font-display font-medium text-gray-950 dark:text-white text-2xl sm:text-3xl mb-4">
+              About &amp; Contact Ropenix Collections
+            </h1>
             <p className="text-sm font-light text-gray-600 dark:text-gray-300 leading-relaxed mb-6">
-              Have a question about an order, custom apparel, bulk pricing, or need technical support? 
-              Our team monitors inquiries in real-time and responds promptly to all requests.
+              Ropenix Collections is a Kenyan online storefront offering electronics, monitors, curated fashion, bespoke tailoring, and digital assets priced in Kenyan Shillings (KES). Have a question about stock availability, bulk pricing, delivery, or an order? Reach our Nairobi support desk below.
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t border-gray-100 dark:border-gray-800">
@@ -204,9 +203,9 @@ export default function ContactAbout({ onTriggerEmailToast }: ContactAboutProps)
                   <Mail className="h-4 w-4" />
                 </div>
                 <div>
-                  <span className="text-[10px] uppercase font-bold text-gray-400 font-mono block">Direct Email</span>
-                  <a href="mailto:ropenixkenya@gmail.com" className="text-xs font-medium text-gray-900 dark:text-white hover:text-indigo-600 truncate block">
-                    ropenixkenya@gmail.com
+                  <span className="text-[10px] uppercase font-medium text-gray-400 font-mono block">Direct Email</span>
+                  <a href="mailto:concierge@ropenix.co.ke" className="text-xs font-medium text-gray-900 dark:text-white hover:text-indigo-600 truncate block">
+                    concierge@ropenix.co.ke
                   </a>
                 </div>
               </div>
@@ -216,8 +215,8 @@ export default function ContactAbout({ onTriggerEmailToast }: ContactAboutProps)
                   <Phone className="h-4 w-4" />
                 </div>
                 <div>
-                  <span className="text-[10px] uppercase font-bold text-gray-400 font-mono block">Customer Hotline</span>
-                  <span className="text-xs font-medium text-gray-900 dark:text-white block">+254 182 180 965 (0182180965)</span>
+                  <span className="text-[10px] uppercase font-medium text-gray-400 font-mono block">Customer Hotline</span>
+                  <a href="tel:+254182180965" className="text-xs font-medium text-gray-900 dark:text-white hover:text-indigo-600 block">+254 182 180 965</a>
                 </div>
               </div>
 
@@ -226,8 +225,8 @@ export default function ContactAbout({ onTriggerEmailToast }: ContactAboutProps)
                   <MapPin className="h-4 w-4" />
                 </div>
                 <div>
-                  <span className="text-[10px] uppercase font-bold text-gray-400 font-mono block">Fulfillment Hub</span>
-                  <span className="text-xs font-medium text-gray-900 dark:text-white block">Westlands, Nairobi</span>
+                  <span className="text-[10px] uppercase font-medium text-gray-400 font-mono block">Service Region</span>
+                  <span className="text-xs font-medium text-gray-900 dark:text-white block">Nairobi, Kenya</span>
                 </div>
               </div>
             </div>
@@ -418,7 +417,7 @@ export default function ContactAbout({ onTriggerEmailToast }: ContactAboutProps)
                   required
                   value={inquiryMessage}
                   onChange={(e) => setInquiryMessage(e.target.value)}
-                  placeholder="How can we assist you with workspace setup or order inquiries?"
+                  placeholder="How can we assist you with product inquiries, availability, or order delivery?"
                   rows={4}
                   className="w-full rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs font-light text-gray-800 dark:text-gray-200 focus:border-indigo-500 focus:outline-hidden"
                 />

@@ -136,7 +136,8 @@ export function syncMetaAdvancedMatching(user?: {
     if (ph.startsWith('0') && ph.length === 10) ph = `254${ph.slice(1)}`;
     else if ((ph.startsWith('7') || ph.startsWith('1')) && ph.length === 9) ph = `254${ph}`;
 
-    window.fbq('init', META_PIXEL_ID, {
+    const activePixelId = (window as any).__activeMetaPixelId || META_PIXEL_ID;
+    window.fbq('init', activePixelId, {
       em: user.email.trim().toLowerCase(),
       ...(ph ? { ph } : {}),
       ...(fn ? { fn } : {}),
@@ -242,6 +243,7 @@ function dispatchMetaCapiBridge(
 export interface TrackMetaEventOptions {
   eventId?: string;
   sendToCapi?: boolean;
+  skipPixel?: boolean;
   user?: { email?: string; phone?: string; fullName?: string };
 }
 
@@ -267,6 +269,10 @@ export async function trackMetaEvent(
   // Fire first-party server CAPI mirror immediately (even if ad blockers block fbevents.js)
   if (shouldSendCapi) {
     dispatchMetaCapiBridge(name, eventId, params, options.user);
+  }
+
+  if (options.skipPixel) {
+    return;
   }
 
   try {
@@ -473,9 +479,9 @@ export async function trackAddToCart(
   quantity = 1,
   selectedVars?: Record<string, string>
 ): Promise<void> {
-  if (!product) return;
+  if (!product || quantity <= 0) return;
 
-  const qty = quantity > 0 ? quantity : 1;
+  const qty = quantity;
   const price = Number(product.price) || 0;
   const prodId = String(product.id ?? product.productId ?? (product as any).product_id ?? 'item');
 
@@ -742,13 +748,15 @@ export async function trackPurchase(order: any): Promise<boolean> {
   if (isPurchaseTracked(orderIdStr)) {
     return false;
   }
+  // Mark tracked synchronously before async pixel wait so concurrent callers cannot double-fire
+  recordPurchaseTracked(orderIdStr);
 
   const rawItems: any[] = Array.isArray(order.items) ? order.items : [];
   const items: GA4Item[] = rawItems
     .filter(Boolean)
     .map((ci: any) => {
       const prod = ci.product || ci;
-      const itemId = String(prod.id ?? ci.productId ?? ci.id ?? 'item');
+      const itemId = String(ci.product?.id ?? ci.productId ?? (ci as any).product_id ?? ci.id ?? 'item');
       const itemName = String(prod.name ?? prod.title ?? ci.name ?? 'Item');
       const price = Number(prod.price ?? ci.price) || 0;
       const quantity = Number(ci.quantity) || 1;
@@ -821,6 +829,5 @@ export async function trackPurchase(order: any): Promise<boolean> {
     }
   );
 
-  recordPurchaseTracked(orderIdStr);
   return true;
 }

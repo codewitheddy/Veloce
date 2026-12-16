@@ -2723,7 +2723,100 @@ export function SiteSettingsPanel() {
                   />
                 </div>
               </div>
+
+              {/* OG Image */}
+              <div>
+                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+                  Homepage OG / Social Share Image
+                </label>
+                <p className="text-[11px] text-gray-500 font-light mb-2">
+                  Shown when sharing the homepage on WhatsApp, Facebook, Twitter, LinkedIn. Recommended: 1200×630 px.
+                </p>
+                <div className="flex items-start gap-3">
+                  {/* Preview */}
+                  {settings?.seo?.og_image_url && (
+                    <div className="shrink-0 w-40 h-[84px] rounded-lg overflow-hidden border border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800">
+                      <img
+                        src={settings.seo.og_image_url}
+                        alt="OG image preview"
+                        className="w-full h-full object-cover"
+                        onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
+                      />
+                    </div>
+                  )}
+                  <div className="flex-1 space-y-2">
+                    {/* URL input */}
+                    <input
+                      type="url"
+                      placeholder="https://ropenix.co.ke/og-image.png"
+                      value={settings?.seo?.og_image_url || ''}
+                      onChange={(e) =>
+                        setSettings((p) => ({
+                          ...p,
+                          seo: { ...(p.seo || INITIAL_DEFAULT_SETTINGS.seo), og_image_url: e.target.value }
+                        }))
+                      }
+                      className="h-9 w-full rounded-xl border border-gray-300 dark:border-gray-600 px-3 text-xs bg-white dark:bg-gray-900 font-mono text-gray-900 dark:text-white placeholder:text-gray-400 dark:placeholder:text-gray-500 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 focus:outline-none transition-colors"
+                    />
+                    {/* Upload button */}
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs font-medium text-gray-700 dark:text-gray-300 transition-colors">
+                      <Upload className="h-3.5 w-3.5" />
+                      Upload Image
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const reader = new FileReader();
+                          reader.onload = async (ev) => {
+                            const dataUri = ev.target?.result as string;
+                            if (!dataUri) return;
+                            try {
+                              const res = await fetch('/api/upload', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ image: dataUri, prefix: 'og' }),
+                              });
+                              const data = await res.json();
+                              if (data.success && data.url) {
+                                setSettings((p) => ({
+                                  ...p,
+                                  seo: { ...(p.seo || INITIAL_DEFAULT_SETTINGS.seo), og_image_url: data.url }
+                                }));
+                              }
+                            } catch {}
+                          };
+                          reader.readAsDataURL(file);
+                        }}
+                      />
+                    </label>
+                    <p className="text-[10px] text-gray-400 font-light">
+                      Or use the dynamic generated image:{' '}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSettings((p) => ({
+                            ...p,
+                            seo: { ...(p.seo || INITIAL_DEFAULT_SETTINGS.seo), og_image_url: '/og-images/home.png' }
+                          }))
+                        }
+                        className="text-indigo-500 hover:underline cursor-pointer"
+                      >
+                        /og-images/home.png
+                      </button>
+                    </p>
+                  </div>
+                </div>
+              </div>
             </div>
+
+            {/* ------------------------------------------------------------------ */}
+            {/* META ADS INTEGRATION */}
+            {/* ------------------------------------------------------------------ */}
+            <MetaAdsIntegration settings={settings} setSettings={setSettings} />
+
           </div>
         )}
 
@@ -2954,3 +3047,223 @@ export function SiteSettingsPanel() {
 }
 
 export default SiteSettingsPanel;
+
+// =============================================================================
+// Meta Ads Integration Component (embedded in SEO tab)
+// =============================================================================
+interface MetaAdsIntegrationProps {
+  settings: any;
+  setSettings: (fn: (p: any) => any) => void;
+}
+
+function MetaAdsIntegration({ settings, setSettings }: MetaAdsIntegrationProps) {
+  const [testing, setTesting] = React.useState(false);
+  const [testResult, setTestResult] = React.useState<{ ok: boolean; message: string } | null>(null);
+  const [showToken, setShowToken] = React.useState(false);
+
+  const pixelId = settings?.seo?.meta_pixel_id || '';
+  const capiToken = settings?.seo?.meta_capi_token || '';
+  const testCode = settings?.seo?.meta_test_event_code || '';
+  const isConnected = Boolean(capiToken.trim());
+
+  const updateSeo = (patch: Record<string, string>) =>
+    setSettings((p: any) => ({
+      ...p,
+      seo: { ...(p.seo || {}), ...patch },
+    }));
+
+  const handleTest = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const res = await fetch('/api/analytics/meta-test', { method: 'POST' });
+      const data = await res.json();
+      setTestResult({ ok: data.connected, message: data.message || data.error || 'Unknown result' });
+    } catch (err: any) {
+      setTestResult({ ok: false, message: err?.message || 'Network error' });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <div className="border border-gray-200 dark:border-gray-700 rounded-2xl overflow-hidden">
+      {/* Header */}
+      <div className="flex items-center justify-between px-5 py-4 bg-gray-50 dark:bg-gray-900/60 border-b border-gray-200 dark:border-gray-700">
+        <div className="flex items-center gap-3">
+          {/* Meta logo mark */}
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-blue-500 flex items-center justify-center shrink-0">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="white" xmlns="http://www.w3.org/2000/svg">
+              <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 3c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.2c-2.5 0-4.71-1.28-6-3.22.03-1.99 4-3.08 6-3.08 1.99 0 5.97 1.09 6 3.08-1.29 1.94-3.5 3.22-6 3.22z"/>
+            </svg>
+          </div>
+          <div>
+            <h4 className="text-sm font-bold text-gray-900 dark:text-white">Meta Ads Integration</h4>
+            <p className="text-[11px] text-gray-500 font-light">Pixel tracking + Server-Side Conversions API (CAPI)</p>
+          </div>
+        </div>
+        {/* Connection badge */}
+        <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold ${
+          isConnected
+            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800'
+            : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800'
+        }`}>
+          <span className={`w-1.5 h-1.5 rounded-full ${isConnected ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+          {isConnected ? 'CAPI Connected' : 'Pixel Only'}
+        </div>
+      </div>
+
+      <div className="p-5 space-y-5">
+
+        {/* What CAPI adds — info box */}
+        {!isConnected && (
+          <div className="flex gap-3 p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800">
+            <Info className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+            <div className="text-[11px] text-blue-800 dark:text-blue-300 leading-relaxed">
+              <strong>Why add a CAPI token?</strong> Your browser pixel is already active, but iOS 14+ and ad blockers silently drop 20–40% of events. CAPI sends the same events directly from your server to Meta — bypassing blockers — and Meta automatically deduplicates them so you never double-count.
+            </div>
+          </div>
+        )}
+
+        {/* Pixel ID */}
+        <div>
+          <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+            Meta Pixel ID
+          </label>
+          <input
+            type="text"
+            placeholder="e.g. 1146121417764208"
+            value={pixelId}
+            onChange={(e) => updateSeo({ meta_pixel_id: e.target.value })}
+            className="h-9 w-full rounded-xl border border-gray-300 dark:border-gray-600 px-3 text-xs bg-white dark:bg-gray-900 font-mono text-gray-900 dark:text-white placeholder:text-gray-400 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 focus:outline-none transition-colors"
+          />
+          <p className="text-[10px] text-gray-400 mt-1">
+            Find this in{' '}
+            <a href="https://business.facebook.com/events_manager" target="_blank" rel="noopener noreferrer"
+              className="text-indigo-500 hover:underline inline-flex items-center gap-0.5">
+              Meta Events Manager <ExternalLink className="h-2.5 w-2.5" />
+            </a>
+            {' '}→ Data Sources → Your Pixel.
+          </p>
+        </div>
+
+        {/* CAPI Access Token */}
+        <div>
+          <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+            Conversions API Access Token
+          </label>
+          <div className="relative">
+            <input
+              type={showToken ? 'text' : 'password'}
+              placeholder="Paste your CAPI Access Token here…"
+              value={capiToken}
+              onChange={(e) => updateSeo({ meta_capi_token: e.target.value })}
+              className="h-9 w-full rounded-xl border border-gray-300 dark:border-gray-600 px-3 pr-10 text-xs bg-white dark:bg-gray-900 font-mono text-gray-900 dark:text-white placeholder:text-gray-400 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 focus:outline-none transition-colors"
+            />
+            <button
+              type="button"
+              onClick={() => setShowToken((v) => !v)}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 cursor-pointer"
+              tabIndex={-1}
+            >
+              {showToken ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+            </button>
+          </div>
+          {/* How to get the token */}
+          <div className="mt-2 p-3 rounded-lg bg-gray-50 dark:bg-gray-900 border border-gray-100 dark:border-gray-800 text-[11px] text-gray-600 dark:text-gray-400 leading-relaxed space-y-1">
+            <p className="font-semibold text-gray-700 dark:text-gray-300">How to get your CAPI token (2 minutes):</p>
+            <ol className="list-decimal pl-4 space-y-1">
+              <li>Open <a href="https://business.facebook.com/events_manager" target="_blank" rel="noopener noreferrer" className="text-indigo-500 hover:underline">Events Manager <ExternalLink className="inline h-2.5 w-2.5" /></a></li>
+              <li>Select your pixel → click the <strong>Settings</strong> tab</li>
+              <li>Scroll to <strong>"Conversions API"</strong> section</li>
+              <li>Under <strong>"Set up manually"</strong> → click <strong>"Generate access token"</strong></li>
+              <li>Copy the token (starts with <span className="font-mono bg-gray-200 dark:bg-gray-700 px-1 rounded">EAAxxxxx…</span>, ~150 chars)</li>
+            </ol>
+            <p className="mt-1.5 text-amber-600 dark:text-amber-400 font-medium">
+              ⚠ Do not use a personal Facebook session token or App token — those will fail. Only the token from Events Manager → Settings → Conversions API works.
+            </p>
+          </div>
+        </div>
+
+        {/* Test Event Code (optional) */}
+        <div>
+          <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+            Test Event Code <span className="font-normal text-gray-400">(optional)</span>
+          </label>
+          <input
+            type="text"
+            placeholder="e.g. TEST12345"
+            value={testCode}
+            onChange={(e) => updateSeo({ meta_test_event_code: e.target.value })}
+            className="h-9 w-full rounded-xl border border-gray-300 dark:border-gray-600 px-3 text-xs bg-white dark:bg-gray-900 font-mono text-gray-900 dark:text-white placeholder:text-gray-400 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 focus:outline-none transition-colors"
+          />
+          <p className="text-[10px] text-gray-400 mt-1">
+            From Events Manager → Test Events tab. Only needed while verifying — remove after testing.
+          </p>
+        </div>
+
+        {/* Test Connection button */}
+        <div className="flex items-center gap-3 pt-1">
+          <button
+            type="button"
+            onClick={handleTest}
+            disabled={testing || !isConnected}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold transition-colors cursor-pointer"
+          >
+            {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Zap className="h-3.5 w-3.5" />}
+            {testing ? 'Testing…' : 'Test Connection'}
+          </button>
+          {!isConnected && (
+            <span className="text-[11px] text-gray-400">Save a CAPI token first to enable testing.</span>
+          )}
+        </div>
+
+        {/* Test result */}
+        {testResult && (
+          <div className={`flex items-start gap-2.5 p-3 rounded-xl border text-xs ${
+            testResult.ok
+              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+              : 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800 text-red-800 dark:text-red-300'
+          }`}>
+            {testResult.ok
+              ? <CheckCircle className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
+              : <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-red-500" />}
+            <div>
+              <p className="font-semibold">{testResult.ok ? 'Connection verified' : 'Connection failed'}</p>
+              <p className="font-light mt-0.5">{testResult.message}</p>
+              {!testResult.ok && testResult.message.toLowerCase().includes('session') && (
+                <p className="mt-1.5 font-medium text-amber-700 dark:text-amber-400">
+                  This looks like a personal session token. Go to Events Manager → your pixel → Settings → Conversions API → Generate access token to get the correct one.
+                </p>
+              )}
+              {testResult.ok && (
+                <p className="mt-1 font-light">
+                  Check{' '}
+                  <a href="https://business.facebook.com/events_manager" target="_blank" rel="noopener noreferrer"
+                    className="underline inline-flex items-center gap-0.5">
+                    Events Manager <ExternalLink className="h-2.5 w-2.5" />
+                  </a>
+                  {' '}→ Test Events to confirm receipt.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* What's already active */}
+        <div className="pt-1 border-t border-gray-100 dark:border-gray-800">
+          <p className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider">Events already tracked</p>
+          <div className="flex flex-wrap gap-1.5">
+            {['PageView', 'ViewContent', 'AddToCart', 'InitiateCheckout', 'Purchase', 'Lead', 'CompleteRegistration', 'Search'].map((ev) => (
+              <span key={ev} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gray-100 dark:bg-gray-800 text-[10px] font-mono text-gray-600 dark:text-gray-400">
+                <span className="w-1 h-1 rounded-full bg-emerald-500" />
+                {ev}
+              </span>
+            ))}
+          </div>
+        </div>
+
+      </div>
+    </div>
+  );
+}

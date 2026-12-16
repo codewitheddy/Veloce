@@ -942,7 +942,7 @@ export function ProductFormEditor({
     const existing = allKnown.find(
       (c) => c.name && c.name.trim().toLowerCase() === trimmed.toLowerCase()
     ) || allKnown.find(
-      (c) => c.slug && c.slug.trim().toLowerCase() === newSlug
+      (c) => (c as any).slug && (c as any).slug.trim().toLowerCase() === newSlug
     );
 
     if (existing) {
@@ -1062,6 +1062,17 @@ export function ProductFormEditor({
   const [descViewMode, setDescViewMode] = useState<'edit' | 'preview' | 'split'>('edit');
   const [showImageInsertModal, setShowImageInsertModal] = useState(false);
   const [showLayoutTemplateModal, setShowLayoutTemplateModal] = useState(false);
+  const [showTableBuilderModal, setShowTableBuilderModal] = useState(false);
+  const [tableBuilderHeading, setTableBuilderHeading] = useState('Technical Specifications');
+  const [tableBuilderHeaders, setTableBuilderHeaders] = useState<string[]>(['Feature', 'Specification']);
+  const [tableBuilderRows, setTableBuilderRows] = useState<string[][]>([
+    ['Brand', ''],
+    ['Model', ''],
+    ['Key Feature', ''],
+    ['Warranty', "Manufacturer's warranty – see our [Warranty Policy](/shipping-returns)"],
+  ]);
+  const [tableBuilderBulkInput, setTableBuilderBulkInput] = useState('');
+  const [showTableBulkPaste, setShowTableBulkPaste] = useState(false);
   const [showLinkModal, setShowLinkModal] = useState(false);
   const [linkModalText, setLinkModalText] = useState('');
   const [linkModalUrl, setLinkModalUrl] = useState('');
@@ -1161,6 +1172,74 @@ export function ProductFormEditor({
       tableMd = `\n| Size | Chest (in) | Waist (in) | Length (in) |\n| :--- | :--- | :--- | :--- |\n| **S** | 36 - 38 | 30 - 32 | 27 |\n| **M** | 39 - 41 | 33 - 35 | 28 |\n| **L** | 42 - 44 | 36 - 38 | 29 |\n| **XL** | 45 - 47 | 39 - 41 | 30 |\n\n`;
     }
     insertIntoDescription(tableMd, '', '');
+  };
+
+  const buildMarkdownFromTableBuilder = (): string => {
+    const cleanHeaders = tableBuilderHeaders.map((h, i) => (h.trim() || `Column ${i + 1}`).replace(/\|/g, '\\|'));
+    const colCount = Math.max(2, cleanHeaders.length);
+    const headerRow = `| ${cleanHeaders.slice(0, colCount).join(' | ')} |`;
+    const sepRow = `| ${cleanHeaders.slice(0, colCount).map(() => ':---').join(' | ')} |`;
+    const bodyRows = tableBuilderRows
+      .filter((row) => row.some((cell) => cell && cell.trim().length > 0))
+      .map((row) => {
+        const normalizedCells = Array.from({ length: colCount }, (_, cIdx) =>
+          (row[cIdx] || '').trim().replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')
+        );
+        return `| ${normalizedCells.join(' | ')} |`;
+      });
+
+    if (bodyRows.length === 0) return '';
+    const headingLine = tableBuilderHeading.trim() ? `### ${tableBuilderHeading.trim()}\n` : '';
+    return `\n${headingLine}${headerRow}\n${sepRow}\n${bodyRows.join('\n')}\n\n`;
+  };
+
+  const openTableBuilderWithDefaults = () => {
+    setActiveToolbarDropdown(null);
+    setTableBuilderHeading('Technical Specifications');
+    setTableBuilderHeaders(['Feature', 'Specification']);
+    if (Array.isArray(specs) && specs.some((s) => s.label?.trim() || s.value?.trim())) {
+      setTableBuilderRows(
+        specs
+          .filter((s) => s.label?.trim() || s.value?.trim())
+          .map((s) => [s.label.trim(), s.value.trim()])
+      );
+    } else {
+      setTableBuilderRows([
+        ['Brand', brand?.trim() || ''],
+        ['Inputs', ''],
+        ['Outputs', ''],
+        ['Warranty', "Manufacturer's warranty – see our [Warranty Policy](/shipping-returns)"],
+      ]);
+    }
+    setShowTableBulkPaste(false);
+    setTableBuilderBulkInput('');
+    setShowTableBuilderModal(true);
+  };
+
+  const handleImportTableBulkRows = () => {
+    const lines = tableBuilderBulkInput
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) return;
+    const colCount = Math.max(2, tableBuilderHeaders.length);
+    const parsedRows = lines.map((line) => {
+      let parts: string[];
+      if (line.includes('\t')) {
+        parts = line.split('\t').map((s) => s.trim());
+      } else if (line.includes('|')) {
+        parts = line.replace(/^\||\|$/g, '').split('|').map((s) => s.trim());
+      } else if (line.includes(':')) {
+        const idx = line.indexOf(':');
+        parts = [line.slice(0, idx).trim(), line.slice(idx + 1).trim()];
+      } else {
+        parts = [line, ''];
+      }
+      return Array.from({ length: colCount }, (_, idx) => parts[idx] || '');
+    });
+    setTableBuilderRows(parsedRows);
+    setShowTableBulkPaste(false);
+    setTableBuilderBulkInput('');
   };
 
   const handleFormatHeading = (prefix: string, label: string) => {
@@ -2260,89 +2339,34 @@ export function ProductFormEditor({
     });
   };
 
-  // Client-Side Image Compression & Cloudinary CDN Upload
+  // Client-Side Image Compression & Self-Hosted WebP Upload
   const processImageFile = async (file: File): Promise<{ dataUrl: string; meta: ImageMetadata }> => {
     const originalSizeKb = Math.round(file.size / 1024);
     const isPngOrWebp = file.type === 'image/png' || file.type === 'image/webp' || /\.(png|webp)$/i.test(file.name || '');
 
-    // 1. Try Cloudinary CDN signed/preset upload (memory-safe & downscaled on mobile)
-    try {
-      const uploadRes = await uploadImageToCloudinary(file, {
-        folder: 'veloce_products',
-        tags: ['product', 'gallery', title || 'item'],
-      });
+    const uploadRes = await uploadImageToCloudinary(file, {
+      folder: 'veloce_products',
+      tags: ['product', 'gallery', title || 'item'],
+    });
 
-      if (uploadRes.success && uploadRes.url) {
-        const meta = await inspectAndGetMeta(uploadRes.url);
-        return {
-          dataUrl: uploadRes.url,
-          meta: {
-            ...meta,
-            originalSizeKb,
-            compressedSizeKb: uploadRes.bytes ? Math.round(uploadRes.bytes / 1024) : originalSizeKb,
-            isCompressed: uploadRes.isCloudinary || originalSizeKb > 200,
-            isTransparent: meta.isTransparent ?? isPngOrWebp,
-          },
-        };
-      }
-    } catch (uploadErr) {
-      console.warn('[ProductFormEditor Cloudinary Warning]:', uploadErr);
+    if (!uploadRes.success || !uploadRes.url || uploadRes.url.startsWith('data:')) {
+      throw new Error(
+        uploadRes.error ||
+        `Server failed to store "${file.name}" on disk. Verify /api/upload and folder permissions.`
+      );
     }
 
-    // 2. High-efficiency client-side canvas downscaling (memory-safe on mobile phones)
-    try {
-      const compressed = await compressImageClientSide(file, 1600, 0.85);
-      const meta = await inspectAndGetMeta(compressed.dataUrl);
-      return {
-        dataUrl: compressed.dataUrl,
-        meta: {
-          ...meta,
-          originalSizeKb,
-          compressedSizeKb: Math.round(compressed.sizeBytes / 1024),
-          isCompressed: originalSizeKb > Math.round(compressed.sizeBytes / 1024),
-          isTransparent: compressed.isTransparent ?? meta.isTransparent ?? isPngOrWebp,
-        },
-      };
-    } catch (compressErr) {
-      console.warn('[Client-side Compression Warning]:', compressErr);
-      // 3. Fallback reader
-      return new Promise((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const dataUrl = (reader.result as string) || '';
-          resolve({
-            dataUrl,
-            meta: {
-              url: dataUrl,
-              width: 800,
-              height: 800,
-              aspectRatio: 1,
-              originalSizeKb,
-              compressedSizeKb: originalSizeKb,
-              warnings: [],
-              isCompressed: false,
-              isTransparent: isPngOrWebp,
-            },
-          });
-        };
-        reader.onerror = () => {
-          resolve({
-            dataUrl: '',
-            meta: {
-              url: '',
-              width: 800,
-              height: 800,
-              aspectRatio: 1,
-              originalSizeKb,
-              compressedSizeKb: originalSizeKb,
-              warnings: ['Failed to read image file.'],
-              isCompressed: false,
-            },
-          });
-        };
-        reader.readAsDataURL(file);
-      });
-    }
+    const meta = await inspectAndGetMeta(uploadRes.url);
+    return {
+      dataUrl: uploadRes.url,
+      meta: {
+        ...meta,
+        originalSizeKb,
+        compressedSizeKb: uploadRes.bytes ? Math.round(uploadRes.bytes / 1024) : originalSizeKb,
+        isCompressed: true,
+        isTransparent: meta.isTransparent ?? isPngOrWebp,
+      },
+    };
   };
 
   // Add URL Image Handler (Auto-optimizes Cloudinary URLs)
@@ -2406,8 +2430,23 @@ export function ProductFormEditor({
     setMediaNotice({ type: 'info', text: `Compressing and validating ${fileList.length} image(s)...` });
 
     try {
-      const results = await Promise.all(fileList.map((f) => processImageFile(f)));
+      const settled = await Promise.allSettled(fileList.map((f) => processImageFile(f)));
+      const results = settled
+        .filter((s): s is PromiseFulfilledResult<{ dataUrl: string; meta: ImageMetadata }> => s.status === 'fulfilled')
+        .map((s) => s.value);
+      const failures = settled
+        .filter((s): s is PromiseRejectedResult => s.status === 'rejected')
+        .map((s) => s.reason?.message || 'Upload failed');
+
       const newUrls = results.map((r) => r.dataUrl).filter(Boolean);
+
+      if (newUrls.length === 0) {
+        setMediaNotice({
+          type: 'warning',
+          text: failures[0] || 'Could not upload images to server. Check upload permissions.',
+        });
+        return;
+      }
 
       const updatedImages = dedupeUrls([...images, ...newUrls]);
       setImages(updatedImages);
@@ -2435,15 +2474,20 @@ export function ProductFormEditor({
       setImagesMeta(newMetaMap);
 
       const totalWarnings = results.reduce((acc, r) => acc + r.meta.warnings.length, 0);
-      if (totalWarnings > 0) {
+      if (failures.length > 0) {
         setMediaNotice({
           type: 'warning',
-          text: `Added ${results.length} image(s). ${totalWarnings} quality warning(s) detected (resolution or aspect ratio).`,
+          text: `Uploaded ${results.length} image(s), ${failures.length} failed (${failures[0]}).`,
+        });
+      } else if (totalWarnings > 0) {
+        setMediaNotice({
+          type: 'warning',
+          text: `Uploaded ${results.length} image(s). ${totalWarnings} quality warning(s) detected (resolution or aspect ratio).`,
         });
       } else {
         setMediaNotice({
           type: 'success',
-          text: `Uploaded and compressed ${results.length} image(s) successfully!`,
+          text: `Uploaded and saved ${results.length} WebP image(s) to server!`,
         });
       }
     } catch (err: any) {
@@ -2777,7 +2821,15 @@ export function ProductFormEditor({
       rating: initialProduct?.rating !== undefined ? Number(initialProduct.rating) : 0,
       reviewsCount: initialProduct?.reviewsCount !== undefined ? Number(initialProduct.reviewsCount) : 0,
       reviews: initialProduct?.reviews || [],
-      status: publishImmediately ? 'Active' : status === 'scheduled' ? 'scheduled' : (initialProduct?.status || 'Draft'),
+      status: publishImmediately
+        ? 'Active'
+        : status === 'archived' || status === ('Archived' as any)
+        ? 'Archived'
+        : status === 'Inactive'
+        ? 'Inactive'
+        : status === 'published' || status === 'Active'
+        ? 'Active'
+        : 'Draft',
       publishAt: publishAt || initialProduct?.publishAt || undefined,
       isFeatured: Boolean(isFeatured),
       is_featured: Boolean(isFeatured),
@@ -3453,17 +3505,37 @@ export function ProductFormEditor({
 
               {/* Status */}
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase font-mono mb-1.5">Publish Status</label>
+                <label className="block text-xs font-medium text-slate-700 uppercase font-mono mb-1.5">Publish Status</label>
                 <select
                   value={status}
                   onChange={(e) => setStatus(e.target.value as any)}
-                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm font-bold bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm font-medium bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500 cursor-pointer"
                 >
                   <option value="draft">Draft (Private in admin)</option>
                   <option value="scheduled">Scheduled (Auto-publish at datetime)</option>
                   <option value="published">Published (Live in catalog)</option>
                   <option value="archived">Archived (Hidden)</option>
                 </select>
+                <label className="mt-2.5 flex items-center justify-between gap-3 rounded-xl border border-indigo-200/80 bg-indigo-50/40 px-3.5 py-2.5 cursor-pointer relative">
+                  <div className="min-w-0">
+                    <span className="text-xs font-medium text-slate-900 block">
+                      Featured Product (Homepage Spotlight)
+                    </span>
+                    <span className="text-[10.5px] text-slate-500 block">
+                      Display right after Weekly Curation (Trending &amp; New In)
+                    </span>
+                  </div>
+                  <div className="relative inline-flex items-center shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={isFeatured}
+                      onChange={(e) => setIsFeatured(e.target.checked)}
+                      className="sr-only peer"
+                      aria-label="Featured Product on Homepage"
+                    />
+                    <div className="w-10 h-5.5 bg-slate-300 peer-focus:outline-hidden peer-focus:ring-2 peer-focus:ring-indigo-500/30 rounded-full peer peer-checked:bg-indigo-600 after:content-[''] after:absolute after:top-[3px] after:left-[3px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-[18px]" />
+                  </div>
+                </label>
               </div>
 
               {/* Scheduled DateTime */}
@@ -4096,32 +4168,48 @@ export function ProductFormEditor({
                       {activeToolbarDropdown === 'table' && (
                         <>
                           <div className="fixed inset-0 z-30" onClick={() => setActiveToolbarDropdown(null)} />
-                          <div className="absolute left-0 top-full mt-1.5 z-40 w-52 bg-white dark:bg-slate-800 rounded-xl shadow-xl border border-slate-200 dark:border-slate-700 py-1.5 animate-in fade-in zoom-in-95 duration-100">
+                          <div className="absolute left-0 top-full mt-1.5 z-40 w-64 bg-white dark:bg-slate-800 rounded-xl shadow-xl border border-slate-200 dark:border-slate-700 py-1.5 animate-in fade-in zoom-in-95 duration-100">
                             <button
                               type="button"
-                              onClick={() => handleInsertTable('standard')}
-                              className="w-full text-left px-3 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700/60 flex items-center gap-2 cursor-pointer"
+                              onClick={openTableBuilderWithDefaults}
+                              className="w-full text-left px-3 py-2 text-xs font-medium text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-950/50 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/60 flex items-center gap-2 cursor-pointer border-b border-slate-100 dark:border-slate-700"
                             >
-                              <Table className="h-3.5 w-3.5 text-indigo-600" /> Standard 3x2 Table
+                              <Plus className="h-3.5 w-3.5 text-indigo-600" /> Custom Table Builder (Rows &amp; Columns)...
                             </button>
                             <button
                               type="button"
                               onClick={() => handleInsertTable('specs')}
                               className="w-full text-left px-3 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700/60 flex items-center gap-2 cursor-pointer"
                             >
-                              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" /> Technical Specs Table
+                              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" /> Quick Technical Specs Template
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleInsertTable('standard')}
+                              className="w-full text-left px-3 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700/60 flex items-center gap-2 cursor-pointer"
+                            >
+                              <Table className="h-3.5 w-3.5 text-indigo-600" /> Quick 3-Column Comparison
                             </button>
                             <button
                               type="button"
                               onClick={() => handleInsertTable('sizing')}
                               className="w-full text-left px-3 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700/60 flex items-center gap-2 cursor-pointer"
                             >
-                              <Columns className="h-3.5 w-3.5 text-amber-600" /> Sizing & Fit Chart
+                              <Columns className="h-3.5 w-3.5 text-amber-600" /> Quick Sizing &amp; Fit Chart
                             </button>
                           </div>
                         </>
                       )}
                     </div>
+                    <button
+                      type="button"
+                      onClick={openTableBuilderWithDefaults}
+                      className="px-2 h-7 rounded-md bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800 text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors ml-0.5"
+                      title="Build a custom Specifications or Feature table visually"
+                    >
+                      <Table className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Build Table</span>
+                    </button>
                   </div>
 
                   {/* Divider */}
@@ -4796,6 +4884,306 @@ export function ProductFormEditor({
                     Insert Block
                   </button>
                 </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Modal: Visual Table Builder for Product Description */}
+        {showTableBuilderModal && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-in fade-in duration-200"
+            onClick={() => setShowTableBuilderModal(false)}
+          >
+            <div
+              className="bg-white dark:bg-slate-900 rounded-2xl max-w-4xl w-full p-5 sm:p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-5 max-h-[92vh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="h-8 w-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+                    <Table className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h3 className="font-semibold text-sm text-slate-900 dark:text-white">
+                      Visual Feature &amp; Specification Table Builder
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Build crisp two-column or multi-column feature tables with optional links like{' '}
+                      <code className="font-mono text-[10px] bg-slate-100 dark:bg-slate-800 px-1 rounded">[Warranty Policy](/shipping-returns)</code>
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowTableBuilderModal(false)}
+                  className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg cursor-pointer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              {/* Section Heading + Quick Actions */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 uppercase font-mono mb-1">
+                    Section Title (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={tableBuilderHeading}
+                    onChange={(e) => setTableBuilderHeading(e.target.value)}
+                    placeholder="e.g. Technical Specifications"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs sm:text-sm text-slate-900 dark:text-slate-100 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTableBuilderHeading('Technical Specifications');
+                      setTableBuilderHeaders(['Feature', 'Specification']);
+                      setTableBuilderRows([
+                        ['Brand', brand?.trim() || ''],
+                        ['Inputs', ''],
+                        ['Outputs', ''],
+                        ['Video / Resolution', ''],
+                        ['Housing / Material', ''],
+                        ['Colour', ''],
+                        ['Warranty', "Manufacturer's warranty – see our [Warranty Policy](/shipping-returns)"],
+                      ]);
+                    }}
+                    className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    2-Col Tech Specs
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTableBuilderHeading('Feature Comparison');
+                      setTableBuilderHeaders(['Feature', 'Specification', 'Notes']);
+                      setTableBuilderRows([
+                        ['', '', ''],
+                        ['', '', ''],
+                        ['', '', ''],
+                      ]);
+                    }}
+                    className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    3-Col Comparison
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowTableBulkPaste((p) => !p)}
+                    className="px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 hover:bg-indigo-100 text-[11px] font-medium text-indigo-700 dark:text-indigo-300 cursor-pointer"
+                  >
+                    {showTableBulkPaste ? 'Hide Quick Paste' : 'Quick Paste Lines'}
+                  </button>
+                </div>
+              </div>
+
+              {showTableBulkPaste && (
+                <div className="p-3.5 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/40 dark:bg-indigo-950/30 space-y-2">
+                  <label className="block text-[11px] font-medium text-indigo-900 dark:text-indigo-200">
+                    Paste one item per line (<code className="font-mono">Feature: Value</code>, <code className="font-mono">Feature | Value</code>, or tab-separated):
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={tableBuilderBulkInput}
+                    onChange={(e) => setTableBuilderBulkInput(e.target.value)}
+                    placeholder={`Brand: Vention\nInputs: 1 × HDMI\nOutputs: 2 × HDMI\nVideo: 4K@30Hz\nHousing: Aluminium alloy\nColour: Gold\nWarranty: Manufacturer's warranty – see our [Warranty Policy](/shipping-returns)`}
+                    className="w-full p-2.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-950 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={handleImportTableBulkRows}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium cursor-pointer"
+                    >
+                      Populate Table Rows
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Editable Spreadsheet Grid */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-x-auto bg-white dark:bg-slate-950">
+                <table className="w-full border-collapse text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      {tableBuilderHeaders.map((hdr, colIdx) => (
+                        <th key={colIdx} className="p-2 border-r border-slate-200 dark:border-slate-800 min-w-[160px]">
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="text"
+                              value={hdr}
+                              onChange={(e) => {
+                                const next = [...tableBuilderHeaders];
+                                next[colIdx] = e.target.value;
+                                setTableBuilderHeaders(next);
+                              }}
+                              placeholder={`Header ${colIdx + 1}`}
+                              className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-800 dark:text-slate-100 text-center"
+                            />
+                            {tableBuilderHeaders.length > 2 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTableBuilderHeaders(tableBuilderHeaders.filter((_, i) => i !== colIdx));
+                                  setTableBuilderRows(tableBuilderRows.map((r) => r.filter((_, i) => i !== colIdx)));
+                                }}
+                                title="Remove column"
+                                className="p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded cursor-pointer shrink-0"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </th>
+                      ))}
+                      <th className="p-2 w-24 text-center">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (tableBuilderHeaders.length >= 5) return;
+                            setTableBuilderHeaders([...tableBuilderHeaders, `Column ${tableBuilderHeaders.length + 1}`]);
+                            setTableBuilderRows(tableBuilderRows.map((r) => [...r, '']));
+                          }}
+                          disabled={tableBuilderHeaders.length >= 5}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-200/80 dark:bg-slate-800 hover:bg-indigo-100 text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-40"
+                        >
+                          <Plus className="h-3 w-3" /> Col
+                        </button>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {tableBuilderRows.map((row, rowIdx) => (
+                      <tr key={rowIdx}>
+                        {tableBuilderHeaders.map((_, colIdx) => (
+                          <td key={colIdx} className="p-2 border-r border-slate-200 dark:border-slate-800">
+                            <input
+                              type="text"
+                              value={row[colIdx] || ''}
+                              onChange={(e) => {
+                                const next = tableBuilderRows.map((r, rI) =>
+                                  rI === rowIdx
+                                    ? Array.from({ length: tableBuilderHeaders.length }, (__, cI) =>
+                                        cI === colIdx ? e.target.value : (r[cI] || '')
+                                      )
+                                    : r
+                                );
+                                setTableBuilderRows(next);
+                              }}
+                              placeholder={colIdx === 0 ? 'e.g. Inputs' : 'e.g. 1 × HDMI'}
+                              className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100 focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
+                            />
+                          </td>
+                        ))}
+                        <td className="p-2 text-center">
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (rowIdx === 0) return;
+                                const next = [...tableBuilderRows];
+                                [next[rowIdx - 1], next[rowIdx]] = [next[rowIdx], next[rowIdx - 1]];
+                                setTableBuilderRows(next);
+                              }}
+                              disabled={rowIdx === 0}
+                              title="Move Up"
+                              className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 cursor-pointer"
+                            >
+                              ↑
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (rowIdx === tableBuilderRows.length - 1) return;
+                                const next = [...tableBuilderRows];
+                                [next[rowIdx + 1], next[rowIdx]] = [next[rowIdx], next[rowIdx + 1]];
+                                setTableBuilderRows(next);
+                              }}
+                              disabled={rowIdx === tableBuilderRows.length - 1}
+                              title="Move Down"
+                              className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 cursor-pointer"
+                            >
+                              ↓
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (tableBuilderRows.length <= 1) {
+                                  setTableBuilderRows([tableBuilderHeaders.map(() => '')]);
+                                } else {
+                                  setTableBuilderRows(tableBuilderRows.filter((_, i) => i !== rowIdx));
+                                }
+                              }}
+                              title="Delete Row"
+                              className="p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setTableBuilderRows([...tableBuilderRows, tableBuilderHeaders.map(() => '')])}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5 text-indigo-600" /> Add Row
+                </button>
+                <span className="text-[11px] font-mono text-slate-400">
+                  {tableBuilderRows.filter((r) => r.some((c) => c.trim())).length} populated row(s)
+                </span>
+              </div>
+
+              {/* Live Customer Preview */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 p-4">
+                <div className="text-[10px] uppercase font-mono font-medium text-slate-400 mb-2 flex items-center gap-1">
+                  <Eye className="h-3 w-3" /> Live Customer Preview
+                </div>
+                <div
+                  className="w-full max-w-full product-detailed-description"
+                  dangerouslySetInnerHTML={{
+                    __html: DOMPurify.sanitize(
+                      formatRichDescription(
+                        buildMarkdownFromTableBuilder() || 'Fill in at least one row above to preview your table.'
+                      )
+                    ),
+                  }}
+                />
+              </div>
+
+              {/* Footer */}
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowTableBuilderModal(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!buildMarkdownFromTableBuilder()}
+                  onClick={() => {
+                    const md = buildMarkdownFromTableBuilder();
+                    if (!md) return;
+                    insertIntoDescription(md, '', '');
+                    setShowTableBuilderModal(false);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-medium shadow-xs cursor-pointer flex items-center gap-1.5"
+                >
+                  <Check className="h-4 w-4" /> Insert Table into Description
+                </button>
               </div>
             </div>
           </div>

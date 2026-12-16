@@ -74,16 +74,16 @@ export const tagVariants = cva(
       },
     },
     defaultVariants: {
-      active: false,
+      active: 'false',
     },
   }
 );
 
 export interface TagProps
-  extends React.ButtonHTMLAttributes<HTMLButtonElement>,
-    VariantProps<typeof tagVariants> {
+  extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'onClick'> {
   active?: boolean;
   onRemove?: () => void;
+  onClick?: React.MouseEventHandler<HTMLButtonElement>;
 }
 
 export const Tag: React.FC<TagProps> = ({
@@ -98,7 +98,7 @@ export const Tag: React.FC<TagProps> = ({
     <button
       type="button"
       onClick={onClick}
-      className={cn(tagVariants({ active }), className)}
+      className={cn(tagVariants({ active: active ? 'true' : 'false' }), className)}
       {...props}
     >
       <span>{children}</span>

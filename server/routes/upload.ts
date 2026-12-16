@@ -140,9 +140,13 @@ async function handleLocalImageUpload(input: string, prefix = 'prod') {
   ]);
 
   const [staticUrl, staticThumbUrl] = await Promise.all([
-    saveBase64ImageToDisk(fullResult.dataUri, prefix),
-    saveBase64ImageToDisk(thumbResult.dataUri, 'thumb'),
+    saveBase64ImageToDisk(fullResult.dataUri, prefix, true),
+    saveBase64ImageToDisk(thumbResult.dataUri, 'thumb', true),
   ]);
+
+  if (!staticUrl || staticUrl.startsWith('data:')) {
+    throw new Error('Failed to write uploaded image to server disk.');
+  }
 
   return {
     url: staticUrl,
@@ -222,8 +226,12 @@ router.post('/optimize', async (req: Request, res: Response) => {
       generateThumbnailWithSharp(input, 300, 78),
     ]);
 
-    const staticUrl = await saveBase64ImageToDisk(fullResult.dataUri, 'opt');
-    const staticThumbUrl = await saveBase64ImageToDisk(thumbResult.dataUri, 'thumb');
+    const staticUrl = await saveBase64ImageToDisk(fullResult.dataUri, 'opt', true);
+    const staticThumbUrl = await saveBase64ImageToDisk(thumbResult.dataUri, 'thumb', true);
+
+    if (!staticUrl || staticUrl.startsWith('data:')) {
+      throw new Error('Failed to write optimized image to server disk.');
+    }
 
     return res.json({
       success: true,

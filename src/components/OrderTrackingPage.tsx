@@ -207,7 +207,7 @@ export default function OrderTrackingPage({
             ...it,
             hasReviewed,
             hasReview: hasReviewed,
-            canReview: Boolean(isDelivered && !hasReviewed && (it.product_id || it.productId)),
+            canReview: Boolean(isDelivered && !hasReviewed && it.productId),
           };
         });
 

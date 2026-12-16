@@ -129,6 +129,14 @@ interface DashboardAnalyticsProps {
   products: Product[];
   orders: Order[];
   onAddProduct: (newProduct: Product) => void;
+  onBulkImportProducts?: (
+    items: Partial<Product>[],
+    mode: 'create_new' | 'update_existing'
+  ) => Promise<{
+    created: Product[];
+    updated: Product[];
+    errors: Array<{ index: number; sku?: string; name?: string; error: string }>;
+  }>;
   onUpdateOrderStatus: (orderId: string, status: Order['status']) => void;
   onUpdateOrderPaymentStatus?: (orderId: string, paymentStatus: 'unpaid' | 'paid', paidNote?: string) => void;
   onDeleteProduct: (id: string, type?: 'proprietary' | 'affiliate', skipConfirm?: boolean) => void;
@@ -138,6 +146,7 @@ interface DashboardAnalyticsProps {
   onUpdateProductThreshold: (id: string, newThreshold: number) => void;
   onUpdateProductPrice?: (id: string, newPrice: number, previousPrice?: number | null) => void;
   onUpdateProductStatus?: (id: string, newStatus: 'Active' | 'Inactive' | 'Draft' | 'Archived') => void;
+  onToggleProductFeatured?: (id: string, isFeatured: boolean) => void;
   onUpdateProductPaymentRestriction?: (id: string, restriction: 'prepaid' | 'cod' | 'both') => void;
   onUpdateProductDetails?: (id: string, updatedFields: Partial<Product>) => void;
   coupons: Record<string, number | CouponItem>;
@@ -170,6 +179,7 @@ export default function DashboardAnalytics({
   products,
   orders,
   onAddProduct,
+  onBulkImportProducts,
   onUpdateOrderStatus,
   onUpdateOrderPaymentStatus,
   onDeleteProduct,
@@ -179,6 +189,7 @@ export default function DashboardAnalytics({
   onUpdateProductThreshold,
   onUpdateProductPrice = () => {},
   onUpdateProductStatus = () => {},
+  onToggleProductFeatured,
   onUpdateProductPaymentRestriction = () => {},
   onUpdateProductDetails,
   coupons,
@@ -6320,6 +6331,7 @@ admin@ropenix.co.ke`;
             onUpdateProductThreshold={onUpdateProductThreshold}
             onUpdateProductPrice={onUpdateProductPrice}
             onUpdateProductStatus={onUpdateProductStatus}
+            onToggleProductFeatured={onToggleProductFeatured}
             onBulkUploadClick={() => setShowBulkUploadModal(true)}
             onExportCatalogCSV={handleDownloadCatalogCSV}
             onBulkPriceStudioClick={() => setAdminSubTab('bulk-price')}
@@ -9996,6 +10008,18 @@ admin@ropenix.co.ke`;
               onAddProduct(newProduct);
               setLiveDbProducts((prev) => (prev ? [newProduct, ...prev] : [newProduct, ...products]));
             }}
+            onBulkImportProducts={onBulkImportProducts ? async (items, mode) => {
+              const res = await onBulkImportProducts(items, mode);
+              setLiveDbProducts((prev) => {
+                const base = prev ? [...prev] : [...products];
+                const updatedMap = new Map(res.updated.map((u) => [String(u.id), u]));
+                const existingIds = new Set(base.map((p) => String(p.id)));
+                const mergedExisting = base.map((p) => updatedMap.get(String(p.id)) || p);
+                const newlyCreated = res.created.filter((c) => !existingIds.has(String(c.id)));
+                return [...newlyCreated, ...mergedExisting];
+              });
+              return res;
+            } : undefined}
             products={effectiveProducts}
             onUpdateProductDetails={(id, updatedFields) => {
               if (onUpdateProductDetails) {
@@ -10009,6 +10033,12 @@ admin@ropenix.co.ke`;
             onAddCategory={(cat) => {
               if (!customCategories.includes(cat)) {
                 saveCategories([...customCategories, cat]);
+              }
+            }}
+            onAddCategoriesBulk={(cats) => {
+              const next = Array.from(new Set([...customCategories, ...cats.filter(Boolean)]));
+              if (next.length !== customCategories.length) {
+                saveCategories(next);
               }
             }}
           />

@@ -63,8 +63,10 @@ interface ProductStoreProps {
   initialDeepLinkOrderId?: string;
   initialCategory?: string;
   initialSubcategory?: string;
+  initialBrand?: string;
   initialFilterType?: 'All' | 'physical' | 'digital' | 'service' | 'wishlist' | 'sale';
   onCategoryChange?: (category: string, subcategory?: string) => void;
+  onBrandChange?: (brand: string) => void;
   onFilterTypeChange?: (filterType: 'All' | 'physical' | 'digital' | 'service' | 'wishlist' | 'sale') => void;
   onOpenAuthModal?: () => void;
   onProductUpdate?: (updatedProduct: Product) => void;
@@ -87,7 +89,7 @@ export default function ProductStore({
   isRestoringProduct = false,
   prefilledReviewerName = '',
   wishlist = [],
-  onToggleWishlist = () => {},
+  onToggleWishlist = () => { },
   darkMode = false,
   currency = 'KSh',
   searchQuery,
@@ -99,8 +101,10 @@ export default function ProductStore({
   initialDeepLinkOrderId,
   initialCategory,
   initialSubcategory,
+  initialBrand,
   initialFilterType,
   onCategoryChange,
+  onBrandChange,
   onFilterTypeChange,
   onOpenAuthModal,
   onProductUpdate,
@@ -153,6 +157,7 @@ export default function ProductStore({
 
   const [activeCategory, setActiveCategory] = useState(initialCategory || 'All');
   const [activeSubcategory, setActiveSubcategory] = useState(initialSubcategory || 'All');
+  const [activeBrand, setActiveBrand] = useState(initialBrand || 'All');
   const [activeType, setActiveType] = useState<'All' | 'physical' | 'digital' | 'service' | 'wishlist' | 'sale'>(
     initialFilterType || 'All'
   );
@@ -190,6 +195,12 @@ export default function ProductStore({
       setActiveSubcategory(initialSubcategory);
     }
   }, [initialSubcategory]);
+
+  React.useEffect(() => {
+    if (initialBrand !== undefined && initialBrand !== activeBrand) {
+      setActiveBrand(initialBrand);
+    }
+  }, [initialBrand]);
 
   React.useEffect(() => {
     if (initialFilterType !== undefined && initialFilterType !== activeType) {
@@ -448,7 +459,7 @@ export default function ProductStore({
     // Non-fashion categories must never be treated as fashion products
     if (catType === 'food' || catType === 'beauty') return false;
 
-    const str = `${selectedProduct.category || ''} ${selectedProduct.subcategory || ''} ${selectedProduct.name || ''} ${(selectedProduct.tags || []).join(' ')}`.toLowerCase();
+    const str = `${selectedProduct.category || ''} ${selectedProduct.subcategoryId || ''} ${selectedProduct.name || ''} ${(selectedProduct.tags || []).join(' ')}`.toLowerCase();
     const hasFashionKeyword = (
       str.includes('fashion') ||
       str.includes('apparel') ||
@@ -519,7 +530,7 @@ export default function ProductStore({
   const recommendedProducts = React.useMemo(() => {
     const wishlistSet = new Set(wishlist);
     const wishlistItems = products.filter((p) => wishlistSet.has(p.id));
-    
+
     // If the wishlist is empty, suggest the top rated/featured items excluding items in wishlist
     if (wishlistItems.length === 0) {
       return [...products]
@@ -535,7 +546,7 @@ export default function ProductStore({
       .filter((p) => !wishlistSet.has(p.id))
       .map((p) => {
         let score = 0;
-        
+
         // 1. Same category matches
         if (wishlistCategories.has(p.category)) {
           score += 10;
@@ -599,7 +610,7 @@ export default function ProductStore({
       const childSubs = storedCategories.filter(
         (c) => c.parentId === matchingCatObj.id && c.status === 'Active'
       );
-      
+
       const allowedNames = new Set([
         matchingCatObj.name.trim().toLowerCase(),
         ...childSubs.map((c) => c.name.trim().toLowerCase()),
@@ -716,24 +727,28 @@ export default function ProductStore({
     }
     const searchLower = search.trim().toLowerCase();
     const matchesSearch = !searchLower ||
-                          (p.name && p.name.toLowerCase().includes(searchLower)) ||
-                          (p.category && p.category.toLowerCase().includes(searchLower)) ||
-                          (p.sku && p.sku.toLowerCase().includes(searchLower)) ||
-                          (p.description && p.description.toLowerCase().includes(searchLower)) ||
-                          (p.tags && p.tags.some((t) => t.toLowerCase().includes(searchLower)));
+      (p.name && p.name.toLowerCase().includes(searchLower)) ||
+      (p.category && p.category.toLowerCase().includes(searchLower)) ||
+      (p.sku && p.sku.toLowerCase().includes(searchLower)) ||
+      (p.description && p.description.toLowerCase().includes(searchLower)) ||
+      (p.tags && p.tags.some((t) => t.toLowerCase().includes(searchLower)));
     const matchesCategory = matchesCategoryForProduct(p, activeCategory);
     const matchesSubcategory = matchesSubcategoryForProduct(p, activeSubcategory);
+    const matchesBrand =
+      !activeBrand ||
+      activeBrand === 'All' ||
+      (p.brand && p.brand.trim().toLowerCase() === activeBrand.trim().toLowerCase());
     const matchesType =
       activeType === 'All' ||
       (activeType === 'wishlist'
         ? wishlist.includes(p.id)
         : activeType === 'sale'
-        ? getProductDiscountInfo(p).isOnSale
-        : p.type === activeType);
+          ? getProductDiscountInfo(p).isOnSale
+          : p.type === activeType);
     const matchesPrice =
       (minPrice === '' || p.price >= Number(minPrice)) &&
       (maxPrice === '' || p.price <= Number(maxPrice));
-    return matchesSearch && matchesCategory && matchesSubcategory && matchesType && matchesPrice;
+    return matchesSearch && matchesCategory && matchesSubcategory && matchesBrand && matchesType && matchesPrice;
   });
 
   const sortedAndFilteredProducts = [...filteredProducts].sort((a, b) => {
@@ -764,7 +779,13 @@ export default function ProductStore({
   });
 
   const totalItems = sortedAndFilteredProducts.length;
-  const totalPages = Math.ceil(totalItems / itemsPerPage);
+  const totalPages = Math.max(1, Math.ceil(totalItems / itemsPerPage));
+
+  React.useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
 
   const paginatedProducts = React.useMemo(() => {
     const startIndex = (currentPage - 1) * itemsPerPage;
@@ -826,8 +847,8 @@ export default function ProductStore({
     const catObj = storedCategories.find(
       (c) =>
         (c.name.trim().toLowerCase() === catName.trim().toLowerCase() ||
-         c.slug.trim().toLowerCase() === catName.trim().toLowerCase() ||
-         c.id === catName) &&
+          c.slug.trim().toLowerCase() === catName.trim().toLowerCase() ||
+          c.id === catName) &&
         (!c.parentId || c.parentId === null)
     );
 
@@ -950,7 +971,7 @@ export default function ProductStore({
     setPriceTrackers((prev) => {
       const currentList = prev[productId] || [];
       const updatedList = currentList.filter((e) => e !== email);
-      
+
       let updated;
       if (updatedList.length === 0) {
         const { [productId]: _, ...rest } = prev;
@@ -1015,19 +1036,6 @@ export default function ProductStore({
   const handleViewCart = () => {
     if (onViewCart) {
       onViewCart();
-    } else if (onBuyNow && selectedProduct) {
-      const activeVariant = resolveProductVariant(selectedProduct, selectedVars);
-      const dInfo = getProductDiscountInfo(selectedProduct, activeVariant);
-      const productToAdd: Product = {
-        ...selectedProduct,
-        price: dInfo.currentPrice,
-        originalPrice: dInfo.originalPrice ?? selectedProduct.originalPrice ?? (selectedProduct as any).original_price,
-        original_price: dInfo.originalPrice ?? (selectedProduct as any).original_price ?? selectedProduct.originalPrice,
-        compareAtPrice: dInfo.originalPrice ?? selectedProduct.compareAtPrice ?? (selectedProduct as any).compare_at_price,
-        compare_at_price: dInfo.originalPrice ?? (selectedProduct as any).compare_at_price ?? selectedProduct.compareAtPrice,
-        sku: activeVariant?.sku || selectedProduct.sku,
-      };
-      onBuyNow(productToAdd, 0, selectedVars);
     } else {
       window.dispatchEvent(new CustomEvent('veloce_navigate_tab', { detail: 'checkout' }));
     }
@@ -1106,34 +1114,43 @@ export default function ProductStore({
             <ArrowLeft className="h-4 w-4 transition-transform group-hover:-translate-x-1" />
             Back to Catalog Grid
           </button>
-          
+
           <div className="mt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
             {/* Breadcrumb path */}
             <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-mono text-gray-400 dark:text-gray-500 overflow-x-auto scrollbar-none whitespace-nowrap min-w-0 py-0.5">
-              <button
-                type="button"
+              <a
+                href="/store"
                 className="text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer shrink-0 font-medium"
-                onClick={() => setSelectedProduct(null)}
+                onClick={(e) => {
+                  e.preventDefault();
+                  setActiveBrand('All');
+                  if (onBrandChange) onBrandChange('All');
+                  setSelectedProduct(null);
+                }}
               >
                 Catalog
-              </button>
+              </a>
               <span className="text-slate-300 dark:text-slate-700 shrink-0">/</span>
-              <button
-                type="button"
-                onClick={() => {
+              <a
+                href={`/store?category=${encodeURIComponent(selectedProduct.category || 'All')}`}
+                onClick={(e) => {
+                  e.preventDefault();
                   setActiveCategory(selectedProduct.category);
+                  setActiveBrand('All');
+                  if (onCategoryChange) onCategoryChange(selectedProduct.category, 'All');
+                  if (onBrandChange) onBrandChange('All');
                   setSelectedProduct(null);
                 }}
                 className="text-gray-500 dark:text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:underline cursor-pointer shrink-0"
               >
                 {selectedProduct.category}
-              </button>
+              </a>
               <span className="text-slate-300 dark:text-slate-700 shrink-0">/</span>
               <span className="text-gray-900 dark:text-gray-100 font-semibold truncate max-w-[150px] xs:max-w-[200px] sm:max-w-[320px] md:max-w-none">
                 {selectedProduct.name}
               </span>
             </nav>
-            
+
             {/* Action buttons */}
             <div className="flex items-center gap-2 shrink-0 overflow-x-auto scrollbar-none pt-1 sm:pt-0">
               {onEditProduct && (
@@ -1174,7 +1191,7 @@ export default function ProductStore({
 
         {/* Dedicated Two-Column Visual Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 xl:gap-10 items-start">
-          
+
           {/* Left Column: Color-Aware Dynamic Image Gallery & System Spec Sheet */}
           <div className="lg:col-span-5 flex flex-col gap-6 lg:sticky lg:top-32 self-start">
             {(() => {
@@ -1187,7 +1204,7 @@ export default function ProductStore({
 
               return (
                 <>
-                  <div 
+                  <div
                     className="group relative overflow-hidden rounded-2xl bg-gray-50/50 dark:bg-slate-900 shadow-xs selection:bg-none cursor-zoom-in aspect-square flex items-center justify-center w-full p-0"
                     onMouseEnter={() => setIsZoomed(true)}
                     onMouseLeave={() => setIsZoomed(false)}
@@ -1202,7 +1219,7 @@ export default function ProductStore({
                       <LazyImage
                         src={currentImageSrc}
                         fallbackSrc={mainImg}
-                        alt={`${selectedProduct.name}${selectedColorName ? ` - ${selectedColorName}` : ''}`}
+                        alt={`${selectedProduct.name}${selectedProduct.brand ? ` by ${selectedProduct.brand}` : ''}${selectedColorName ? ` (${selectedColorName})` : ''} in Kenya`}
                         priority={true}
                         width={600}
                         height={600}
@@ -1225,11 +1242,10 @@ export default function ProductStore({
                           key={index}
                           type="button"
                           onClick={() => setActiveImageIndex(index)}
-                          className={`relative w-16 h-16 border bg-white dark:bg-slate-900 cursor-pointer transition-all focus:outline-none rounded-lg p-0.5 overflow-hidden ${
-                            safeActiveIndex === index
-                              ? 'border-indigo-600 ring-2 ring-indigo-100 dark:ring-indigo-900'
-                              : 'border-gray-200 dark:border-slate-800 hover:border-gray-400 dark:hover:border-slate-600'
-                          }`}
+                          className={`relative w-16 h-16 border bg-white dark:bg-slate-900 cursor-pointer transition-all focus:outline-none rounded-lg p-0.5 overflow-hidden ${safeActiveIndex === index
+                            ? 'border-indigo-600 ring-2 ring-indigo-100 dark:ring-indigo-900'
+                            : 'border-gray-200 dark:border-slate-800 hover:border-gray-400 dark:hover:border-slate-600'
+                            }`}
                         >
                           <LazyImage
                             src={imgUrl}
@@ -1279,8 +1295,8 @@ export default function ProductStore({
               const effectiveCompareAt = discountInfo.originalPrice;
               const hasDiscount = discountInfo.hasDiscount;
               const discountPercent = discountInfo.discountPercent;
-              const effectiveStock = activeVariant?.stockQty !== undefined 
-                ? activeVariant.stockQty 
+              const effectiveStock = activeVariant?.stockQty !== undefined
+                ? activeVariant.stockQty
                 : (activeVariant?.stock !== undefined ? activeVariant.stock : selectedProduct.stock);
               const effectiveSku = activeVariant?.sku || selectedProduct.sku;
               const isVariantInactive = activeVariant ? activeVariant.active === false : false;
@@ -1306,10 +1322,23 @@ export default function ProductStore({
                       {selectedProduct.brand && (
                         <>
                           <span className="text-gray-300 dark:text-gray-700 font-mono">•</span>
-                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-gray-750 dark:text-gray-200 font-mono bg-gray-100 dark:bg-gray-800 px-2 py-0.5 rounded border border-gray-200/70 dark:border-gray-700">
+                          <a
+                            href={`/store?brand=${encodeURIComponent(selectedProduct.brand)}`}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              const brandVal = selectedProduct.brand || 'All';
+                              setActiveBrand(brandVal);
+                              setActiveCategory('All');
+                              setActiveSubcategory('All');
+                              if (onCategoryChange) onCategoryChange('All', 'All');
+                              if (onBrandChange) onBrandChange(brandVal);
+                              setSelectedProduct(null);
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-800 dark:text-gray-200 font-mono bg-gray-100 dark:bg-gray-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 hover:text-indigo-600 dark:hover:text-indigo-300 px-2 py-0.5 rounded border border-gray-200/70 dark:border-gray-700 transition-colors cursor-pointer"
+                          >
                             <Tag className="h-3 w-3 text-indigo-500" />
                             {selectedProduct.brand}
-                          </span>
+                          </a>
                         </>
                       )}
                       {effectiveSku && (
@@ -1332,7 +1361,7 @@ export default function ProductStore({
                       )}
                     </div>
                     <h1 className="font-display font-bold text-lg sm:text-xl md:text-2xl text-gray-900 dark:text-gray-50 tracking-tight mt-1 leading-snug break-words">{selectedProduct.name}</h1>
-                    
+
                     <div className="mt-3 flex items-center gap-2 flex-wrap">
                       {(() => {
                         const effectiveReviewsCount = detailReviewsSummary
@@ -1354,9 +1383,8 @@ export default function ProductStore({
                                 {Array.from({ length: 5 }).map((_, i) => (
                                   <Star
                                     key={i}
-                                    className={`h-4 w-4 ${
-                                      i < Math.floor(effectiveRating) ? 'text-amber-500 fill-amber-500' : 'text-gray-200 dark:text-gray-800'
-                                    }`}
+                                    className={`h-4 w-4 ${i < Math.floor(effectiveRating) ? 'text-amber-500 fill-amber-500' : 'text-gray-200 dark:text-gray-800'
+                                      }`}
                                   />
                                 ))}
                               </div>
@@ -1398,21 +1426,21 @@ export default function ProductStore({
                     </div>
                   </div>
 
-              {/* Short description overview */}
-              {(() => {
-                const rawShort = (selectedProduct.shortDescription || (selectedProduct as any).short_description)?.trim();
-                const content = rawShort || cleanDescriptionExcerpt(selectedProduct.description, 180);
-                if (!content) return null;
+                  {/* Short description overview */}
+                  {(() => {
+                    const rawShort = (selectedProduct.shortDescription || (selectedProduct as any).short_description)?.trim();
+                    const content = rawShort || cleanDescriptionExcerpt(selectedProduct.description, 180);
+                    if (!content) return null;
 
-                return (
-                  <div 
-                    className="text-sm text-gray-600 dark:text-gray-300 leading-relaxed font-normal py-2 space-y-2 w-full break-words"
-                    dangerouslySetInnerHTML={{
-                      __html: formatRichDescription(content)
-                    }}
-                  />
-                );
-              })()}
+                    return (
+                      <div
+                        className="text-sm text-gray-600 dark:text-gray-300 leading-relaxed font-normal py-2 space-y-2 w-full break-words"
+                        dangerouslySetInnerHTML={{
+                          __html: formatRichDescription(content)
+                        }}
+                      />
+                    );
+                  })()}
 
                   {/* Dynamic Unified Variant Options (Supports options, variantMatrix, variations, colorOptions, availableSizes & category defaults) */}
                   {(() => {
@@ -1485,11 +1513,10 @@ export default function ProductStore({
                                           }));
                                           setActiveImageIndex(0);
                                         }}
-                                        className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-mono font-medium transition-all cursor-pointer shadow-3xs ${
-                                          isSelected
-                                            ? 'border-indigo-600 dark:border-indigo-500 bg-indigo-50/40 dark:bg-indigo-950/40 text-indigo-950 dark:text-indigo-200 ring-2 ring-indigo-500/20'
-                                            : 'border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:border-gray-300 hover:bg-gray-50 dark:hover:bg-gray-850'
-                                        }`}
+                                        className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-mono font-medium transition-all cursor-pointer shadow-3xs ${isSelected
+                                          ? 'border-indigo-600 dark:border-indigo-500 bg-indigo-50/40 dark:bg-indigo-950/40 text-indigo-950 dark:text-indigo-200 ring-2 ring-indigo-500/20'
+                                          : 'border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:border-gray-300 hover:bg-gray-50 dark:hover:bg-gray-850'
+                                          }`}
                                       >
                                         <span
                                           className="h-4 w-4 rounded-full border border-black/15 shadow-inner flex-shrink-0"
@@ -1515,13 +1542,12 @@ export default function ProductStore({
                                           [group.name.toLowerCase()]: val.name,
                                         }))
                                       }
-                                      className={`relative inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-xs font-mono font-medium transition-all cursor-pointer shadow-3xs ${
-                                        isSelected
-                                          ? 'border-indigo-600 dark:border-indigo-500 bg-indigo-50/40 dark:bg-indigo-950/40 text-indigo-950 dark:text-indigo-200 ring-2 ring-indigo-500/20'
-                                          : isSoldOut
+                                      className={`relative inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-xs font-mono font-medium transition-all cursor-pointer shadow-3xs ${isSelected
+                                        ? 'border-indigo-600 dark:border-indigo-500 bg-indigo-50/40 dark:bg-indigo-950/40 text-indigo-950 dark:text-indigo-200 ring-2 ring-indigo-500/20'
+                                        : isSoldOut
                                           ? 'border-dashed border-gray-300 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-900/50 text-gray-400 dark:text-gray-600 hover:border-gray-400'
                                           : 'border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:border-gray-300 hover:bg-gray-50 dark:hover:bg-gray-850'
-                                      }`}
+                                        }`}
                                     >
                                       <span className={isSoldOut ? 'line-through opacity-70' : ''}>{val.name}</span>
                                       {isSoldOut && (
@@ -1585,11 +1611,10 @@ export default function ProductStore({
                           ✕ {isVariantInactive ? 'Option Unavailable' : 'Out of Stock'}
                         </span>
                       ) : (
-                        <span className={`font-medium rounded-lg px-3 py-1.5 flex items-center gap-2 w-fit border ${
-                          effectiveStock !== null && effectiveStock <= 5
-                            ? 'text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/20 border-amber-200 dark:border-amber-900/50'
-                            : 'text-emerald-700 dark:text-emerald-450 bg-emerald-50 dark:bg-emerald-950/15 border-emerald-100/50 dark:border-emerald-900/40'
-                        }`}>
+                        <span className={`font-medium rounded-lg px-3 py-1.5 flex items-center gap-2 w-fit border ${effectiveStock !== null && effectiveStock <= 5
+                          ? 'text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/20 border-amber-200 dark:border-amber-900/50'
+                          : 'text-emerald-700 dark:text-emerald-450 bg-emerald-50 dark:bg-emerald-950/15 border-emerald-100/50 dark:border-emerald-900/40'
+                          }`}>
                           ✓ {effectiveStock !== null ? `${effectiveStock} units available` : 'In stock & ready to ship'}
                         </span>
                       )}
@@ -1630,13 +1655,12 @@ export default function ProductStore({
                             type="button"
                             id="btn-detail-add-view-cart"
                             onClick={showViewCart ? handleViewCart : handleCartAdd}
-                            className={`w-full sm:w-auto inline-flex h-12 items-center justify-center gap-2.5 rounded-xl px-8 font-display text-sm font-bold transition-all cursor-pointer shadow-md active:scale-95 whitespace-nowrap ${
-                              isJustAdded
-                                ? 'bg-emerald-600 dark:bg-emerald-500 text-white ring-2 ring-emerald-400/60 shadow-emerald-600/25 animate-pulse'
-                                : showViewCart
+                            className={`w-full sm:w-auto inline-flex h-12 items-center justify-center gap-2.5 rounded-xl px-8 font-display text-sm font-bold transition-all cursor-pointer shadow-md active:scale-95 whitespace-nowrap ${isJustAdded
+                              ? 'bg-emerald-600 dark:bg-emerald-500 text-white ring-2 ring-emerald-400/60 shadow-emerald-600/25 animate-pulse'
+                              : showViewCart
                                 ? 'bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-600 text-white shadow-emerald-600/20 hover:shadow-emerald-600/30 ring-1 ring-emerald-500/50'
                                 : 'bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600 text-white shadow-indigo-600/25 hover:shadow-indigo-600/35 hover:scale-101'
-                            }`}
+                              }`}
                             title={isJustAdded ? 'Added to cart successfully!' : showViewCart ? 'Click to proceed to cart and checkout' : 'Add product to cart'}
                           >
                             {isJustAdded ? (
@@ -1664,18 +1688,18 @@ export default function ProductStore({
               );
             })()}
 
-              {/* Toast confirmation */}
-              {addedToCartToast && (
-                <div className="flex items-center gap-2 rounded-lg bg-emerald-50 border border-emerald-100 p-3 text-xs text-emerald-800 animate-in fade-in duration-200">
-                  <Check className="h-4 w-4 text-emerald-600 shrink-0" />
-                  <span className="font-medium">Success: {selectedProduct.name} appended to your Checkout Cart!</span>
-                </div>
-              )}
+            {/* Toast confirmation */}
+            {addedToCartToast && (
+              <div className="flex items-center gap-2 rounded-lg bg-emerald-50 border border-emerald-100 p-3 text-xs text-emerald-800 animate-in fade-in duration-200">
+                <Check className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span className="font-medium">Success: {selectedProduct.name} appended to your Checkout Cart!</span>
+              </div>
+            )}
 
 
 
-            </div>
           </div>
+        </div>
 
         {isShareModalOpen && shareTargetProduct && (
           <ProductShareModal
@@ -1714,55 +1738,50 @@ export default function ProductStore({
             <button
               type="button"
               onClick={() => setDetailActiveTab('description')}
-              className={`pb-3 text-xs sm:text-sm font-medium font-mono uppercase tracking-wider border-b-2 px-2 transition-colors shrink-0 whitespace-nowrap cursor-pointer ${
-                detailActiveTab === 'description'
-                  ? 'border-indigo-600 text-indigo-705 dark:border-indigo-400 dark:text-indigo-400 font-medium'
-                  : 'border-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'
-              }`}
+              className={`pb-3 text-xs sm:text-sm font-medium font-mono uppercase tracking-wider border-b-2 px-2 transition-colors shrink-0 whitespace-nowrap cursor-pointer ${detailActiveTab === 'description'
+                ? 'border-indigo-600 text-indigo-705 dark:border-indigo-400 dark:text-indigo-400 font-medium'
+                : 'border-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'
+                }`}
             >
               Details
             </button>
             <button
               type="button"
               onClick={() => setDetailActiveTab('features')}
-              className={`pb-3 text-xs sm:text-sm font-medium font-mono uppercase tracking-wider border-b-2 px-2 transition-colors shrink-0 whitespace-nowrap cursor-pointer ${
-                detailActiveTab === 'features'
-                  ? 'border-indigo-600 text-indigo-705 dark:border-indigo-400 dark:text-indigo-400 font-medium'
-                  : 'border-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'
-              }`}
+              className={`pb-3 text-xs sm:text-sm font-medium font-mono uppercase tracking-wider border-b-2 px-2 transition-colors shrink-0 whitespace-nowrap cursor-pointer ${detailActiveTab === 'features'
+                ? 'border-indigo-600 text-indigo-705 dark:border-indigo-400 dark:text-indigo-400 font-medium'
+                : 'border-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'
+                }`}
             >
               Features
             </button>
             <button
               type="button"
               onClick={() => setDetailActiveTab('specifications')}
-              className={`pb-3 text-xs sm:text-sm font-medium font-mono uppercase tracking-wider border-b-2 px-2 transition-colors shrink-0 whitespace-nowrap cursor-pointer ${
-                detailActiveTab === 'specifications'
-                  ? 'border-indigo-600 text-indigo-705 dark:border-indigo-400 dark:text-indigo-400 font-medium'
-                  : 'border-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'
-              }`}
+              className={`pb-3 text-xs sm:text-sm font-medium font-mono uppercase tracking-wider border-b-2 px-2 transition-colors shrink-0 whitespace-nowrap cursor-pointer ${detailActiveTab === 'specifications'
+                ? 'border-indigo-600 text-indigo-705 dark:border-indigo-400 dark:text-indigo-400 font-medium'
+                : 'border-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'
+                }`}
             >
               Specs
             </button>
             <button
               type="button"
               onClick={() => setDetailActiveTab('whatsInTheBox')}
-              className={`pb-3 text-xs sm:text-sm font-medium font-mono uppercase tracking-wider border-b-2 px-2 transition-colors shrink-0 whitespace-nowrap cursor-pointer ${
-                detailActiveTab === 'whatsInTheBox'
-                  ? 'border-indigo-600 text-indigo-705 dark:border-indigo-400 dark:text-indigo-400 font-medium'
-                  : 'border-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'
-              }`}
+              className={`pb-3 text-xs sm:text-sm font-medium font-mono uppercase tracking-wider border-b-2 px-2 transition-colors shrink-0 whitespace-nowrap cursor-pointer ${detailActiveTab === 'whatsInTheBox'
+                ? 'border-indigo-600 text-indigo-705 dark:border-indigo-400 dark:text-indigo-400 font-medium'
+                : 'border-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'
+                }`}
             >
               In the Box
             </button>
             <button
               type="button"
               onClick={() => setDetailActiveTab('categoryInfo')}
-              className={`pb-3 text-xs sm:text-sm font-medium font-mono uppercase tracking-wider border-b-2 px-2 transition-colors shrink-0 whitespace-nowrap cursor-pointer ${
-                detailActiveTab === 'categoryInfo'
-                  ? 'border-indigo-600 text-indigo-705 dark:border-indigo-400 dark:text-indigo-400 font-medium'
-                  : 'border-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'
-              }`}
+              className={`pb-3 text-xs sm:text-sm font-medium font-mono uppercase tracking-wider border-b-2 px-2 transition-colors shrink-0 whitespace-nowrap cursor-pointer ${detailActiveTab === 'categoryInfo'
+                ? 'border-indigo-600 text-indigo-705 dark:border-indigo-400 dark:text-indigo-400 font-medium'
+                : 'border-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'
+                }`}
             >
               Care & Info
             </button>
@@ -1773,11 +1792,10 @@ export default function ProductStore({
                 <button
                   type="button"
                   onClick={() => setDetailActiveTab('sizeGuide')}
-                  className={`pb-3 text-xs sm:text-sm font-medium font-mono uppercase tracking-wider border-b-2 px-2 transition-colors shrink-0 whitespace-nowrap cursor-pointer flex items-center gap-1.5 ${
-                    detailActiveTab === 'sizeGuide'
-                      ? 'border-indigo-600 text-indigo-705 dark:border-indigo-400 dark:text-indigo-400 font-medium'
-                      : 'border-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'
-                  }`}
+                  className={`pb-3 text-xs sm:text-sm font-medium font-mono uppercase tracking-wider border-b-2 px-2 transition-colors shrink-0 whitespace-nowrap cursor-pointer flex items-center gap-1.5 ${detailActiveTab === 'sizeGuide'
+                    ? 'border-indigo-600 text-indigo-705 dark:border-indigo-400 dark:text-indigo-400 font-medium'
+                    : 'border-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'
+                    }`}
                 >
                   <Ruler className="w-3.5 h-3.5" />
                   <span>Size Guide &amp; Fit</span>
@@ -1791,11 +1809,11 @@ export default function ProductStore({
               <div className="flex flex-col gap-3 w-full">
                 <h4 className="font-display text-xs font-medium text-gray-900 dark:text-white uppercase tracking-wider">Detailed Description</h4>
                 {(selectedProduct.detailedDescription || (selectedProduct as any).detailed_description || selectedProduct.description) ? (
-                  <div 
+                  <div
                     className="w-full max-w-full space-y-3.5 text-xs sm:text-sm text-gray-650 dark:text-gray-300 product-detailed-description break-words"
-                    dangerouslySetInnerHTML={{ 
-                      __html: formatRichDescription(selectedProduct.detailedDescription || (selectedProduct as any).detailed_description || selectedProduct.description) 
-                    }} 
+                    dangerouslySetInnerHTML={{
+                      __html: formatRichDescription(selectedProduct.detailedDescription || (selectedProduct as any).detailed_description || selectedProduct.description)
+                    }}
                   />
                 ) : (
                   <p className="font-extralight text-gray-500 italic">No detailed overview provided for this product.</p>
@@ -1829,11 +1847,10 @@ export default function ProductStore({
                     <table className="w-full text-left text-xs border-collapse">
                       <tbody>
                         {selectedProduct.specifications.map((spec, idx) => (
-                          <tr 
-                            key={idx} 
-                            className={`border-b border-gray-100 dark:border-gray-850/60 ${
-                              idx % 2 === 0 ? 'bg-gray-50/50 dark:bg-gray-900/30' : 'bg-white dark:bg-gray-950/20'
-                            }`}
+                          <tr
+                            key={idx}
+                            className={`border-b border-gray-100 dark:border-gray-850/60 ${idx % 2 === 0 ? 'bg-gray-50/50 dark:bg-gray-900/30' : 'bg-white dark:bg-gray-950/20'
+                              }`}
                           >
                             <td className="py-2.5 px-4 font-mono text-[10px] uppercase font-bold text-gray-400 w-1/4 shrink-0">
                               {spec.key}
@@ -2066,6 +2083,103 @@ export default function ProductStore({
           </div>
         </div>
 
+        {/* Product FAQ & Kenya Buying Guide Section */}
+        <section
+          aria-labelledby="product-buying-faq-heading"
+          className="mt-10 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-6 sm:p-8"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200/80 dark:border-slate-800">
+            <div>
+              <p className="text-[11px] uppercase tracking-widest font-semibold text-indigo-600 dark:text-indigo-400">
+                Quick Buyer Information — Kenya
+              </p>
+              <h2 id="product-buying-faq-heading" className="text-base sm:text-lg font-semibold text-slate-950 dark:text-white mt-0.5">
+                Frequently Asked Questions about {selectedProduct.name}
+              </h2>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {selectedProduct.category && (
+                <a
+                  href={`/store?category=${encodeURIComponent(selectedProduct.category)}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setActiveCategory(selectedProduct.category);
+                    setActiveBrand('All');
+                    if (onCategoryChange) onCategoryChange(selectedProduct.category, 'All');
+                    if (onBrandChange) onBrandChange('All');
+                    setSelectedProduct(null);
+                  }}
+                  className="px-3 py-1 rounded-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
+                >
+                  All {selectedProduct.category}
+                </a>
+              )}
+              {selectedProduct.brand && (
+                <a
+                  href={`/store?brand=${encodeURIComponent(selectedProduct.brand)}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    const brandVal = selectedProduct.brand || 'All';
+                    setActiveBrand(brandVal);
+                    setActiveCategory('All');
+                    if (onCategoryChange) onCategoryChange('All', 'All');
+                    if (onBrandChange) onBrandChange(brandVal);
+                    setSelectedProduct(null);
+                  }}
+                  className="px-3 py-1 rounded-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
+                >
+                  More {selectedProduct.brand} in Kenya
+                </a>
+              )}
+            </div>
+          </div>
+
+          <dl className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-5 text-sm">
+            <div className="rounded-xl bg-white dark:bg-slate-950/80 border border-slate-200/70 dark:border-slate-800 p-4">
+              <dt className="font-semibold text-slate-900 dark:text-white mb-1.5">
+                What is the price &amp; availability of {selectedProduct.name} in Kenya?
+              </dt>
+              <dd className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                {selectedProduct.name} is listed on Ropenix at <span className="font-medium text-slate-900 dark:text-white">{formatPrice(selectedProduct.price, currency)}</span> (KES).{' '}
+                {((selectedProduct as any).stockQty ?? selectedProduct.stock ?? 1) > 0 && String(selectedProduct.status || '').toLowerCase() !== 'out of stock'
+                  ? 'It is currently available for online ordering.'
+                  : 'This item is currently out of stock — check back or contact support for restock timelines.'}
+                {selectedProduct.sku ? ` Reference SKU: ${selectedProduct.sku}.` : ''}
+              </dd>
+            </div>
+
+            <div className="rounded-xl bg-white dark:bg-slate-950/80 border border-slate-200/70 dark:border-slate-800 p-4">
+              <dt className="font-semibold text-slate-900 dark:text-white mb-1.5">
+                Where does Ropenix deliver in Kenya?
+              </dt>
+              <dd className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                Ropenix dispatches across Nairobi (rider delivery and PickUp Mtaani points) and nationwide across Kenya including Mombasa, Kisumu, Nakuru, Eldoret, and major counties. Exact delivery fees in KES appear at checkout.
+              </dd>
+            </div>
+
+            <div className="rounded-xl bg-white dark:bg-slate-950/80 border border-slate-200/70 dark:border-slate-800 p-4">
+              <dt className="font-semibold text-slate-900 dark:text-white mb-1.5">
+                Does {selectedProduct.name} come with a warranty &amp; return coverage?
+              </dt>
+              <dd className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                Eligible hardware and branded goods carry applicable manufacturer warranty coverage. Damaged, defective, or incorrect items upon delivery can be reported with your order ID — see our{' '}
+                <a href="/shipping-returns" className="text-indigo-600 dark:text-indigo-400 underline">
+                  Delivery, Returns &amp; Warranty Policy
+                </a>.
+              </dd>
+            </div>
+
+            <div className="rounded-xl bg-white dark:bg-slate-950/80 border border-slate-200/70 dark:border-slate-800 p-4">
+              <dt className="font-semibold text-slate-900 dark:text-white mb-1.5">
+                How can customers purchase this product?
+              </dt>
+              <dd className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                Select any required option or variant above and click Add to Cart or Buy Now. You can pay securely in Kenyan Shillings (KES) via M-Pesa, supported card checkout, or eligible delivery options.
+              </dd>
+            </div>
+          </dl>
+        </section>
+
         {/* Customer Feedback Section */}
         {(() => {
           const effectiveReviews = detailReviews !== null ? detailReviews : (selectedProduct.reviews || []);
@@ -2151,11 +2265,10 @@ export default function ProductStore({
                         {Array.from({ length: 5 }).map((_, idx) => (
                           <Star
                             key={idx}
-                            className={`h-4 w-4 ${
-                              idx < Math.round(avgRating)
-                                ? 'fill-[#f68b1e] text-[#f68b1e]'
-                                : 'fill-gray-200 text-gray-200 dark:fill-gray-700 dark:text-gray-700'
-                            }`}
+                            className={`h-4 w-4 ${idx < Math.round(avgRating)
+                              ? 'fill-[#f68b1e] text-[#f68b1e]'
+                              : 'fill-gray-200 text-gray-200 dark:fill-gray-700 dark:text-gray-700'
+                              }`}
                           />
                         ))}
                       </div>
@@ -2207,11 +2320,10 @@ export default function ProductStore({
                               {Array.from({ length: 5 }).map((_, idx) => (
                                 <Star
                                   key={idx}
-                                  className={`h-3.5 w-3.5 ${
-                                    idx < (rev.rating || 5)
-                                      ? 'fill-[#f68b1e] text-[#f68b1e]'
-                                      : 'fill-gray-200 text-gray-200 dark:fill-gray-700 dark:text-gray-700'
-                                  }`}
+                                  className={`h-3.5 w-3.5 ${idx < (rev.rating || 5)
+                                    ? 'fill-[#f68b1e] text-[#f68b1e]'
+                                    : 'fill-gray-200 text-gray-200 dark:fill-gray-700 dark:text-gray-700'
+                                    }`}
                                 />
                               ))}
                             </div>
@@ -2299,10 +2411,10 @@ export default function ProductStore({
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                 {matches.map(({ p, matchCount }) => {
-                  const shareUrl = typeof window !== 'undefined' 
-                    ? `${window.location.origin}${window.location.pathname}?product=${p.id}` 
+                  const shareUrl = typeof window !== 'undefined'
+                    ? `${window.location.origin}${window.location.pathname}?product=${p.id}`
                     : `https://ropenix.co.ke/catalog?product=${p.id}`;
-                  
+
                   const shareText = `Check out this incredible ${p.name} on Ropenix Collections! Dynamic high-quality design for active systems.`;
                   const twitterShareUrl = `https://twitter.com/intent/tweet?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(shareText)}`;
                   const linkedinShareUrl = `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(shareUrl)}`;
@@ -2323,7 +2435,7 @@ export default function ProductStore({
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                             />
                           </div>
-                          
+
                           <div className="min-w-0 flex-1">
                             <h4 className="font-display font-medium text-sm text-gray-950 group-hover:text-indigo-655 transition-colors line-clamp-1" title={p.name}>
                               {p.name}
@@ -2367,11 +2479,10 @@ export default function ProductStore({
                             return (
                               <span
                                 key={trimmedTag}
-                                className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded flex items-center gap-0.5 ${
-                                  isSharedTag
-                                    ? 'bg-indigo-600 text-white border border-indigo-600 shadow-3xs'
-                                    : 'bg-gray-100 text-gray-500 border border-gray-200 font-medium'
-                                }`}
+                                className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded flex items-center gap-0.5 ${isSharedTag
+                                  ? 'bg-indigo-600 text-white border border-indigo-600 shadow-3xs'
+                                  : 'bg-gray-100 text-gray-500 border border-gray-200 font-medium'
+                                  }`}
                               >
                                 <Tag className="h-2 w-2" />
                                 {trimmedTag}
@@ -2390,7 +2501,7 @@ export default function ProductStore({
 
                         <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
                           <span className="text-[8.5px] text-gray-400 font-mono font-bold uppercase tracking-wider">Post:</span>
-                          
+
                           <a
                             href={twitterShareUrl}
                             target="_blank"
@@ -2441,10 +2552,36 @@ export default function ProductStore({
       {/* Search and Filters Header */}
       <div className="border-b border-slate-200/80 dark:border-slate-800 pb-5 mb-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
-          <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-950 dark:text-white tracking-tight">Ropenix Store</h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 font-normal mt-1">Proprietary high-end workspace objects and downloadable resources.</p>
+          <h1 className="font-display text-xl sm:text-2xl font-semibold text-slate-950 dark:text-white tracking-tight">
+            {activeBrand && activeBrand !== 'All'
+              ? `${activeBrand} Products in Kenya`
+              : activeCategory && activeCategory !== 'All'
+                ? `${activeCategory} in Kenya`
+                : 'Ropenix Store Kenya'}
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 font-normal mt-1">
+            Shop curated electronics, monitors, laptops, lifestyle essentials &amp; accessories in Kenya — prices in KES (KSh).
+          </p>
+          {activeBrand && activeBrand !== 'All' && (
+            <div className="mt-2 flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
+                Brand: {activeBrand}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveBrand('All');
+                    if (onBrandChange) onBrandChange('All');
+                  }}
+                  aria-label="Clear brand filter"
+                  className="hover:text-indigo-950 dark:hover:text-white cursor-pointer"
+                >
+                  ×
+                </button>
+              </span>
+            </div>
+          )}
         </div>
-        
+
         {/* Real-time search by name, description, or tags */}
         <div className="relative w-full md:w-80">
           <Search className="absolute top-3 left-3.5 h-4 w-4 text-indigo-500 dark:text-indigo-400" />
@@ -2480,18 +2617,16 @@ export default function ProductStore({
               setCurrentPage(1);
               if (onCategoryChange) onCategoryChange('All', 'All');
             }}
-            className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border ${
-              activeCategory === 'All' && activeType !== 'sale'
-                ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
-                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-indigo-300'
-            }`}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border ${activeCategory === 'All' && activeType !== 'sale'
+              ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-indigo-300'
+              }`}
           >
             <span>All</span>
-            <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${
-              activeCategory === 'All' && activeType !== 'sale'
-                ? 'bg-white/20 text-white'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
-            }`}>
+            <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${activeCategory === 'All' && activeType !== 'sale'
+              ? 'bg-white/20 text-white'
+              : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+              }`}>
               {products.filter(p => !isProductHiddenFromStorefront(p)).length}
             </span>
           </button>
@@ -2503,11 +2638,10 @@ export default function ProductStore({
               setCurrentPage(1);
               if (onFilterTypeChange) onFilterTypeChange('sale');
             }}
-            className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border ${
-              activeType === 'sale'
-                ? 'bg-amber-500 border-amber-500 text-white shadow-sm'
-                : 'bg-white dark:bg-slate-900 border-amber-200 dark:border-amber-900/50 text-amber-700 dark:text-amber-400 hover:border-amber-300'
-            }`}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border ${activeType === 'sale'
+              ? 'bg-amber-500 border-amber-500 text-white shadow-sm'
+              : 'bg-white dark:bg-slate-900 border-amber-200 dark:border-amber-900/50 text-amber-700 dark:text-amber-400 hover:border-amber-300'
+              }`}
           >
             <Flame className="w-3.5 h-3.5 fill-current text-amber-400" />
             <span>On Sale</span>
@@ -2529,18 +2663,16 @@ export default function ProductStore({
                   if (onCategoryChange) onCategoryChange(cat, 'All');
                   if (onFilterTypeChange) onFilterTypeChange('All');
                 }}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border ${
-                  isCatActive
-                    ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
-                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-indigo-300'
-                }`}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border ${isCatActive
+                  ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-indigo-300'
+                  }`}
               >
                 <span>{cat}</span>
-                <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${
-                  isCatActive
-                    ? 'bg-white/20 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
-                }`}>
+                <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${isCatActive
+                  ? 'bg-white/20 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                  }`}>
                   {catCount}
                 </span>
               </button>
@@ -2573,7 +2705,7 @@ export default function ProductStore({
 
           {/* Actual Filter Controls */}
           <div className={`${isMobileFiltersOpen ? 'grid grid-cols-1 sm:grid-cols-2 gap-4' : 'hidden'} lg:flex lg:flex-col lg:gap-5 lg:sticky lg:top-32 lg:max-h-[calc(100vh-9rem)] lg:overflow-y-auto no-scrollbar lg:pr-1 self-start`}>
-            
+
             {/* Search Input widget */}
             <div className="rounded-xl border border-gray-150 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 shadow-3xs">
               <h3 className="text-[10px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500 font-mono mb-2">Search Catalog</h3>
@@ -2610,9 +2742,9 @@ export default function ProductStore({
               </div>
               <div className="flex flex-col gap-1.5">
                 {[
-                  { 
-                    id: 'All', 
-                    label: 'All Formats', 
+                  {
+                    id: 'All',
+                    label: 'All Formats',
                     description: 'Full workspace ledger items',
                     count: products.filter(p => !isProductHiddenFromStorefront(p)).length,
                     icon: <Layers className="h-4 w-4" />,
@@ -2621,9 +2753,9 @@ export default function ProductStore({
                     badgeActive: 'bg-white/20 text-white',
                     badgeInactive: 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                   },
-                  { 
-                    id: 'sale', 
-                    label: 'On Sale Deals', 
+                  {
+                    id: 'sale',
+                    label: 'On Sale Deals',
                     description: 'Limited-time price markdowns',
                     count: products.filter(p => !isProductHiddenFromStorefront(p) && getProductDiscountInfo(p).isOnSale).length,
                     icon: <Flame className="h-4 w-4 text-amber-500" />,
@@ -2632,9 +2764,9 @@ export default function ProductStore({
                     badgeActive: 'bg-white/20 text-white',
                     badgeInactive: 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 font-bold'
                   },
-                  { 
-                    id: 'physical', 
-                    label: 'Physical Products', 
+                  {
+                    id: 'physical',
+                    label: 'Physical Products',
                     description: 'Shipped premium parcel items',
                     count: products.filter(p => !isProductHiddenFromStorefront(p) && p.type === 'physical').length,
                     icon: <Package className="h-4 w-4" />,
@@ -2643,9 +2775,9 @@ export default function ProductStore({
                     badgeActive: 'bg-white/20 text-white',
                     badgeInactive: 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                   },
-                  { 
-                    id: 'digital', 
-                    label: 'Digital Resources', 
+                  {
+                    id: 'digital',
+                    label: 'Digital Resources',
                     description: 'Instant download guides',
                     count: products.filter(p => !isProductHiddenFromStorefront(p) && p.type === 'digital').length,
                     icon: <FileText className="h-4 w-4" />,
@@ -2654,9 +2786,9 @@ export default function ProductStore({
                     badgeActive: 'bg-white/20 text-white',
                     badgeInactive: 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                   },
-                  { 
-                    id: 'service', 
-                    label: 'Services & Support', 
+                  {
+                    id: 'service',
+                    label: 'Services & Support',
                     description: 'Professional consulting',
                     count: products.filter(p => !isProductHiddenFromStorefront(p) && p.type === 'service').length,
                     icon: <Sparkles className="h-4 w-4" />,
@@ -2677,9 +2809,8 @@ export default function ProductStore({
                           onFilterTypeChange(typeItem.id as any);
                         }
                       }}
-                      className={`w-full flex items-start gap-2.5 text-left rounded-lg p-2 transition-all cursor-pointer ${
-                        isActive ? typeItem.activeBg : typeItem.inactiveBg
-                      }`}
+                      className={`w-full flex items-start gap-2.5 text-left rounded-lg p-2 transition-all cursor-pointer ${isActive ? typeItem.activeBg : typeItem.inactiveBg
+                        }`}
                       id={`sidebar-type-filter-${typeItem.id}`}
                     >
                       <div className={`p-1 rounded shrink-0 ${isActive ? 'bg-white/20' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'}`}>
@@ -2688,9 +2819,8 @@ export default function ProductStore({
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-1">
                           <span className="text-xs font-bold truncate leading-tight">{typeItem.label}</span>
-                          <span className={`text-[9px] font-mono font-bold px-1.5 py-0.2 rounded-full shrink-0 ${
-                            isActive ? typeItem.badgeActive : typeItem.badgeInactive
-                          }`}>
+                          <span className={`text-[9px] font-mono font-bold px-1.5 py-0.2 rounded-full shrink-0 ${isActive ? typeItem.badgeActive : typeItem.badgeInactive
+                            }`}>
                             {typeItem.count}
                           </span>
                         </div>
@@ -2809,11 +2939,10 @@ export default function ProductStore({
                             }
                             setCurrentPage(1);
                           }}
-                          className={`text-[10px] font-mono px-2 py-1 rounded-md border transition cursor-pointer ${
-                            isPresetActive
-                              ? 'bg-indigo-600 text-white border-indigo-600 font-bold shadow-3xs'
-                              : 'bg-gray-50 dark:bg-gray-800/60 border-gray-200 dark:border-gray-750 text-gray-600 dark:text-gray-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 hover:border-indigo-200'
-                          }`}
+                          className={`text-[10px] font-mono px-2 py-1 rounded-md border transition cursor-pointer ${isPresetActive
+                            ? 'bg-indigo-600 text-white border-indigo-600 font-bold shadow-3xs'
+                            : 'bg-gray-50 dark:bg-gray-800/60 border-gray-200 dark:border-gray-750 text-gray-600 dark:text-gray-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 hover:border-indigo-200'
+                            }`}
                         >
                           {preset.label}
                         </button>
@@ -2852,16 +2981,14 @@ export default function ProductStore({
                             onCategoryChange('All', 'All');
                           }
                         }}
-                        className={`w-full flex items-center justify-between text-left rounded-lg px-3 py-2 text-xs transition-all cursor-pointer ${
-                          isAllActive
-                            ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-900 dark:text-indigo-200 border border-indigo-100/55 dark:border-indigo-900/45 font-semibold shadow-xs'
-                            : 'text-gray-650 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-850/45 hover:text-gray-900 dark:hover:text-white border border-transparent'
-                        }`}
+                        className={`w-full flex items-center justify-between text-left rounded-lg px-3 py-2 text-xs transition-all cursor-pointer ${isAllActive
+                          ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-900 dark:text-indigo-200 border border-indigo-100/55 dark:border-indigo-900/45 font-semibold shadow-xs'
+                          : 'text-gray-650 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-850/45 hover:text-gray-900 dark:hover:text-white border border-transparent'
+                          }`}
                       >
                         <span className="truncate">All Categories</span>
-                        <span className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full ${
-                          isAllActive ? 'bg-indigo-200/50 dark:bg-indigo-900/50 text-indigo-900 dark:text-indigo-300 font-bold' : 'bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500'
-                        }`}>
+                        <span className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full ${isAllActive ? 'bg-indigo-200/50 dark:bg-indigo-900/50 text-indigo-900 dark:text-indigo-300 font-bold' : 'bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500'
+                          }`}>
                           {totalCount}
                         </span>
                       </button>
@@ -2879,11 +3006,10 @@ export default function ProductStore({
                     <div key={`category-group-${cat}`} className="flex flex-col rounded-lg overflow-hidden">
                       {/* Main Category Header / Dropdown Toggle Button */}
                       <div
-                        className={`w-full flex items-center justify-between rounded-lg px-3 py-2 text-xs transition-all ${
-                          isCatActive
-                            ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-900 dark:text-indigo-200 border border-indigo-100/55 dark:border-indigo-900/45 font-semibold shadow-xs'
-                            : 'text-gray-650 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-850/45 hover:text-gray-900 dark:hover:text-white border border-transparent'
-                        }`}
+                        className={`w-full flex items-center justify-between rounded-lg px-3 py-2 text-xs transition-all ${isCatActive
+                          ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-900 dark:text-indigo-200 border border-indigo-100/55 dark:border-indigo-900/45 font-semibold shadow-xs'
+                          : 'text-gray-650 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-850/45 hover:text-gray-900 dark:hover:text-white border border-transparent'
+                          }`}
                       >
                         <button
                           type="button"
@@ -2904,11 +3030,10 @@ export default function ProductStore({
 
                         <div className="flex items-center gap-1 shrink-0 ml-1.5">
                           <span
-                            className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full ${
-                              isCatActive
-                                ? 'bg-indigo-200/50 dark:bg-indigo-900/50 text-indigo-900 dark:text-indigo-300 font-bold'
-                                : 'bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500'
-                            }`}
+                            className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full ${isCatActive
+                              ? 'bg-indigo-200/50 dark:bg-indigo-900/50 text-indigo-900 dark:text-indigo-300 font-bold'
+                              : 'bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500'
+                              }`}
                           >
                             {catProductCount}
                           </span>
@@ -2925,16 +3050,14 @@ export default function ProductStore({
                               }}
                               title={isExpanded ? `Collapse ${cat} subcategories` : `Reveal ${cat} subcategories`}
                               aria-label={isExpanded ? `Collapse ${cat} subcategories` : `Reveal ${cat} subcategories`}
-                              className={`p-1 rounded-md transition-colors cursor-pointer ${
-                                isCatActive
-                                  ? 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100/70 dark:hover:bg-indigo-900/60'
-                                  : 'text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800'
-                              }`}
+                              className={`p-1 rounded-md transition-colors cursor-pointer ${isCatActive
+                                ? 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100/70 dark:hover:bg-indigo-900/60'
+                                : 'text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800'
+                                }`}
                             >
                               <ChevronDown
-                                className={`h-3.5 w-3.5 transition-transform duration-200 ${
-                                  isExpanded ? 'rotate-180' : ''
-                                }`}
+                                className={`h-3.5 w-3.5 transition-transform duration-200 ${isExpanded ? 'rotate-180' : ''
+                                  }`}
                               />
                             </button>
                           )}
@@ -2956,19 +3079,17 @@ export default function ProductStore({
                                 onCategoryChange(cat, 'All');
                               }
                             }}
-                            className={`w-full flex items-center justify-between text-left rounded-md px-2.5 py-1.5 text-[11px] transition-colors cursor-pointer ${
-                              isCatActive && activeSubcategory === 'All'
-                                ? 'bg-indigo-600 text-white font-bold shadow-3xs'
-                                : 'text-gray-500 dark:text-gray-400 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/25 hover:text-indigo-600 dark:hover:text-indigo-300'
-                            }`}
+                            className={`w-full flex items-center justify-between text-left rounded-md px-2.5 py-1.5 text-[11px] transition-colors cursor-pointer ${isCatActive && activeSubcategory === 'All'
+                              ? 'bg-indigo-600 text-white font-bold shadow-3xs'
+                              : 'text-gray-500 dark:text-gray-400 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/25 hover:text-indigo-600 dark:hover:text-indigo-300'
+                              }`}
                           >
                             <span className="truncate">All {cat}</span>
                             <span
-                              className={`text-[9px] font-mono px-1.5 py-0.2 rounded-full ${
-                                isCatActive && activeSubcategory === 'All'
-                                  ? 'bg-white/20 text-white font-bold'
-                                  : 'bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500'
-                              }`}
+                              className={`text-[9px] font-mono px-1.5 py-0.2 rounded-full ${isCatActive && activeSubcategory === 'All'
+                                ? 'bg-white/20 text-white font-bold'
+                                : 'bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500'
+                                }`}
                             >
                               {catProductCount}
                             </span>
@@ -2991,19 +3112,17 @@ export default function ProductStore({
                                     onCategoryChange(cat, sub);
                                   }
                                 }}
-                                className={`w-full flex items-center justify-between text-left rounded-md px-2.5 py-1.5 text-[11px] transition-colors cursor-pointer ${
-                                  isSubSelected
-                                    ? 'bg-indigo-600 text-white font-bold shadow-3xs'
-                                    : 'text-gray-500 dark:text-gray-400 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/25 hover:text-indigo-600 dark:hover:text-indigo-300'
-                                }`}
+                                className={`w-full flex items-center justify-between text-left rounded-md px-2.5 py-1.5 text-[11px] transition-colors cursor-pointer ${isSubSelected
+                                  ? 'bg-indigo-600 text-white font-bold shadow-3xs'
+                                  : 'text-gray-500 dark:text-gray-400 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/25 hover:text-indigo-600 dark:hover:text-indigo-300'
+                                  }`}
                               >
                                 <span className="truncate">{sub}</span>
                                 <span
-                                  className={`text-[9px] font-mono px-1.5 py-0.2 rounded-full ${
-                                    isSubSelected
-                                      ? 'bg-white/20 text-white font-bold'
-                                      : 'bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500'
-                                  }`}
+                                  className={`text-[9px] font-mono px-1.5 py-0.2 rounded-full ${isSubSelected
+                                    ? 'bg-white/20 text-white font-bold'
+                                    : 'bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500'
+                                    }`}
                                 >
                                   {subCount}
                                 </span>
@@ -3029,19 +3148,17 @@ export default function ProductStore({
                     onFilterTypeChange('wishlist');
                   }
                 }}
-                className={`w-full flex items-center justify-between rounded-lg px-3 py-2 text-xs transition-colors cursor-pointer border ${
-                  activeType === 'wishlist'
-                    ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900/60 text-rose-950 dark:text-rose-200 font-bold'
-                    : 'bg-white dark:bg-gray-950 border-gray-100 dark:border-gray-850 text-gray-500 dark:text-gray-400 hover:bg-rose-50/10 dark:hover:bg-rose-950/20 hover:border-rose-100 dark:hover:border-rose-900/50'
-                }`}
+                className={`w-full flex items-center justify-between rounded-lg px-3 py-2 text-xs transition-colors cursor-pointer border ${activeType === 'wishlist'
+                  ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900/60 text-rose-950 dark:text-rose-200 font-bold'
+                  : 'bg-white dark:bg-gray-950 border-gray-100 dark:border-gray-850 text-gray-500 dark:text-gray-400 hover:bg-rose-50/10 dark:hover:bg-rose-950/20 hover:border-rose-100 dark:hover:border-rose-900/50'
+                  }`}
               >
                 <span className="flex items-center gap-1.5">
                   <Heart className={`h-3.5 w-3.5 ${activeType === 'wishlist' ? 'fill-current text-rose-500' : 'text-gray-400 dark:text-gray-500'}`} />
                   View Saved List
                 </span>
-                <span className={`text-[10px] font-mono font-bold px-1.5 py-0.2 rounded-full ${
-                  activeType === 'wishlist' ? 'bg-rose-600/15 dark:bg-rose-500/15 text-rose-800 dark:text-rose-300' : 'bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400'
-                }`}>
+                <span className={`text-[10px] font-mono font-bold px-1.5 py-0.2 rounded-full ${activeType === 'wishlist' ? 'bg-rose-600/15 dark:bg-rose-500/15 text-rose-800 dark:text-rose-300' : 'bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400'
+                  }`}>
                   {wishlist.length}
                 </span>
               </button>
@@ -3106,8 +3223,8 @@ export default function ProductStore({
                       {minPrice !== '' && maxPrice !== ''
                         ? `${formatPrice(Number(minPrice), currency)} – ${formatPrice(Number(maxPrice), currency)}`
                         : minPrice !== ''
-                        ? `≥ ${formatPrice(Number(minPrice), currency)}`
-                        : `≤ ${formatPrice(Number(maxPrice), currency)}`}
+                          ? `≥ ${formatPrice(Number(minPrice), currency)}`
+                          : `≤ ${formatPrice(Number(maxPrice), currency)}`}
                     </span>
                     <button
                       type="button"
@@ -3159,90 +3276,90 @@ export default function ProductStore({
                     onChange={(e) => setSortBy(e.target.value)}
                     className="h-8.5 rounded-lg border border-gray-250 dark:border-gray-800 bg-white dark:bg-gray-900 px-3.5 font-mono text-[11px] font-bold text-gray-700 dark:text-gray-300 focus:outline-hidden focus:ring-1 focus:ring-indigo-500 cursor-pointer shadow-3xs hover:border-indigo-150 transition-colors"
                   >
-                  <option value="latest">Latest / Newest First (Default)</option>
-                  <option value="featured">Featured Collection</option>
-                  <option value="price-asc">Price: Low to High</option>
-                  <option value="price-desc">Price: High to Low</option>
-                  <option value="alpha-asc">Alphabetical: A to Z</option>
-                  <option value="alpha-desc">Alphabetical: Z to A</option>
-                </select>
+                    <option value="latest">Latest / Newest First (Default)</option>
+                    <option value="featured">Featured Collection</option>
+                    <option value="price-asc">Price: Low to High</option>
+                    <option value="price-desc">Price: High to Low</option>
+                    <option value="alpha-asc">Alphabetical: A to Z</option>
+                    <option value="alpha-desc">Alphabetical: Z to A</option>
+                  </select>
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          )}
           {filteredProducts.length === 0 ? (
             products.length === 0 && isLoading ? (
               <BrandPreloader statusMessage="Loading catalog..." />
             ) : (
-            <div className="flex flex-col items-center justify-center py-20 text-center rounded-2xl border border-dashed border-gray-200 bg-gray-55/10 bg-gray-50 dark:bg-gray-900/40 dark:border-gray-800 p-6 animate-in fade-in">
-              <div className="w-12 h-12 rounded-full bg-indigo-50 dark:bg-indigo-950 flex items-center justify-center mb-3 text-indigo-500">
-                {typeof navigator !== 'undefined' && !navigator.onLine && products.length === 0 ? (
-                  <WifiOff className="w-6 h-6 text-rose-500" />
-                ) : (
-                  <FolderTree className="w-6 h-6" />
-                )}
-              </div>
-              <h3 className="text-base font-bold text-gray-900 dark:text-white mb-1">
-                {typeof navigator !== 'undefined' && !navigator.onLine && products.length === 0
-                  ? 'No Internet Connection'
-                  : activeType === 'sale'
-                  ? 'No Products On Sale'
-                  : activeCategory !== 'All'
-                  ? `No Products in "${activeCategory}"`
-                  : activeType === 'wishlist'
-                  ? 'Your Wishlist is Empty'
-                  : 'No Products Found'}
-              </h3>
-              <p className="text-gray-500 dark:text-gray-400 font-normal text-xs max-w-md">
-                {typeof navigator !== 'undefined' && !navigator.onLine && products.length === 0
-                  ? 'Unable to connect to the live product catalog. Please check your internet connection and try again.'
-                  : activeType === 'sale'
-                  ? 'There are currently no active promotional or discounted products under this category.'
-                  : activeCategory !== 'All'
-                  ? `We couldn't find any products currently assigned to "${activeCategory}". Check back soon or browse other categories.`
-                  : activeType === 'wishlist'
-                  ? 'Save items to your wishlist using the heart icon on any product card.'
-                  : 'No items matched your active search query or filter matrix.'}
-              </p>
-              <div className="flex items-center gap-3 mt-5">
-                {typeof navigator !== 'undefined' && !navigator.onLine && products.length === 0 ? (
-                  <button
-                    onClick={() => window.location.reload()}
-                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer shadow-xs"
-                  >
-                    Retry Connection
-                  </button>
-                ) : (
-                  <>
-                    {activeCategory !== 'All' && (
+              <div className="flex flex-col items-center justify-center py-20 text-center rounded-2xl border border-dashed border-gray-200 bg-gray-55/10 bg-gray-50 dark:bg-gray-900/40 dark:border-gray-800 p-6 animate-in fade-in">
+                <div className="w-12 h-12 rounded-full bg-indigo-50 dark:bg-indigo-950 flex items-center justify-center mb-3 text-indigo-500">
+                  {typeof navigator !== 'undefined' && !navigator.onLine && products.length === 0 ? (
+                    <WifiOff className="w-6 h-6 text-rose-500" />
+                  ) : (
+                    <FolderTree className="w-6 h-6" />
+                  )}
+                </div>
+                <h3 className="text-base font-bold text-gray-900 dark:text-white mb-1">
+                  {typeof navigator !== 'undefined' && !navigator.onLine && products.length === 0
+                    ? 'No Internet Connection'
+                    : activeType === 'sale'
+                      ? 'No Products On Sale'
+                      : activeCategory !== 'All'
+                        ? `No Products in "${activeCategory}"`
+                        : activeType === 'wishlist'
+                          ? 'Your Wishlist is Empty'
+                          : 'No Products Found'}
+                </h3>
+                <p className="text-gray-500 dark:text-gray-400 font-normal text-xs max-w-md">
+                  {typeof navigator !== 'undefined' && !navigator.onLine && products.length === 0
+                    ? 'Unable to connect to the live product catalog. Please check your internet connection and try again.'
+                    : activeType === 'sale'
+                      ? 'There are currently no active promotional or discounted products under this category.'
+                      : activeCategory !== 'All'
+                        ? `We couldn't find any products currently assigned to "${activeCategory}". Check back soon or browse other categories.`
+                        : activeType === 'wishlist'
+                          ? 'Save items to your wishlist using the heart icon on any product card.'
+                          : 'No items matched your active search query or filter matrix.'}
+                </p>
+                <div className="flex items-center gap-3 mt-5">
+                  {typeof navigator !== 'undefined' && !navigator.onLine && products.length === 0 ? (
+                    <button
+                      onClick={() => window.location.reload()}
+                      className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer shadow-xs"
+                    >
+                      Retry Connection
+                    </button>
+                  ) : (
+                    <>
+                      {activeCategory !== 'All' && (
+                        <button
+                          onClick={() => {
+                            setActiveCategory('All');
+                            setActiveSubcategory('All');
+                            if (onCategoryChange) onCategoryChange('All', 'All');
+                          }}
+                          className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer shadow-xs"
+                        >
+                          View All Categories
+                        </button>
+                      )}
                       <button
                         onClick={() => {
+                          setSearch('');
                           setActiveCategory('All');
                           setActiveSubcategory('All');
+                          setActiveType('All');
                           if (onCategoryChange) onCategoryChange('All', 'All');
+                          if (onFilterTypeChange) onFilterTypeChange('All');
                         }}
-                        className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer shadow-xs"
+                        className="px-3.5 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 text-xs font-bold rounded-lg hover:bg-gray-50 dark:hover:bg-gray-750 transition-colors cursor-pointer"
                       >
-                        View All Categories
+                        Reset All Filters
                       </button>
-                    )}
-                    <button
-                      onClick={() => {
-                        setSearch('');
-                        setActiveCategory('All');
-                        setActiveSubcategory('All');
-                        setActiveType('All');
-                        if (onCategoryChange) onCategoryChange('All', 'All');
-                        if (onFilterTypeChange) onFilterTypeChange('All');
-                      }}
-                      className="px-3.5 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 text-xs font-bold rounded-lg hover:bg-gray-50 dark:hover:bg-gray-750 transition-colors cursor-pointer"
-                    >
-                      Reset All Filters
-                    </button>
-                  </>
-                )}
+                    </>
+                  )}
+                </div>
               </div>
-            </div>
             )
           ) : (
             <>
@@ -3339,11 +3456,10 @@ export default function ProductStore({
                             </div>
                           )}
                           {product.paymentRestriction && product.paymentRestriction !== 'both' && (
-                            <div className={`rounded ${
-                              product.paymentRestriction === 'prepaid'
-                                ? 'bg-emerald-50 dark:bg-emerald-950/90 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                                : 'bg-amber-50 dark:bg-amber-950/90 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
-                            } backdrop-blur-sm px-1.5 py-0.5 font-mono text-[8px] sm:text-[9px] font-black uppercase shadow-xs w-fit`}>
+                            <div className={`rounded ${product.paymentRestriction === 'prepaid'
+                              ? 'bg-emerald-50 dark:bg-emerald-950/90 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                              : 'bg-amber-50 dark:bg-amber-950/90 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                              } backdrop-blur-sm px-1.5 py-0.5 font-mono text-[8px] sm:text-[9px] font-black uppercase shadow-xs w-fit`}>
                               {product.paymentRestriction === 'prepaid' ? 'Prepaid Only' : 'COD Only'}
                             </div>
                           )}
@@ -3400,7 +3516,7 @@ export default function ProductStore({
                               return null;
                             })()}
                           </div>
-                          
+
                           <h3 className="font-display font-semibold text-sm sm:text-base text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors uppercase tracking-tight truncate max-w-xl">
                             {product.name}
                           </h3>
@@ -3437,96 +3553,95 @@ export default function ProductStore({
                 </div>
               )}
 
-            {/* Pagination Controls */}
-            {totalPages > 1 && (
-              <div className="mt-10 flex flex-col md:flex-row items-center justify-between gap-4 border-t border-slate-200/80 dark:border-slate-800 pt-6">
-                <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400">
-                  <span className="whitespace-nowrap">
-                    Showing <span className="font-bold text-slate-800 dark:text-slate-200">{Math.min(totalItems, (currentPage - 1) * itemsPerPage + 1)}</span> to{' '}
-                    <span className="font-bold text-slate-800 dark:text-slate-200">{Math.min(totalItems, currentPage * itemsPerPage)}</span> of{' '}
-                    <span className="font-bold text-indigo-600 dark:text-indigo-400">{totalItems}</span> items
-                  </span>
-                  <span className="text-slate-300 dark:text-slate-700 hidden sm:inline">|</span>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-slate-400 text-[11px]">Per page:</span>
-                    <select
-                      value={itemsPerPage}
-                      onChange={(e) => {
-                        setItemsPerPage(Number(e.target.value));
-                        setCurrentPage(1);
-                      }}
-                      className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    >
-                      <option value={6}>6</option>
-                      <option value={12}>12</option>
-                      <option value={24}>24</option>
-                      <option value={48}>48</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 flex-wrap justify-center">
-                  <button
-                    type="button"
-                    disabled={currentPage === 1}
-                    onClick={() => {
-                      setCurrentPage((p) => Math.max(1, p - 1));
-                      window.scrollTo({ top: 400, behavior: 'smooth' });
-                    }}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:border-indigo-200 hover:bg-indigo-50/20 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:text-slate-600 disabled:hover:border-slate-200 cursor-pointer transition-all shadow-xs"
-                    title="Previous Page"
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                  </button>
-
-                  {getPaginationItems(currentPage, totalPages).map((item, idx) => {
-                    if (item === 'ellipsis') {
-                      return (
-                        <span
-                          key={`ellipsis-${idx}`}
-                          className="inline-flex h-8 w-6 items-center justify-center text-xs font-mono text-slate-400 dark:text-slate-600 select-none"
-                        >
-                          ...
-                        </span>
-                      );
-                    }
-
-                    const pageNum = item as number;
-                    const isActive = pageNum === currentPage;
-                    return (
-                      <button
-                        key={pageNum}
-                        type="button"
-                        onClick={() => {
-                          setCurrentPage(pageNum);
-                          window.scrollTo({ top: 400, behavior: 'smooth' });
+              {/* Pagination Controls */}
+              {totalPages > 1 && (
+                <div className="mt-10 flex flex-col md:flex-row items-center justify-between gap-4 border-t border-slate-200/80 dark:border-slate-800 pt-6">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400">
+                    <span className="whitespace-nowrap">
+                      Showing <span className="font-bold text-slate-800 dark:text-slate-200">{Math.min(totalItems, (currentPage - 1) * itemsPerPage + 1)}</span> to{' '}
+                      <span className="font-bold text-slate-800 dark:text-slate-200">{Math.min(totalItems, currentPage * itemsPerPage)}</span> of{' '}
+                      <span className="font-bold text-indigo-600 dark:text-indigo-400">{totalItems}</span> items
+                    </span>
+                    <span className="text-slate-300 dark:text-slate-700 hidden sm:inline">|</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-slate-400 text-[11px]">Per page:</span>
+                      <select
+                        value={itemsPerPage}
+                        onChange={(e) => {
+                          setItemsPerPage(Number(e.target.value));
+                          setCurrentPage(1);
                         }}
-                        className={`inline-flex h-8 min-w-[32px] px-2 items-center justify-center rounded-lg text-xs font-mono font-bold transition-all cursor-pointer ${
-                          isActive
+                        className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                      >
+                        <option value={6}>6</option>
+                        <option value={12}>12</option>
+                        <option value={24}>24</option>
+                        <option value={48}>48</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 flex-wrap justify-center">
+                    <button
+                      type="button"
+                      disabled={currentPage === 1}
+                      onClick={() => {
+                        setCurrentPage((p) => Math.max(1, p - 1));
+                        window.scrollTo({ top: 400, behavior: 'smooth' });
+                      }}
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:border-indigo-200 hover:bg-indigo-50/20 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:text-slate-600 disabled:hover:border-slate-200 cursor-pointer transition-all shadow-xs"
+                      title="Previous Page"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </button>
+
+                    {getPaginationItems(currentPage, totalPages).map((item, idx) => {
+                      if (item === 'ellipsis') {
+                        return (
+                          <span
+                            key={`ellipsis-${idx}`}
+                            className="inline-flex h-8 w-6 items-center justify-center text-xs font-mono text-slate-400 dark:text-slate-600 select-none"
+                          >
+                            ...
+                          </span>
+                        );
+                      }
+
+                      const pageNum = item as number;
+                      const isActive = pageNum === currentPage;
+                      return (
+                        <button
+                          key={pageNum}
+                          type="button"
+                          onClick={() => {
+                            setCurrentPage(pageNum);
+                            window.scrollTo({ top: 400, behavior: 'smooth' });
+                          }}
+                          className={`inline-flex h-8 min-w-[32px] px-2 items-center justify-center rounded-lg text-xs font-mono font-bold transition-all cursor-pointer ${isActive
                             ? 'bg-indigo-600 text-white shadow-sm hover:bg-indigo-700'
                             : 'border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-indigo-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50/10'
-                        }`}
-                      >
-                        {pageNum}
-                      </button>
-                    );
-                  })}
+                            }`}
+                        >
+                          {pageNum}
+                        </button>
+                      );
+                    })}
 
-                  <button
-                    type="button"
-                    disabled={currentPage === totalPages}
-                    onClick={() => {
-                      setCurrentPage((p) => Math.min(totalPages, p + 1));
-                      window.scrollTo({ top: 400, behavior: 'smooth' });
-                    }}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:border-indigo-200 hover:bg-indigo-50/20 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:text-slate-600 disabled:hover:border-slate-200 cursor-pointer transition-all shadow-xs"
-                    title="Next Page"
-                  >
-                    <ChevronRight className="h-4 w-4" />
-                  </button>
+                    <button
+                      type="button"
+                      disabled={currentPage === totalPages}
+                      onClick={() => {
+                        setCurrentPage((p) => Math.min(totalPages, p + 1));
+                        window.scrollTo({ top: 400, behavior: 'smooth' });
+                      }}
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:border-indigo-200 hover:bg-indigo-50/20 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:text-slate-600 disabled:hover:border-slate-200 cursor-pointer transition-all shadow-xs"
+                      title="Next Page"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
             </>
           )}
         </div>
@@ -3551,8 +3666,8 @@ export default function ProductStore({
               <Sparkles className="h-4 w-4 text-indigo-500 animate-pulse" /> Recommended for You
             </h2>
             <p className="text-[11px] text-gray-550 dark:text-gray-400 font-extralight">
-              {wishlist.length > 0 
-                ? 'Tailored suggestions based on items in your bookmarked wishlist.' 
+              {wishlist.length > 0
+                ? 'Tailored suggestions based on items in your bookmarked wishlist.'
                 : 'High-end curations selected from our top-tier workspace catalog.'}
             </p>
           </div>

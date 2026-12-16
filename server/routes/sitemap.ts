@@ -1,11 +1,11 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
+ *
  * Dynamic XML Sitemap Generator
- * Conforms strictly to sitemaps.org protocol & Google Search Console specifications.
+ * Conforms strictly to sitemaps.org protocol, Google Search Console & Bing Webmaster specifications.
  * Queries MySQL directly, extracts absolute image metadata, parses real updated_at timestamps,
- * and maintains a 1-hour in-memory cache to preserve database resources.
+ * includes indexable Product, Category, Brand & Policy pages, and excludes private/checkout paths.
  */
 
 import { Router, Request, Response } from 'express';
@@ -16,17 +16,18 @@ const router = Router();
 // Allowed product statuses for public search engine indexing
 export const ALLOWED_PRODUCT_STATUSES = ['Active', 'Out of Stock'] as const;
 
-// Key static storefront pages (excluding cart, checkout, account, admin, and /track)
+// Key public storefront & trust/policy pages (explicitly excludes cart, checkout, account, admin, and /track)
 export const STATIC_PAGES = [
   '/',
   '/store',
   '/services',
   '/blog',
   '/contact',
+  '/shipping-returns',
   '/privacy',
+  '/terms',
 ] as const;
 
-// In-Memory Cache with 1-hour TTL (3600000 ms)
 interface SitemapCache {
   xml: string;
   timestamp: number;
@@ -35,9 +36,6 @@ interface SitemapCache {
 let cachedSitemap: SitemapCache | null = null;
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 Hour
 
-/**
- * Escapes XML special characters according to XML 1.0 specifications
- */
 export function escapeXml(str: string): string {
   return str.replace(/[<>&'"]/g, (char) => {
     switch (char) {
@@ -51,10 +49,6 @@ export function escapeXml(str: string): string {
   });
 }
 
-/**
- * Defensively parses VARCHAR / TIMESTAMP date values into ISO 8601 strings.
- * Returns null if missing or invalid so <lastmod> can be cleanly omitted.
- */
 export function formatIsoDate(dateVal: any): string | null {
   if (!dateVal) return null;
   try {
@@ -66,9 +60,6 @@ export function formatIsoDate(dateVal: any): string | null {
   }
 }
 
-/**
- * Extracts and normalizes valid image URLs (skips data: URIs, resolves relative paths).
- */
 export function extractValidImages(imageUrl: any, imagesRaw: any, baseUrl: string): string[] {
   const urls: string[] = [];
   const candidates: any[] = [];
@@ -121,20 +112,20 @@ export function extractValidImages(imageUrl: any, imagesRaw: any, baseUrl: strin
 export async function buildDynamicSitemap(baseUrl: string): Promise<string> {
   const pool = await getDbPool();
 
-  // 1. Fetch active/in-stock products with minimal columns
+  // 1. Fetch active/in-stock products with minimal columns (including brand for Brand pages)
   const [productRows]: any = await pool.query(
-    `SELECT id, slug, name, imageUrl, images, status, updated_at, created_at 
-     FROM products 
+    `SELECT id, slug, name, brand, imageUrl, images, status, updated_at, created_at
+     FROM products
      WHERE status IN (?)
      ORDER BY id ASC`,
     [ALLOWED_PRODUCT_STATUSES as unknown as string[]]
   );
 
-  // 2. Fetch active categories with minimal columns
+  // 2. Fetch active categories
   const [categoryRows]: any = await pool.query(
-    `SELECT id, name, slug, updated_at 
-     FROM categories 
-     WHERE is_active = 1 
+    `SELECT id, name, slug, updated_at
+     FROM categories
+     WHERE is_active = 1
      ORDER BY display_order ASC, name ASC`
   );
 
@@ -142,15 +133,22 @@ export async function buildDynamicSitemap(baseUrl: string): Promise<string> {
   xml += `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"\n`;
   xml += `        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n`;
 
-  // A. Static Pages
+  // A. Public Storefront & Informational/Policy Pages
   for (const pagePath of STATIC_PAGES) {
     const pageLoc = pagePath === '/' ? `${baseUrl}/` : `${baseUrl}${pagePath}`;
+    const priority = pagePath === '/' ? '1.0' : pagePath === '/store' ? '0.9' : '0.7';
+    const changefreq = pagePath === '/' || pagePath === '/store' ? 'daily' : 'weekly';
     xml += `  <url>\n`;
     xml += `    <loc>${escapeXml(pageLoc)}</loc>\n`;
+    xml += `    <changefreq>${changefreq}</changefreq>\n`;
+    xml += `    <priority>${priority}</priority>\n`;
     xml += `  </url>\n`;
   }
 
-  // B. Product Pages (/store?product=<id>)
+  // Track unique genuine brands from active products
+  const brandLatestMap = new Map<string, string | null>();
+
+  // B. Indexable Product Pages (/store?product=<id>)
   if (Array.isArray(productRows)) {
     for (const prod of productRows) {
       if (!prod.id) continue;
@@ -158,13 +156,24 @@ export async function buildDynamicSitemap(baseUrl: string): Promise<string> {
       const loc = `${baseUrl}/store?product=${encodedId}`;
       const lastmod = formatIsoDate(prod.updated_at) || formatIsoDate(prod.created_at);
 
+      if (prod.brand && typeof prod.brand === 'string') {
+        const cleanBrand = prod.brand.trim();
+        if (cleanBrand && cleanBrand.toLowerCase() !== 'generic' && cleanBrand.toLowerCase() !== 'unbranded') {
+          const existingDate = brandLatestMap.get(cleanBrand);
+          if (!existingDate || (lastmod && lastmod > existingDate)) {
+            brandLatestMap.set(cleanBrand, lastmod);
+          }
+        }
+      }
+
       xml += `  <url>\n`;
       xml += `    <loc>${escapeXml(loc)}</loc>\n`;
       if (lastmod) {
         xml += `    <lastmod>${lastmod}</lastmod>\n`;
       }
+      xml += `    <changefreq>daily</changefreq>\n`;
+      xml += `    <priority>0.8</priority>\n`;
 
-      // Images
       const prodImages = extractValidImages(prod.imageUrl, prod.images, baseUrl);
       const prodTitle = prod.name ? escapeXml(String(prod.name)) : 'Product Image';
       for (const imgUrl of prodImages) {
@@ -178,7 +187,7 @@ export async function buildDynamicSitemap(baseUrl: string): Promise<string> {
     }
   }
 
-  // C. Category Pages (/store?category=<encoded_name>)
+  // C. Indexable Category Pages (/store?category=<encoded_name>)
   if (Array.isArray(categoryRows)) {
     for (const cat of categoryRows) {
       if (!cat.name) continue;
@@ -191,18 +200,29 @@ export async function buildDynamicSitemap(baseUrl: string): Promise<string> {
       if (lastmod) {
         xml += `    <lastmod>${lastmod}</lastmod>\n`;
       }
+      xml += `    <changefreq>weekly</changefreq>\n`;
+      xml += `    <priority>0.8</priority>\n`;
       xml += `  </url>\n`;
     }
+  }
+
+  // D. Indexable Brand Pages (/store?brand=<encoded_brand>)
+  for (const [brandName, brandLastmod] of brandLatestMap.entries()) {
+    const loc = `${baseUrl}/store?brand=${encodeURIComponent(brandName)}`;
+    xml += `  <url>\n`;
+    xml += `    <loc>${escapeXml(loc)}</loc>\n`;
+    if (brandLastmod) {
+      xml += `    <lastmod>${brandLastmod}</lastmod>\n`;
+    }
+    xml += `    <changefreq>weekly</changefreq>\n`;
+    xml += `    <priority>0.7</priority>\n`;
+    xml += `  </url>\n`;
   }
 
   xml += `</urlset>`;
   return xml;
 }
 
-/**
- * Dynamic Sitemap Route Handler
- * Serves cached XML when available; generates fresh XML on cache miss or ?refresh=1
- */
 async function handleSitemapRequest(req: Request, res: Response) {
   try {
     const rawSiteUrl = process.env.SITE_URL || 'https://ropenix.co.ke';
@@ -232,7 +252,6 @@ async function handleSitemapRequest(req: Request, res: Response) {
   }
 }
 
-// Mount both canonical route and verification test route
 router.get(['/sitemap.xml', '/sitemap-test.xml'], handleSitemapRequest);
 
 export default router;

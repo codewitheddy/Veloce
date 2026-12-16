@@ -55,18 +55,20 @@
   </FilesMatch>
 
   # ----------------------------------------------------------------------------
-  # 2.1 Never Fallback Missing Static Assets or Uploads to index.html (Return 404)
+  # 2.1 Never Fallback Missing Static Assets to index.html (Return 404)
+  # IMPORTANT: Exclude /uploads/ so Node.js/Express can serve persistent UPLOADS_DIR & Sharp ?w= resizes!
   # ----------------------------------------------------------------------------
-  RewriteCond %{REQUEST_URI} ^/uploads/ [OR]
+  RewriteCond %{REQUEST_URI} !^/uploads/ [NC]
   RewriteCond %{REQUEST_URI} \.(jpg|jpeg|png|gif|webp|avif|svg|ico|woff2?|ttf|eot)$ [NC]
   RewriteCond %{REQUEST_FILENAME} !-f
   RewriteRule ^ - [R=404,L]
 
   # ----------------------------------------------------------------------------
-  # 3. Single Page Application (SPA) Routing & API/Feeds Passthrough
+  # 3. Single Page Application (SPA) Routing & API/Feeds/Uploads Passthrough
   # ----------------------------------------------------------------------------
-  # Pass through existing files, directories, API, and Feed endpoints directly
-  RewriteRule ^(api|feeds)/ - [L]
+  # Pass through existing files, directories, API, Feed, Uploads, and SEO endpoints directly
+  RewriteRule ^(api|feeds|uploads)/ - [L]
+  RewriteRule ^(sitemap\.xml|robots\.txt|sitemap-test\.xml)$ - [L]
   RewriteCond %{REQUEST_FILENAME} -f [OR]
   RewriteCond %{REQUEST_FILENAME} -d
   RewriteRule ^ - [L]

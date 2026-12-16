@@ -31,8 +31,20 @@
       s.parentNode.insertBefore(t, s)
     }(window, document, 'script',
       'https://connect.facebook.net/en_US/fbevents.js');
+    try {
+      var savedConsentRaw = localStorage.getItem('veloce_cookie_consent') || localStorage.getItem('cookie_consent');
+      if (savedConsentRaw) {
+        var savedConsent = JSON.parse(savedConsentRaw);
+        if (savedConsent && savedConsent.preferences && savedConsent.preferences.marketing === false) {
+          fbq('consent', 'revoke');
+        }
+      }
+    } catch (e) {}
     fbq('init', '1146121417764208');
-    fbq('track', 'PageView');
+    window.__metaInitialPageViewId = 'pv_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
+    if (!window.location.pathname.startsWith('/admin')) {
+      fbq('track', 'PageView', {}, { eventID: window.__metaInitialPageViewId });
+    }
   </script>
   <!-- End Meta Pixel Code -->
 
@@ -87,13 +99,13 @@
   <meta property="og:title" content="Ropenix Collections | Premium eCommerce &amp; Affiliate Marketplace" />
   <meta property="og:description"
     content="Explore Ropenix Collections, Kenya's unified luxury eCommerce and affiliate marketplace featuring bespoke tailoring, curated physical products, high-utility digital assets, and verified merchant tracking." />
-  <meta property="og:image" content="https://ropenix.co.ke/og-image.png" />
-  <meta property="og:image:secure_url" content="https://ropenix.co.ke/og-image.png" />
+  <meta property="og:image" content="https://ropenix.co.ke/og-images/home.png" />
+  <meta property="og:image:secure_url" content="https://ropenix.co.ke/og-images/home.png" />
   <meta property="og:image:type" content="image/png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="Ropenix Collections eCommerce &amp; Affiliate Marketplace Preview" />
-  <meta property="og:locale" content="en_US" />
+  <meta property="og:image:alt" content="Ropenix Collections — Online Shopping Store in Kenya" />
+  <meta property="og:locale" content="en_KE" />
 
   <!-- Twitter / X Cards -->
   <meta name="twitter:card" content="summary_large_image" />
@@ -103,8 +115,8 @@
   <meta name="twitter:title" content="Ropenix Collections | Premium eCommerce &amp; Affiliate Marketplace" />
   <meta name="twitter:description"
     content="Explore Ropenix Collections, Kenya's unified luxury eCommerce and affiliate marketplace featuring bespoke tailoring, curated physical products, and verified merchant tracking." />
-  <meta name="twitter:image" content="https://ropenix.co.ke/og-image.png" />
-  <meta name="twitter:image:alt" content="Ropenix Collections Platform" />
+  <meta name="twitter:image" content="https://ropenix.co.ke/og-images/home.png" />
+  <meta name="twitter:image:alt" content="Ropenix Collections — Curated Luxury Fashion &amp; Bespoke Tailoring in Kenya" />
 
   <!-- Favicons, Icons, Web Manifest -->
   <link rel="shortcut icon" href="/favicon.ico" />
@@ -166,39 +178,26 @@
   <script type="application/ld+json" id="structured-data-organization">
   {
     "@context": "https://schema.org",
-    "@type": "Store",
+    "@type": ["Organization", "Store"],
     "name": "Ropenix Collections",
     "legalName": "Ropenix Investments Limited",
     "url": "https://ropenix.co.ke",
     "logo": "https://ropenix.co.ke/logo.png",
-    "image": "https://ropenix.co.ke/og-image.png",
-    "description": "Kenya's curated luxury eCommerce and bespoke tailoring store featuring handcrafted apparel, footwear, beauty, lifestyle essentials, and digital assets.",
+    "image": "https://ropenix.co.ke/og-images/home.png",
+    "description": "Kenyan online e-commerce store offering electronics, monitors, curated fashion, bespoke tailoring, beauty, and digital assets with delivery across Kenya.",
     "telephone": "+254-182-180-965",
     "email": "concierge@ropenix.co.ke",
     "address": {
       "@type": "PostalAddress",
-      "streetAddress": "Enterprise Road, Industrial Area",
       "addressLocality": "Nairobi",
-      "addressRegion": "Nairobi County",
-      "postalCode": "00100",
       "addressCountry": "KE"
     },
-    "geo": {
-      "@type": "GeoCoordinates",
-      "latitude": -1.3032,
-      "longitude": 36.8522
+    "areaServed": {
+      "@type": "Country",
+      "name": "Kenya"
     },
-    "priceRange": "KSh 200 - KSh 250,000",
-    "paymentAccepted": "Cash, Credit Card, M-PESA, Lipa na M-Pesa",
-    "currenciesAccepted": "KES, USD",
-    "openingHoursSpecification": [
-      {
-        "@type": "OpeningHoursSpecification",
-        "dayOfWeek": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
-        "opens": "08:00",
-        "closes": "20:00"
-      }
-    ],
+    "paymentAccepted": "M-PESA, Credit Card, Cash on Delivery",
+    "currenciesAccepted": "KES",
     "sameAs": [
       "https://twitter.com/ropenix_ke",
       "https://instagram.com/ropenix_ke",

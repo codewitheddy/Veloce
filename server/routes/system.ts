@@ -69,7 +69,7 @@ router.get('/postgres/status', async (_req: Request, res: Response) => {
 router.post('/sqlite/purge-all', requireAdmin, async (_req: Request, res: Response) => {
   try {
     await purgeAllMysqlData();
-    await loadProductsCache(true);
+    await loadProductsCache();
     res.json({ success: true, message: 'All data purged cleanly from backend database.' });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Failed to purge database data.';
@@ -85,7 +85,7 @@ router.post('/sqlite/sync-push', requireAdmin, async (req: Request, res: Respons
     }
     await pushSyncData(payload);
     try {
-      await loadProductsCache(true);
+      await loadProductsCache();
     } catch (_) {}
     res.json({ success: true, message: 'Database state successfully synchronized.' });
   } catch (error: unknown) {
