@@ -97,6 +97,7 @@ export const Image: React.FC<ImageProps> = ({
   const [activeSecondarySrc, setActiveSecondarySrc] = useState<string>(() =>
     secondarySrc && secondarySrc !== src ? resolveInitialSrc(secondarySrc) : ''
   );
+  const [secondaryRequested, setSecondaryRequested] = useState(false);
   const [secondaryLoaded, setSecondaryLoaded] = useState(false);
   const [secondaryErrored, setSecondaryErrored] = useState(false);
 
@@ -193,8 +194,30 @@ export const Image: React.FC<ImageProps> = ({
   const computedSrcSet = explicitSrcSet || (rawSrcSet && rawSrcSet.trim().length > 0 ? rawSrcSet.trim() : undefined);
   const computedSizes = computedSrcSet ? (explicitSizes || getResponsiveSizes(responsiveType)) : undefined;
 
+  const defaultDimensions = (() => {
+    switch (ratio) {
+      case 'square':
+        return { width: 420, height: 420 };
+      case 'landscape':
+        return { width: 560, height: 420 };
+      case 'wide':
+        return { width: 640, height: 360 };
+      case 'portrait':
+      default:
+        return { width: 420, height: 525 };
+    }
+  })();
+
   return (
-    <div className={cn(imageWrapperVariants({ ratio, rounded }), 'group/image relative', wrapperClassName)}>
+    <div
+      onMouseEnter={() => {
+        if (hasSecondary && !secondaryRequested) setSecondaryRequested(true);
+      }}
+      onFocus={() => {
+        if (hasSecondary && !secondaryRequested) setSecondaryRequested(true);
+      }}
+      className={cn(imageWrapperVariants({ ratio, rounded }), 'group/image relative', wrapperClassName)}
+    >
       {/* Background skeleton/placeholder: stays in z-0 to prevent CLS without covering incoming image bytes */}
       {hasValidSrc && !loaded && (
         <div
@@ -210,9 +233,11 @@ export const Image: React.FC<ImageProps> = ({
             srcSet={computedSrcSet}
             sizes={computedSizes}
             alt={alt}
-            loading="eager"
+            width={props.width ?? defaultDimensions.width}
+            height={props.height ?? defaultDimensions.height}
+            loading={priority ? 'eager' : 'lazy'}
             decoding="async"
-            fetchPriority="high"
+            fetchPriority={priority ? 'high' : 'low'}
             referrerPolicy="no-referrer"
             onLoad={() => setLoaded(true)}
             onError={handlePrimaryError}
@@ -226,12 +251,15 @@ export const Image: React.FC<ImageProps> = ({
             )}
             {...props}
           />
-          {hasSecondary && (
+          {hasSecondary && secondaryRequested && (
             <img
               src={activeSecondarySrc}
               alt={`${alt} alternate view`}
-              loading="eager"
+              width={props.width ?? defaultDimensions.width}
+              height={props.height ?? defaultDimensions.height}
+              loading="lazy"
               decoding="async"
+              fetchPriority="low"
               referrerPolicy="no-referrer"
               onLoad={() => setSecondaryLoaded(true)}
               onError={handleSecondaryError}

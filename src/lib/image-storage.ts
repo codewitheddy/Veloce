@@ -10,10 +10,12 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { createRequire } from 'module';
 
 let sharp: any = null;
 try {
-  sharp = require('sharp');
+  const reqFn = typeof require === 'function' ? require : createRequire(import.meta.url);
+  sharp = reqFn('sharp');
 } catch (_) {
   console.warn('[Image Storage] sharp not available, using raw buffer write.');
 }
@@ -31,7 +33,7 @@ export function resolveAppRootDir(): string {
       }
       return current;
     }
-  } catch (_) {}
+  } catch (_) { }
   return process.cwd();
 }
 

@@ -213,6 +213,23 @@ export async function readStoredHeroSlidesAsync(): Promise<HeroBanner[] | null> 
   return syncSlides;
 }
 
+function hasPendingLocalHeroEdit(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = localStorage.getItem('veloce_hero_slides_updated_at');
+    if (!raw) return false;
+    const ts = Number(raw);
+    if (!isNaN(ts) && Date.now() - ts < 15000) {
+      return true;
+    }
+    // Clear stale local-edit markers older than 15s so cached slides never override the backend
+    localStorage.removeItem('veloce_hero_slides_updated_at');
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
 export function mergeServerAndLocalHeroSlides(
   serverList: HeroBanner[],
   localList: HeroBanner[] | null
@@ -221,67 +238,15 @@ export function mergeServerAndLocalHeroSlides(
   const cleanLocal = localList ? localList.map(sanitizeHeroSlideSeparation) : null;
 
   if (!cleanLocal || cleanLocal.length === 0) return cleanServer;
-  if (!cleanServer || cleanServer.length === 0) return cleanLocal;
+  if (!cleanServer || cleanServer.length === 0) return hasPendingLocalHeroEdit() ? cleanLocal : [];
 
-  // If local storage has unsynced edits, prefer cleanLocal
-  if (typeof window !== 'undefined' && localStorage.getItem('veloce_hero_slides_updated_at')) {
+  // Only honor local edits if saved within the last 15s (active admin save in progress)
+  if (hasPendingLocalHeroEdit()) {
     return cleanLocal;
   }
 
-  // If server only has the initial unedited default seed banners ('banner-1', 'banner-2') without custom background images,
-  // while cleanLocal has custom background images or edited slides, prefer/merge cleanLocal
-  const isUneditedDefaultServer =
-    cleanServer.every((s) => s.id === 'banner-1' || s.id === 'banner-2') &&
-    !cleanServer.some((s) => Boolean(s.background_image_url || s.backgroundImage || (s as any).bgImageUrl));
-  const localHasCustomizations = cleanLocal.some(
-    (s) =>
-      Boolean(s.background_image_url || s.backgroundImage || (s as any).bgImageUrl) ||
-      (s.hero_image_url && !STOCK_HERO_URLS.has(s.hero_image_url))
-  );
-  if (isUneditedDefaultServer && localHasCustomizations) {
-    return cleanLocal;
-  }
-
-  // Merge any local background/hero image fields into matching server slides if missing on server
-  const localById = new Map(cleanLocal.map((s) => [String(s.id), s]));
-  return cleanServer.map((s, idx) => {
-    const localMatch = localById.get(String(s.id)) || (cleanServer.length === cleanLocal.length ? cleanLocal[idx] : undefined);
-    if (!localMatch) return s;
-
-    const sBg = s.background_image_url || s.backgroundImage || (s as any).bgImageUrl || '';
-    const lBg = localMatch.background_image_url || localMatch.backgroundImage || (localMatch as any).bgImageUrl || '';
-    const sHero = s.hero_image_url ?? s.heroImage ?? s.hero_image ?? '';
-    const lHero = localMatch.hero_image_url ?? localMatch.heroImage ?? localMatch.hero_image ?? '';
-
-    const mergedBg = sBg || lBg;
-    const rawMergedHero = sHero !== undefined && sHero !== '' ? sHero : lHero || '';
-    const mergedHero = mergedBg && rawMergedHero === mergedBg ? '' : rawMergedHero;
-    const mergedBgType =
-      s.background_type ||
-      localMatch.background_type ||
-      (mergedBg ? 'image' : 'color');
-    const mergedGradient =
-      s.background_gradient ||
-      s.backgroundGradient ||
-      localMatch.background_gradient ||
-      localMatch.backgroundGradient ||
-      '';
-
-    return sanitizeHeroSlideSeparation({
-      ...localMatch,
-      ...s,
-      background_type: mergedBgType,
-      backgroundType: mergedBgType,
-      background_gradient: mergedGradient,
-      backgroundGradient: mergedGradient,
-      background_image_url: mergedBg,
-      backgroundImage: mergedBg,
-      bgImageUrl: mergedBg,
-      hero_image_url: mergedHero,
-      heroImage: mergedHero,
-      imageUrl: mergedHero,
-    });
-  });
+  // Server DB slides are always authoritative over stale browser localStorage caches
+  return cleanServer;
 }
 
 async function fetchHeroBanners(): Promise<HeroBanner[]> {
@@ -309,6 +274,7 @@ async function fetchHeroBanners(): Promise<HeroBanner[]> {
           safeLocalStorageSetItem('veloce_hero_slides', JSON.stringify(merged));
           return merged;
         } else {
+          safeLocalStorageSetItem('veloce_hero_slides', '[]');
           return [];
         }
       }
@@ -345,25 +311,49 @@ export function HeroBannerSlider({
   autoPlayIntervalMs = 7000,
   ignoreMobileDisable = false,
 }: HeroBannerSliderProps) {
+  const hasBootstrapSlides =
+    typeof window !== 'undefined' && Array.isArray((window as any).__INITIAL_BOOTSTRAP__?.heroBanners);
+
   const { data: queriedSlides, refetch } = useQuery<HeroBanner[]>({
     queryKey: ['hero-banners'],
     queryFn: fetchHeroBanners,
-    staleTime: 0,
+    staleTime: 60 * 1000,
     initialData: () => {
       if (propSlides !== undefined && propSlides.length > 0) return propSlides;
+      if (hasBootstrapSlides && !hasPendingLocalHeroEdit()) {
+        const bootSlides = (window as any).__INITIAL_BOOTSTRAP__.heroBanners;
+        return bootSlides.length > 0 ? bootSlides.map(sanitizeHeroSlideSeparation) : [];
+      }
       const stored = readStoredHeroSlidesSync();
       return stored && stored.length > 0 ? stored : DEFAULT_HERO_SLIDES;
     },
-    initialDataUpdatedAt: 0,
+    initialDataUpdatedAt: () => (hasBootstrapSlides && !hasPendingLocalHeroEdit() ? Date.now() : 0),
   });
 
-  const [localOverrideSlides, setLocalOverrideSlides] = useState<HeroBanner[] | null>(() =>
-    readStoredHeroSlidesSync()
-  );
+  const [localOverrideSlides, setLocalOverrideSlides] = useState<HeroBanner[] | null>(() => {
+    if (hasBootstrapSlides && !hasPendingLocalHeroEdit()) {
+      return null;
+    }
+    return readStoredHeroSlidesSync();
+  });
+
+  // Sync authoritative SSR bootstrap slides into localStorage cleanly so stale caches vanish
+  useEffect(() => {
+    if (hasBootstrapSlides && !hasPendingLocalHeroEdit()) {
+      const bootSlides = (window as any).__INITIAL_BOOTSTRAP__.heroBanners;
+      try {
+        safeLocalStorageSetItem('veloce_hero_slides', JSON.stringify(bootSlides.map(sanitizeHeroSlideSeparation)));
+      } catch {}
+    }
+  }, [hasBootstrapSlides]);
 
   const [disableOnMobile, setDisableOnMobile] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
+      const bootSettings = (window as any).__INITIAL_BOOTSTRAP__?.heroSettings;
+      if (bootSettings && typeof bootSettings.disableOnMobile === 'boolean') {
+        return bootSettings.disableOnMobile;
+      }
       const saved = localStorage.getItem('veloce_hero_slider_settings');
       if (saved) {
         const parsed = JSON.parse(saved);
@@ -488,6 +478,7 @@ export function HeroBannerSlider({
   const [isPlaying, setIsPlaying] = useState(true);
   const [isHovered, setIsHovered] = useState(false);
   const touchStartX = useRef<number | null>(null);
+  const hasInteractedRef = useRef(false);
 
   useEffect(() => {
     if (currentIndex >= activeSlides.length && activeSlides.length > 0) {
@@ -498,16 +489,19 @@ export function HeroBannerSlider({
   useEffect(() => {
     if (!isPlaying || isHovered || activeSlides.length <= 1) return;
     const timer = window.setInterval(() => {
+      hasInteractedRef.current = true;
       setCurrentIndex((prev) => (prev + 1) % activeSlides.length);
     }, autoPlayIntervalMs);
     return () => window.clearInterval(timer);
   }, [isPlaying, isHovered, activeSlides.length, autoPlayIntervalMs]);
 
   const handleNext = () => {
+    hasInteractedRef.current = true;
     setCurrentIndex((prev) => (prev + 1) % activeSlides.length);
   };
 
   const handlePrev = () => {
+    hasInteractedRef.current = true;
     setCurrentIndex((prev) => (prev - 1 + activeSlides.length) % activeSlides.length);
   };
 
@@ -723,17 +717,25 @@ export function HeroBannerSlider({
           <motion.div
             key={currentSlide.id || currentIndex}
             variants={heroSlideVariants}
-            initial="hidden"
+            initial={hasInteractedRef.current ? 'hidden' : false}
             animate="visible"
             exit="exit"
             className="absolute inset-0 z-0 w-full h-full pointer-events-none"
-            style={{
-              backgroundImage: `url("${getOptimizedImageUrl(fullContainerBgImage, { width: 1400, quality: 80 })}")`,
-              backgroundSize: 'cover',
-              backgroundPosition: bgPosition,
-              backgroundRepeat: 'no-repeat',
-            }}
-          />
+          >
+            <img
+              src={getOptimizedImageUrl(fullContainerBgImage, { width: 1200, quality: 80 })}
+              srcSet={generateSrcSet(fullContainerBgImage, [480, 720, 1080, 1400]) || undefined}
+              sizes="100vw"
+              width={1200}
+              height={675}
+              alt={currentSlide.title || 'Editorial banner'}
+              loading="eager"
+              decoding="async"
+              fetchPriority="high"
+              className="h-full w-full object-cover"
+              style={{ objectPosition: bgPosition || 'center' }}
+            />
+          </motion.div>
         </AnimatePresence>
       )}
 
@@ -794,7 +796,7 @@ export function HeroBannerSlider({
               <motion.div
                 key={currentSlide.id || currentIndex}
                 variants={fadeUp}
-                initial="hidden"
+                initial={hasInteractedRef.current ? 'hidden' : false}
                 animate="visible"
                 exit="exit"
                 className={cn(
@@ -944,15 +946,17 @@ export function HeroBannerSlider({
                 <motion.div
                   key={currentSlide.id || currentIndex}
                   variants={heroSlideVariants}
-                  initial="hidden"
+                  initial={hasInteractedRef.current ? 'hidden' : false}
                   animate="visible"
                   exit="exit"
                   className="relative w-full h-full flex items-center justify-center lg:justify-end"
                 >
                   <img
                     src={getOptimizedImageUrl(sideHeroImage, { width: 800, quality: 80 })}
-                    srcSet={generateSrcSet(sideHeroImage, [480, 720, 960, 1200])}
+                    srcSet={generateSrcSet(sideHeroImage, [480, 720, 960, 1200]) || undefined}
                     sizes="(max-width: 1024px) 100vw, 50vw"
+                    width={800}
+                    height={800}
                     alt={currentSlide.title}
                     loading="eager"
                     decoding="async"

@@ -41,14 +41,14 @@ export function getOptimizedImageUrl(
 
   // Adaptive low-bandwidth downscaling on 2G/3G or Data Saver
   if (isSlowConnection()) {
-    if (width > 420) width = 420;
-    if (typeof quality === 'number' && quality > 72) quality = 70;
+    if (width > 360) width = 360;
+    if (typeof quality === 'number' && quality > 72) quality = 72;
   }
 
   // 1. Local uploaded raster assets (/uploads/...) -> resize & serve WebP via Sharp endpoint when width specified
   if (url.includes('/uploads/')) {
     const cleanUploadUrl = url.split('?')[0].split('#')[0];
-    if (/\.(png|jpe?g|webp)$/i.test(cleanUploadUrl) && !isSlowConnection()) {
+    if (/\.(png|jpe?g|webp)$/i.test(cleanUploadUrl)) {
       return `${cleanUploadUrl}?w=${width}&q=${quality}&f=webp`;
     }
     return cleanUploadUrl;

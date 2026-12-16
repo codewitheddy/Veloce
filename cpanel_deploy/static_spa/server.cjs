@@ -181,15 +181,18 @@ async function sanitizeProductImageFields(product) {
   }
   return product;
 }
-var import_fs, import_path, import_crypto, sharp, UPLOADS_DIR;
+var import_fs, import_path, import_crypto, import_module, import_meta, sharp, UPLOADS_DIR;
 var init_image_storage = __esm({
   "src/lib/image-storage.ts"() {
     import_fs = __toESM(require("fs"), 1);
     import_path = __toESM(require("path"), 1);
     import_crypto = __toESM(require("crypto"), 1);
+    import_module = require("module");
+    import_meta = {};
     sharp = null;
     try {
-      sharp = require("sharp");
+      const reqFn = typeof require === "function" ? require : (0, import_module.createRequire)(import_meta.url);
+      sharp = reqFn("sharp");
     } catch (_) {
       console.warn("[Image Storage] sharp not available, using raw buffer write.");
     }
@@ -8558,6 +8561,7 @@ var import_express24 = __toESM(require("express"), 1);
 var import_path4 = __toESM(require("path"), 1);
 var import_fs4 = __toESM(require("fs"), 1);
 var import_url = require("url");
+var import_module2 = require("module");
 var import_dotenv5 = __toESM(require("dotenv"), 1);
 init_mysql_db();
 
@@ -18679,6 +18683,7 @@ async function renderSsrBodyForRoute(options) {
 }
 
 // server/routes/seo.ts
+init_mysql_db();
 var router22 = (0, import_express22.Router)();
 router22.get("/robots.txt", (_req, res) => {
   const robotsTxt = `# Robots.txt for Ropenix Collections
@@ -18806,6 +18811,78 @@ Sitemap: https://ropenix.co.ke/sitemap.xml
   res.header("Content-Type", "text/plain; charset=utf-8");
   res.header("Cache-Control", "public, max-age=86400");
   res.send(robotsTxt);
+});
+router22.get("/llms.txt", async (req, res) => {
+  const host = req.get("host") || "ropenix.co.ke";
+  const baseUrl = `https://${host.includes("localhost") || host.includes("127.0.0.1") ? "ropenix.co.ke" : host}`;
+  let categories = [];
+  let topProducts = [];
+  try {
+    const allProducts = await loadProductsCache();
+    const active = (Array.isArray(allProducts) ? allProducts : []).filter(
+      (p) => p && (p.status || "Active").toLowerCase() === "active" && !p.isHidden && !p.isArchived
+    );
+    categories = Array.from(
+      new Set(active.map((p) => String(p.category || "").trim()).filter(Boolean))
+    ).slice(0, 15);
+    topProducts = [...active].sort((a, b) => {
+      const featDiff = (b.isFeatured || b.is_featured ? 1 : 0) - (a.isFeatured || a.is_featured ? 1 : 0);
+      if (featDiff !== 0) return featDiff;
+      const tA = a.created_at || a.createdAt ? new Date(a.created_at || a.createdAt).getTime() : 0;
+      const tB = b.created_at || b.createdAt ? new Date(b.created_at || b.createdAt).getTime() : 0;
+      return tB - tA;
+    }).slice(0, 25);
+  } catch {
+  }
+  const lines = [
+    "# Ropenix Collections",
+    "",
+    "> Kenyan online retail and bespoke tailoring store offering electronics, monitors, workspace accessories, curated fashion, beauty, and digital assets priced in Kenyan Shillings (KES / KSh) with delivery across Nairobi and Kenya.",
+    "",
+    "All public product prices are in Kenyan Shillings (KES). Customers can pay via M-Pesa, card checkout, or Cash on Delivery on eligible orders. Location: Nairobi, Kenya. Support: concierge@ropenix.co.ke | +254 182 180 965.",
+    "",
+    "## Storefront & Key Pages",
+    "",
+    `- [Home](${baseUrl}/): Featured collections, trending arrivals, and store overview.`,
+    `- [Online Store Catalog](${baseUrl}/store): Browse all active products priced in KES across all categories.`,
+    `- [Bespoke Tailoring & Custom Garment Services](${baseUrl}/services): Request custom tailoring measurements and made-to-order garments in Kenya.`,
+    `- [Buying Guides & Journal](${baseUrl}/blog): Monitor, laptop, office accessories, and lifestyle guides for Kenyan buyers.`,
+    `- [About & Contact Us](${baseUrl}/contact): Verified store contact channels and Nairobi support hours.`,
+    "",
+    "## Policies",
+    "",
+    `- [Delivery, Returns & Warranty Policy](${baseUrl}/shipping-returns): Courier coverage across Nairobi & Kenya, return eligibility, and warranty terms.`,
+    `- [Privacy Policy](${baseUrl}/privacy): Customer privacy, analytics, and cookie consent controls.`,
+    `- [Terms & Conditions](${baseUrl}/terms): Purchase, payment, and dispatch terms in KES.`
+  ];
+  if (categories.length > 0) {
+    lines.push("", "## Product Categories", "");
+    for (const cat of categories) {
+      lines.push(`- [${cat}](${baseUrl}/store?category=${encodeURIComponent(cat)}): Browse ${cat} products priced in KES.`);
+    }
+  }
+  if (topProducts.length > 0) {
+    lines.push("", "## Featured & Latest Products", "");
+    for (const prod of topProducts) {
+      const name = String(prod.name || prod.title || "Product").replace(/[\r\n]+/g, " ").trim();
+      const price = Number(prod.price || 0);
+      const priceLabel = price > 0 ? `KSh ${price.toLocaleString("en-KE")}` : "KES pricing";
+      const brandLabel = prod.brand ? ` | Brand: ${String(prod.brand).trim()}` : "";
+      const catLabel = prod.category ? ` | Category: ${String(prod.category).trim()}` : "";
+      lines.push(`- [${name}](${baseUrl}/store?product=${encodeURIComponent(String(prod.id))}): ${priceLabel}${brandLabel}${catLabel}`);
+    }
+  }
+  lines.push(
+    "",
+    "## Sitemaps & Product Feeds",
+    "",
+    `- [XML Sitemap](${baseUrl}/sitemap.xml): Canonical indexable pages, categories, brands, and products.`,
+    `- [Robots Directives](${baseUrl}/robots.txt): Search engine and AI crawler permissions (Googlebot, Bingbot, OAI-SearchBot).`,
+    `- [Meta & Google XML Catalog Feed](${baseUrl}/feeds/meta.xml): Structured product feed in KES.`
+  );
+  res.header("Content-Type", "text/markdown; charset=utf-8");
+  res.header("Cache-Control", "public, max-age=3600, stale-while-revalidate=86400");
+  res.send(lines.join("\n") + "\n");
 });
 function escapeAttr(str) {
   return str.replace(/[&<>"']/g, (m) => {
@@ -19224,6 +19301,95 @@ ${JSON.stringify(meta.schema, null, 2)}
     if (meta.ssrBody && html.includes('<div id="root"></div>')) {
       html = html.replace('<div id="root"></div>', `<div id="root">${meta.ssrBody}</div>`);
     }
+    if (!meta.noindex) {
+      try {
+        const cleanPath = req.path.toLowerCase().replace(/\/+$/, "") || "/";
+        if (cleanPath === "/" || cleanPath === "/store" || cleanPath.startsWith("/category/")) {
+          const allProds = await loadProductsCache();
+          const activeProds = (Array.isArray(allProds) ? allProds : []).filter((p) => p && (p.status || "Active").toLowerCase() === "active" && !p.isHidden && !p.isArchived).sort((a, b) => {
+            const tA = a.created_at || a.createdAt ? new Date(a.created_at || a.createdAt).getTime() : 0;
+            const tB = b.created_at || b.createdAt ? new Date(b.created_at || b.createdAt).getTime() : 0;
+            if (tA !== tB) return tB - tA;
+            return String(b.id || "").localeCompare(String(a.id || ""));
+          });
+          const stripBootstrapProduct = (rawProd) => {
+            const p = toPublicProduct(rawProd);
+            const cleanImgs = (Array.isArray(p.images) ? p.images : []).filter((u) => typeof u === "string" && !u.startsWith("data:")).slice(0, 2);
+            const primaryImg = typeof p.imageUrl === "string" && !p.imageUrl.startsWith("data:") ? p.imageUrl : cleanImgs[0] || "";
+            const rawDesc = typeof p.description === "string" ? p.description : "";
+            return {
+              ...p,
+              imageUrl: primaryImg,
+              images: cleanImgs,
+              description: rawDesc.length > 600 ? rawDesc.slice(0, 600) : rawDesc
+            };
+          };
+          const prodQueryParam = String(req.query.product || req.query.productId || "").trim().toLowerCase();
+          const topList = activeProds.slice(0, 24);
+          if (prodQueryParam) {
+            const matched = activeProds.find(
+              (p) => String(p.id).toLowerCase() === prodQueryParam || p.slug && String(p.slug).toLowerCase() === prodQueryParam || p.sku && String(p.sku).toLowerCase() === prodQueryParam
+            );
+            if (matched && !topList.some((x) => String(x.id) === String(matched.id))) {
+              topList.unshift(matched);
+            }
+          }
+          let heroSettings = { disableOnMobile: false, enabled: true };
+          let heroBanners = [];
+          try {
+            if (typeof getAppSetting === "function") {
+              const s = await getAppSetting("hero_slider_settings", { disableOnMobile: false, enabled: true });
+              if (s) heroSettings = { disableOnMobile: Boolean(s.disableOnMobile), enabled: s.enabled !== false };
+            }
+            if (typeof getAllSqliteHeroBanners === "function") {
+              const rawBanners = await getAllSqliteHeroBanners();
+              const now = Date.now();
+              heroBanners = (Array.isArray(rawBanners) ? rawBanners : []).filter((b) => {
+                const isAct = b.is_active !== void 0 ? b.is_active : b.active !== false;
+                if (!isAct) return false;
+                if (b.start_date && new Date(b.start_date).getTime() > now) return false;
+                if (b.end_date && new Date(b.end_date).getTime() < now) return false;
+                return true;
+              }).sort((a, b) => (a.display_order ?? a.displayOrder ?? 0) - (b.display_order ?? b.displayOrder ?? 0)).map((b) => {
+                const copy = { ...b };
+                for (const k of ["background_image_url", "backgroundImage", "bgImageUrl", "hero_image_url", "heroImage", "hero_image", "background_image"]) {
+                  if (typeof copy[k] === "string" && copy[k].startsWith("data:") && copy[k].length > 4096) {
+                    copy[k] = "";
+                  }
+                }
+                return copy;
+              });
+            }
+          } catch {
+          }
+          let preloadTag = "";
+          const firstSlide = heroBanners[0];
+          if (firstSlide && heroSettings.enabled !== false && !heroSettings.disableOnMobile) {
+            const bgCandidate = firstSlide.background_image_url || firstSlide.backgroundImage || "";
+            const sideCandidate = firstSlide.hero_image_url || firstSlide.heroImage || "";
+            const isBgPreload = Boolean(bgCandidate && typeof bgCandidate === "string" && !bgCandidate.startsWith("data:"));
+            const heroPreloadCandidate = isBgPreload ? bgCandidate : typeof sideCandidate === "string" ? sideCandidate : "";
+            if (heroPreloadCandidate && !heroPreloadCandidate.startsWith("data:")) {
+              const targetWidth = isBgPreload ? 1200 : 800;
+              const optimizedPreloadHref = heroPreloadCandidate.includes("/uploads/") ? `${heroPreloadCandidate.split("?")[0]}?w=${targetWidth}&q=80&f=webp` : heroPreloadCandidate;
+              preloadTag = `  <link rel="preload" as="image" href="${escapeAttr(optimizedPreloadHref)}" fetchpriority="high" />
+`;
+            }
+          }
+          const bootstrapPayload = JSON.stringify({
+            products: topList.map(stripBootstrapProduct),
+            heroSettings,
+            heroBanners
+          }).replace(/</g, "\\u003c");
+          html = html.replace(
+            /<\/head>/i,
+            `${preloadTag}  <script id="ropenix-bootstrap">window.__INITIAL_BOOTSTRAP__=${bootstrapPayload};</script>
+</head>`
+          );
+        }
+      } catch {
+      }
+    }
     return { html, status: 200 };
   } catch {
     return { html: rawHtml, status: 200 };
@@ -19578,12 +19744,12 @@ router23.get("/cache-info.json", async (_req, res) => {
 var og_images_default = router23;
 
 // server/index.ts
-var import_meta = {};
+var import_meta2 = {};
 var getAppDirname = () => {
   try {
     if (typeof __dirname !== "undefined") return __dirname;
-    if (typeof import_meta !== "undefined" && import_meta.url) {
-      return import_path4.default.dirname((0, import_url.fileURLToPath)(import_meta.url));
+    if (typeof import_meta2 !== "undefined" && import_meta2.url) {
+      return import_path4.default.dirname((0, import_url.fileURLToPath)(import_meta2.url));
     }
   } catch (_) {
   }
@@ -19707,7 +19873,8 @@ try {
 }
 var sharpInstance = null;
 try {
-  sharpInstance = require("sharp");
+  const reqFn = typeof require === "function" ? require : (0, import_module2.createRequire)(import_meta2.url);
+  sharpInstance = reqFn("sharp");
 } catch (_) {
   console.warn("[Image Server] sharp not available, serving uncompressed static uploads.");
 }
@@ -19762,6 +19929,16 @@ app.get("/uploads/:filename", async (req, res, next) => {
     return res.sendFile(origPath);
   }
   if (!sharpInstance) {
+    if (/\.(png|jpe?g)$/i.test(filename) && rawF !== "png" && rawF !== "jpg" && rawF !== "jpeg") {
+      const webpCompanion = import_path4.default.join(import_path4.default.dirname(origPath), `${parsed.name}.webp`);
+      const primaryWebpCompanion = import_path4.default.join(uploadsStaticDir, `${parsed.name}.webp`);
+      const chosenWebp = import_fs4.default.existsSync(webpCompanion) ? webpCompanion : import_fs4.default.existsSync(primaryWebpCompanion) ? primaryWebpCompanion : "";
+      if (chosenWebp) {
+        res.setHeader("Content-Type", "image/webp");
+        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        return res.sendFile(chosenWebp);
+      }
+    }
     res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
     return res.sendFile(origPath);
   }
@@ -19922,8 +20099,13 @@ async function startServer() {
     }
     app.use(
       import_express24.default.static(distPath, {
-        maxAge: "1h",
+        maxAge: "7d",
         setHeaders: (res, filePath) => {
+          if (filePath.endsWith(".html")) {
+            res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+          } else if (/\.(webp|png|jpe?g|gif|svg|ico|woff2?)$/i.test(filePath)) {
+            res.setHeader("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400");
+          }
           if (filePath.endsWith(".webmanifest")) {
             res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
           } else if (filePath.endsWith(".js") || filePath.endsWith(".mjs")) {

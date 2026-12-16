@@ -11,7 +11,6 @@ import { Database, AlertTriangle, X, Clock, Loader2 } from 'lucide-react';
 import { CurrencyType, formatPrice, convertPrice } from './lib/currency';
 import { useAutoSave } from './lib/useAutoSave';
 import { emailService } from './services/api';
-import UnsubscribeView from './components/UnsubscribeView';
 import { broadcastNewOrderEvent } from './lib/orderNotifications';
 import {
   buildOrderConfirmationEmail,
@@ -45,10 +44,11 @@ const AdminLayout = lazyWithRetry(() => import('./layouts/AdminLayout'), 'AdminL
 const OrderTrackingPage = lazyWithRetry(() => import('./components/OrderTrackingPage'), 'OrderTrackingPage');
 const ResetPasswordView = lazyWithRetry(() => import('./components/ResetPasswordView'), 'ResetPasswordView');
 const ReviewFormView = lazyWithRetry(() => import('./components/ReviewFormView'), 'ReviewFormView');
+const StyleguidePage = lazyWithRetry(() => import('./components/StyleguidePage').then((m) => ({ default: m.StyleguidePage })), 'StyleguidePage');
+const UnsubscribeView = lazyWithRetry(() => import('./components/UnsubscribeView'), 'UnsubscribeView');
 import AdminPreloader from './components/AdminPreloader';
 import BrandPreloader from './components/BrandPreloader';
 import AdminOrderNotificationBanner from './components/AdminOrderNotificationBanner';
-import { StyleguidePage } from './components/StyleguidePage';
 
 import {
   Product,
@@ -581,7 +581,7 @@ export default function App() {
     });
   };
 
-  // Instant Stale-While-Revalidate: Hydrate products immediately from local cache on frame 0
+  // Instant Stale-While-Revalidate + SSR Bootstrap: Hydrate products immediately on Frame 0
   const [products, setProducts] = useState<Product[]>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -593,11 +593,17 @@ export default function App() {
           }
         }
       } catch { }
+      try {
+        const boot = (window as any).__INITIAL_BOOTSTRAP__?.products;
+        if (Array.isArray(boot) && boot.length > 0) {
+          return boot;
+        }
+      } catch { }
     }
     return [];
   });
 
-  // Track initial catalog loading state (if products were already cached, instant 0s load!)
+  // Track initial catalog loading state (if products were cached or SSR-bootstrapped, instant 0s load!)
   const [isCatalogLoading, setIsCatalogLoading] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -607,6 +613,12 @@ export default function App() {
           if (Array.isArray(parsed) && parsed.length > 0) {
             return false;
           }
+        }
+      } catch { }
+      try {
+        const boot = (window as any).__INITIAL_BOOTSTRAP__?.products;
+        if (Array.isArray(boot) && boot.length > 0) {
+          return false;
         }
       } catch { }
     }

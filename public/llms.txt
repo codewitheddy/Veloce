@@ -1,0 +1,25 @@
+# Ropenix Collections
+
+> Kenyan online retail and bespoke tailoring store offering electronics, monitors, workspace accessories, curated fashion, beauty, and digital assets priced in Kenyan Shillings (KES / KSh) with delivery across Nairobi and Kenya.
+
+All public product prices are in Kenyan Shillings (KES). Customers can pay via M-Pesa, card checkout, or Cash on Delivery on eligible orders. Location: Nairobi, Kenya. Support: concierge@ropenix.co.ke | +254 182 180 965.
+
+## Storefront & Key Pages
+
+- [Home](https://ropenix.co.ke/): Featured collections, trending arrivals, and store overview.
+- [Online Store Catalog](https://ropenix.co.ke/store): Browse all active products priced in KES across all categories.
+- [Bespoke Tailoring & Custom Garment Services](https://ropenix.co.ke/services): Request custom tailoring measurements and made-to-order garments in Kenya.
+- [Buying Guides & Journal](https://ropenix.co.ke/blog): Monitor, laptop, office accessories, and lifestyle guides for Kenyan buyers.
+- [About & Contact Us](https://ropenix.co.ke/contact): Verified store contact channels and Nairobi support hours.
+
+## Policies
+
+- [Delivery, Returns & Warranty Policy](https://ropenix.co.ke/shipping-returns): Courier coverage across Nairobi & Kenya, return eligibility, and warranty terms.
+- [Privacy Policy](https://ropenix.co.ke/privacy): Customer privacy, analytics, and cookie consent controls.
+- [Terms & Conditions](https://ropenix.co.ke/terms): Purchase, payment, and dispatch terms in KES.
+
+## Sitemaps & Product Feeds
+
+- [XML Sitemap](https://ropenix.co.ke/sitemap.xml): Canonical indexable pages, categories, brands, and products.
+- [Robots Directives](https://ropenix.co.ke/robots.txt): Search engine and AI crawler permissions (Googlebot, Bingbot, OAI-SearchBot).
+- [Meta & Google XML Catalog Feed](https://ropenix.co.ke/feeds/meta.xml): Structured product feed in KES.

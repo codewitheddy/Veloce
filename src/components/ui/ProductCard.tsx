@@ -40,6 +40,7 @@ export interface ProductCardProps {
   showSoldCount?: number;
   darkMode?: boolean;
   className?: string;
+  priority?: boolean;
   onEditProduct?: (product: Product) => void;
 }
 
@@ -101,6 +102,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   currency,
   extraBadge,
   onEditProduct,
+  priority = false,
   className,
 }) => {
   const isOutOfStock = product.stock <= 0 || (product as any).stockStatus === 'Out of Stock';
@@ -245,6 +247,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           secondarySrc={secondaryImage}
           alt={product.name}
           ratio={ratio}
+          priority={priority}
         />
 
         {/* Top-Left Editorial Badges (Sold out, Sale, New, In Cart) */}

@@ -7,6 +7,8 @@ import { Router, Request, Response } from 'express';
 import { loadProductsCache } from './products';
 import { renderSsrBodyForRoute } from '../services/productSnippet';
 import { getMetaPixelId } from '../services/metaCapi';
+import { toPublicProduct } from '../utils/product-utils';
+import * as mysqlDb from '../../src/lib/mysql-db';
 
 const router = Router();
 
@@ -136,6 +138,86 @@ Sitemap: https://ropenix.co.ke/sitemap.xml
   res.header('Content-Type', 'text/plain; charset=utf-8');
   res.header('Cache-Control', 'public, max-age=86400');
   res.send(robotsTxt);
+});
+
+router.get('/llms.txt', async (req: Request, res: Response) => {
+  const host = req.get('host') || 'ropenix.co.ke';
+  const baseUrl = `https://${host.includes('localhost') || host.includes('127.0.0.1') ? 'ropenix.co.ke' : host}`;
+
+  let categories: string[] = [];
+  let topProducts: any[] = [];
+  try {
+    const allProducts = await loadProductsCache();
+    const active = (Array.isArray(allProducts) ? allProducts : []).filter(
+      (p: any) => p && (p.status || 'Active').toLowerCase() === 'active' && !p.isHidden && !p.isArchived
+    );
+    categories = Array.from(
+      new Set(active.map((p: any) => String(p.category || '').trim()).filter(Boolean))
+    ).slice(0, 15);
+    topProducts = [...active]
+      .sort((a: any, b: any) => {
+        const featDiff = (b.isFeatured || b.is_featured ? 1 : 0) - (a.isFeatured || a.is_featured ? 1 : 0);
+        if (featDiff !== 0) return featDiff;
+        const tA = a.created_at || a.createdAt ? new Date(a.created_at || a.createdAt).getTime() : 0;
+        const tB = b.created_at || b.createdAt ? new Date(b.created_at || b.createdAt).getTime() : 0;
+        return tB - tA;
+      })
+      .slice(0, 25);
+  } catch {}
+
+  const lines: string[] = [
+    '# Ropenix Collections',
+    '',
+    '> Kenyan online retail and bespoke tailoring store offering electronics, monitors, workspace accessories, curated fashion, beauty, and digital assets priced in Kenyan Shillings (KES / KSh) with delivery across Nairobi and Kenya.',
+    '',
+    'All public product prices are in Kenyan Shillings (KES). Customers can pay via M-Pesa, card checkout, or Cash on Delivery on eligible orders. Location: Nairobi, Kenya. Support: concierge@ropenix.co.ke | +254 182 180 965.',
+    '',
+    '## Storefront & Key Pages',
+    '',
+    `- [Home](${baseUrl}/): Featured collections, trending arrivals, and store overview.`,
+    `- [Online Store Catalog](${baseUrl}/store): Browse all active products priced in KES across all categories.`,
+    `- [Bespoke Tailoring & Custom Garment Services](${baseUrl}/services): Request custom tailoring measurements and made-to-order garments in Kenya.`,
+    `- [Buying Guides & Journal](${baseUrl}/blog): Monitor, laptop, office accessories, and lifestyle guides for Kenyan buyers.`,
+    `- [About & Contact Us](${baseUrl}/contact): Verified store contact channels and Nairobi support hours.`,
+    '',
+    '## Policies',
+    '',
+    `- [Delivery, Returns & Warranty Policy](${baseUrl}/shipping-returns): Courier coverage across Nairobi & Kenya, return eligibility, and warranty terms.`,
+    `- [Privacy Policy](${baseUrl}/privacy): Customer privacy, analytics, and cookie consent controls.`,
+    `- [Terms & Conditions](${baseUrl}/terms): Purchase, payment, and dispatch terms in KES.`,
+  ];
+
+  if (categories.length > 0) {
+    lines.push('', '## Product Categories', '');
+    for (const cat of categories) {
+      lines.push(`- [${cat}](${baseUrl}/store?category=${encodeURIComponent(cat)}): Browse ${cat} products priced in KES.`);
+    }
+  }
+
+  if (topProducts.length > 0) {
+    lines.push('', '## Featured & Latest Products', '');
+    for (const prod of topProducts) {
+      const name = String(prod.name || prod.title || 'Product').replace(/[\r\n]+/g, ' ').trim();
+      const price = Number(prod.price || 0);
+      const priceLabel = price > 0 ? `KSh ${price.toLocaleString('en-KE')}` : 'KES pricing';
+      const brandLabel = prod.brand ? ` | Brand: ${String(prod.brand).trim()}` : '';
+      const catLabel = prod.category ? ` | Category: ${String(prod.category).trim()}` : '';
+      lines.push(`- [${name}](${baseUrl}/store?product=${encodeURIComponent(String(prod.id))}): ${priceLabel}${brandLabel}${catLabel}`);
+    }
+  }
+
+  lines.push(
+    '',
+    '## Sitemaps & Product Feeds',
+    '',
+    `- [XML Sitemap](${baseUrl}/sitemap.xml): Canonical indexable pages, categories, brands, and products.`,
+    `- [Robots Directives](${baseUrl}/robots.txt): Search engine and AI crawler permissions (Googlebot, Bingbot, OAI-SearchBot).`,
+    `- [Meta & Google XML Catalog Feed](${baseUrl}/feeds/meta.xml): Structured product feed in KES.`
+  );
+
+  res.header('Content-Type', 'text/markdown; charset=utf-8');
+  res.header('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+  res.send(lines.join('\n') + '\n');
 });
 
 export interface SeoMetadataResult {
@@ -639,6 +721,114 @@ export async function renderHtmlWithSeo(rawHtml: string, req: Request): Promise<
     // 11. Inject visible SSR semantic body HTML inside <div id="root"> for Search & AI crawlers (replaced cleanly by React hydration)
     if (meta.ssrBody && html.includes('<div id="root"></div>')) {
       html = html.replace('<div id="root"></div>', `<div id="root">${meta.ssrBody}</div>`);
+    }
+
+    // 12. Inject slim SSR Bootstrap JSON (products + hero banners/settings) so Cold Page Load renders real Hero & Cards on Frame 0 with zero Preloader CLS
+    if (!meta.noindex) {
+      try {
+        const cleanPath = req.path.toLowerCase().replace(/\/+$/, '') || '/';
+        if (cleanPath === '/' || cleanPath === '/store' || cleanPath.startsWith('/category/')) {
+          const allProds = await loadProductsCache();
+          const activeProds = (Array.isArray(allProds) ? allProds : [])
+            .filter((p: any) => p && (p.status || 'Active').toLowerCase() === 'active' && !p.isHidden && !p.isArchived)
+            .sort((a: any, b: any) => {
+              const tA = a.created_at || a.createdAt ? new Date(a.created_at || a.createdAt).getTime() : 0;
+              const tB = b.created_at || b.createdAt ? new Date(b.created_at || b.createdAt).getTime() : 0;
+              if (tA !== tB) return tB - tA;
+              return String(b.id || '').localeCompare(String(a.id || ''));
+            });
+
+          const stripBootstrapProduct = (rawProd: any) => {
+            const p = toPublicProduct(rawProd) as any;
+            const cleanImgs = (Array.isArray(p.images) ? p.images : [])
+              .filter((u: any) => typeof u === 'string' && !u.startsWith('data:'))
+              .slice(0, 2);
+            const primaryImg =
+              typeof p.imageUrl === 'string' && !p.imageUrl.startsWith('data:')
+                ? p.imageUrl
+                : cleanImgs[0] || '';
+            const rawDesc = typeof p.description === 'string' ? p.description : '';
+            return {
+              ...p,
+              imageUrl: primaryImg,
+              images: cleanImgs,
+              description: rawDesc.length > 600 ? rawDesc.slice(0, 600) : rawDesc,
+            };
+          };
+
+          const prodQueryParam = String(req.query.product || req.query.productId || '').trim().toLowerCase();
+          const topList = activeProds.slice(0, 24);
+          if (prodQueryParam) {
+            const matched = activeProds.find(
+              (p: any) =>
+                String(p.id).toLowerCase() === prodQueryParam ||
+                (p.slug && String(p.slug).toLowerCase() === prodQueryParam) ||
+                (p.sku && String(p.sku).toLowerCase() === prodQueryParam)
+            );
+            if (matched && !topList.some((x: any) => String(x.id) === String(matched.id))) {
+              topList.unshift(matched);
+            }
+          }
+
+          let heroSettings: any = { disableOnMobile: false, enabled: true };
+          let heroBanners: any[] = [];
+          try {
+            if (typeof (mysqlDb as any).getAppSetting === 'function') {
+              const s = await (mysqlDb as any).getAppSetting('hero_slider_settings', { disableOnMobile: false, enabled: true });
+              if (s) heroSettings = { disableOnMobile: Boolean(s.disableOnMobile), enabled: s.enabled !== false };
+            }
+            if (typeof (mysqlDb as any).getAllSqliteHeroBanners === 'function') {
+              const rawBanners = await (mysqlDb as any).getAllSqliteHeroBanners();
+              const now = Date.now();
+              heroBanners = (Array.isArray(rawBanners) ? rawBanners : [])
+                .filter((b: any) => {
+                  const isAct = b.is_active !== undefined ? b.is_active : b.active !== false;
+                  if (!isAct) return false;
+                  if (b.start_date && new Date(b.start_date).getTime() > now) return false;
+                  if (b.end_date && new Date(b.end_date).getTime() < now) return false;
+                  return true;
+                })
+                .sort((a: any, b: any) => (a.display_order ?? a.displayOrder ?? 0) - (b.display_order ?? b.displayOrder ?? 0))
+                .map((b: any) => {
+                  const copy = { ...b };
+                  for (const k of ['background_image_url', 'backgroundImage', 'bgImageUrl', 'hero_image_url', 'heroImage', 'hero_image', 'background_image']) {
+                    if (typeof copy[k] === 'string' && copy[k].startsWith('data:') && copy[k].length > 4096) {
+                      copy[k] = '';
+                    }
+                  }
+                  return copy;
+                });
+            }
+          } catch {}
+
+          let preloadTag = '';
+          const firstSlide = heroBanners[0];
+          if (firstSlide && heroSettings.enabled !== false && !heroSettings.disableOnMobile) {
+            const bgCandidate = firstSlide.background_image_url || firstSlide.backgroundImage || '';
+            const sideCandidate = firstSlide.hero_image_url || firstSlide.heroImage || '';
+            const isBgPreload = Boolean(bgCandidate && typeof bgCandidate === 'string' && !bgCandidate.startsWith('data:'));
+            const heroPreloadCandidate = isBgPreload ? bgCandidate : (typeof sideCandidate === 'string' ? sideCandidate : '');
+            if (heroPreloadCandidate && !heroPreloadCandidate.startsWith('data:')) {
+              const targetWidth = isBgPreload ? 1200 : 800;
+              const optimizedPreloadHref = heroPreloadCandidate.includes('/uploads/')
+                ? `${heroPreloadCandidate.split('?')[0]}?w=${targetWidth}&q=80&f=webp`
+                : heroPreloadCandidate;
+              preloadTag = `  <link rel="preload" as="image" href="${escapeAttr(optimizedPreloadHref)}" fetchpriority="high" />\n`;
+            }
+          }
+
+          const bootstrapPayload = JSON.stringify({
+            products: topList.map(stripBootstrapProduct),
+            heroSettings,
+            heroBanners,
+          }).replace(/</g, '\\u003c');
+
+          html = html.replace(
+            /<\/head>/i,
+            `${preloadTag}  <script id="ropenix-bootstrap">window.__INITIAL_BOOTSTRAP__=${bootstrapPayload};</script>\n</head>`
+          );
+        }
+      } catch {}
     }
 
     return { html, status: 200 };

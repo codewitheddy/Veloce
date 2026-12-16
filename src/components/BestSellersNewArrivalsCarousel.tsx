@@ -222,6 +222,7 @@ export default function BestSellersNewArrivalsCarousel({
                   onViewCart={onViewCart}
                   currency={currency}
                   extraBadge={extraBadge}
+                  priority={index < 2}
                   className="h-full"
                 />
               </div>

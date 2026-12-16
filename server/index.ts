@@ -7,6 +7,7 @@ import express, { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import { createRequire } from 'module';
 import dotenv from 'dotenv';
 
 const getAppDirname = (): string => {
@@ -224,7 +225,8 @@ try {
 
 let sharpInstance: any = null;
 try {
-  sharpInstance = require('sharp');
+  const reqFn = typeof require === 'function' ? require : createRequire(import.meta.url);
+  sharpInstance = reqFn('sharp');
 } catch (_) {
   console.warn('[Image Server] sharp not available, serving uncompressed static uploads.');
 }
@@ -288,6 +290,18 @@ app.get('/uploads/:filename', async (req: Request, res: Response, next) => {
   }
 
   if (!sharpInstance) {
+    if (/\.(png|jpe?g)$/i.test(filename) && rawF !== 'png' && rawF !== 'jpg' && rawF !== 'jpeg') {
+      const webpCompanion = path.join(path.dirname(origPath), `${parsed.name}.webp`);
+      const primaryWebpCompanion = path.join(uploadsStaticDir, `${parsed.name}.webp`);
+      const chosenWebp = fs.existsSync(webpCompanion)
+        ? webpCompanion
+        : (fs.existsSync(primaryWebpCompanion) ? primaryWebpCompanion : '');
+      if (chosenWebp) {
+        res.setHeader('Content-Type', 'image/webp');
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        return res.sendFile(chosenWebp);
+      }
+    }
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     return res.sendFile(origPath);
   }
@@ -465,8 +479,13 @@ async function startServer() {
     }
     app.use(
       express.static(distPath, {
-        maxAge: '1h',
+        maxAge: '7d',
         setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          } else if (/\.(webp|png|jpe?g|gif|svg|ico|woff2?)$/i.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+          }
           if (filePath.endsWith('.webmanifest')) {
             res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
           } else if (filePath.endsWith('.js') || filePath.endsWith('.mjs')) {

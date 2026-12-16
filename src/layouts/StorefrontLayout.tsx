@@ -168,7 +168,7 @@ export default function StorefrontLayout({
       )}
 
       {/* Main Customer Page Content */}
-      <main className="flex-1 w-full max-w-full animate-in fade-in duration-300">
+      <main className="flex-1 w-full max-w-full">
         <ErrorBoundary>
           <Suspense
             fallback={

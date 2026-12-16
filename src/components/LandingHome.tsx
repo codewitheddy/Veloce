@@ -288,39 +288,74 @@ export default function LandingHome({
 
   if (!featuredProducts || featuredProducts.length === 0) {
     const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-    if (isLoading || !isOffline) {
-      return <BrandPreloader statusMessage="Curating collections..." />;
+    if (isLoading) {
+      return (
+        <div className="bg-background text-foreground min-h-screen w-full">
+          <HeroBannerSlider
+            onNavigateTab={setCurrentTab}
+            onSelectCategory={onSelectCategory}
+            onSelectSale={onSelectSale}
+          />
+          <Section spacing="md">
+            <Container>
+              <div className="h-8 w-48 bg-surface-muted rounded animate-pulse mb-6" />
+              <div className="flex gap-4 overflow-hidden min-h-[260px]">
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} className="w-44 sm:w-56 shrink-0 aspect-square rounded-2xl bg-surface-muted animate-pulse" />
+                ))}
+              </div>
+            </Container>
+          </Section>
+          <Section spacing="md" bordered="top">
+            <Container>
+              <div className="h-8 w-56 bg-surface-muted rounded animate-pulse mb-8" />
+              <div className="flex gap-4 overflow-hidden min-h-[340px]">
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} className="w-56 sm:w-64 shrink-0 aspect-4/5 bg-surface-muted animate-pulse" />
+                ))}
+              </div>
+            </Container>
+          </Section>
+        </div>
+      );
     }
     return (
-      <Section spacing="lg" className="min-h-96 flex items-center justify-center">
-        <Container size="sm" className="text-center space-y-4">
-          <div className="w-14 h-14 mx-auto bg-surface-subtle border border-border flex items-center justify-center">
-            <Icon
-              icon={isOffline ? WifiOff : Package}
-              size="lg"
-              tone={isOffline ? 'danger' : 'muted'}
-            />
-          </div>
-          <Heading level="h2">
-            {isOffline ? 'No Internet Connection' : 'Catalog Updating'}
-          </Heading>
-          <Text variant="small" tone="muted">
-            {isOffline
-              ? 'Unable to connect to the live catalog. Please check your connection and try again.'
-              : 'Our seasonal edit is currently being refreshed. Please check back shortly.'}
-          </Text>
-          <div className="pt-2">
-            <Button
-              variant="primary"
-              onClick={() =>
-                isOffline ? window.location.reload() : setCurrentTab('store')
-              }
-            >
-              {isOffline ? 'Retry Connection' : 'Browse Store'}
-            </Button>
-          </div>
-        </Container>
-      </Section>
+      <div className="bg-background text-foreground min-h-screen w-full">
+        <HeroBannerSlider
+          onNavigateTab={setCurrentTab}
+          onSelectCategory={onSelectCategory}
+          onSelectSale={onSelectSale}
+        />
+        <Section spacing="lg" className="min-h-96 flex items-center justify-center">
+          <Container size="sm" className="text-center space-y-4">
+            <div className="w-14 h-14 mx-auto bg-surface-subtle border border-border flex items-center justify-center">
+              <Icon
+                icon={isOffline ? WifiOff : Package}
+                size="lg"
+                tone={isOffline ? 'danger' : 'muted'}
+              />
+            </div>
+            <Heading level="h2">
+              {isOffline ? 'No Internet Connection' : 'Catalog Updating'}
+            </Heading>
+            <Text variant="small" tone="muted">
+              {isOffline
+                ? 'Unable to connect to the live catalog. Please check your connection and try again.'
+                : 'Our seasonal edit is currently being refreshed. Please check back shortly.'}
+            </Text>
+            <div className="pt-2">
+              <Button
+                variant="primary"
+                onClick={() =>
+                  isOffline ? window.location.reload() : setCurrentTab('store')
+                }
+              >
+                {isOffline ? 'Retry Connection' : 'Browse Store'}
+              </Button>
+            </div>
+          </Container>
+        </Section>
+      </div>
     );
   }
 
@@ -415,7 +450,7 @@ export default function LandingHome({
                   msOverflowStyle: 'none',
                 }}
               >
-                {categoryCollections.map((col) => {
+                {categoryCollections.map((col, idx) => {
                   const isTransparent =
                     col.image.startsWith('data:image/png') ||
                     col.image.startsWith('data:image/svg') ||
@@ -435,13 +470,15 @@ export default function LandingHome({
                       {/* 1. Category Image Container: Clean pure white, borderless, no outline or shadow */}
                       <div className="relative w-full aspect-square rounded-xl overflow-hidden bg-white dark:bg-slate-900 flex items-center justify-center shadow-none border-0">
                         <img
-                          src={getOptimizedImageUrl(col.image, { width: 640, quality: 90 }) || col.image}
-                          srcSet={generateSrcSet(col.image, [320, 480, 640, 800, 1080]) || undefined}
-                          sizes="(max-width: 640px) 240px, (max-width: 1024px) 300px, 320px"
+                          src={getOptimizedImageUrl(col.image, { width: 360, quality: 78 }) || col.image}
+                          srcSet={generateSrcSet(col.image, [200, 360, 480]) || undefined}
+                          sizes="(max-width: 640px) 180px, (max-width: 1024px) 240px, 270px"
+                          width={360}
+                          height={360}
                           alt={col.name}
-                          loading="eager"
+                          loading={idx < 3 ? 'eager' : 'lazy'}
                           decoding="async"
-                          fetchPriority="high"
+                          fetchPriority={idx === 0 ? 'high' : 'low'}
                           referrerPolicy="no-referrer"
                           draggable={false}
                           className={`w-full h-full pointer-events-none transition-transform duration-300 ease-out group-hover:scale-105 select-none ${
